@@ -237,3 +237,40 @@ def test_cutting_a_word_in_a_reel_without_any_cuts():
     assert edl.cuts == []
     new, cut_on = apply_edits(edl, {"scenes": {"1": {"cut": [4]}}}, apply_cuts=True)
     assert cut_on and [(c.src_in, c.src_out) for c in new.kept_cuts] == [(0.0, 2.0), (2.5, edl.source_duration)]
+
+
+# ------------------------------------------------------------ найдено ревью 28.11.2026
+
+
+def test_changing_pictures_or_cuts_replans_the_sound_accents():
+    """Звуковые акценты стоят на словах картинок и резов. Убрали картинку —
+    её whoosh уходит; своя картинка — получит свой. Пустой список сведение
+    расставит заново (`audio_post.plan_sfx`)."""
+    old = Broll(word_idx=4, duration=2.0, query="car", anim=BrollAnim.POP_IN, anchor="card")
+    edl = edl9(broll=[old], sfx=[Sfx(at_word_idx=4, name="whoosh")])
+    gone, _ = apply_edits(edl, {"scenes": {"1": {"media": {"op": "remove"}}}}, apply_cuts=True)
+    assert gone.sfx == []
+    own, _ = apply_edits(edl, {"scenes": {"0": {"media": {"op": "set", "key": "k"}}}}, apply_cuts=True)
+    assert own.sfx == []
+    # Правка текста картинок и резов не трогает — расстановка остаётся.
+    text, _ = apply_edits(edl, {"scenes": {"2": {"text": "новый текст"}}}, apply_cuts=True)
+    assert text.sfx == edl.sfx
+
+
+def test_cutting_words_before_the_split_moves_the_reveal_with_them():
+    """«Два видео»: раскрытие стоит в секундах результата. Вырезали слово
+    раньше него — раскрытие сдвигается на ту же длину, а не остаётся на месте."""
+    edl = edl9(cuts=[Cut(src_in=0.0, src_out=4.9, reason="keep")], split_until=3.0)
+    new, _ = apply_edits(edl, {"scenes": {"0": {"cut": [1]}}}, apply_cuts=True)
+    # Слово 1 звучит 0.5–0.9, следующее с 1.0: дыра 0.5–1.0, полсекунды.
+    assert new.split_until == pytest.approx(2.5)
+    # Вырезанное ПОСЛЕ раскрытия его не двигает.
+    later, _ = apply_edits(edl, {"scenes": {"2": {"cut": [7]}}}, apply_cuts=True)
+    assert later.split_until == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("cut", [[{}], ["1"], [True], [None]])
+def test_cut_lists_must_hold_word_numbers(cut):
+    with pytest.raises(EditError) as err:
+        apply_edits(edl9(), {"scenes": {"0": {"cut": cut}}}, apply_cuts=True)
+    assert err.value.code == "edit_bad"

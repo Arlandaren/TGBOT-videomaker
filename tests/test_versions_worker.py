@@ -189,3 +189,43 @@ def test_the_result_keyboard_opens_the_scene_editor():
         assert keyboards.result_keyboard("job-1", "glass", "ru") is None
     finally:
         keyboards.set_webapp_url(was)
+
+
+def test_a_huge_picture_is_refused_before_it_is_decoded(tmp_path):
+    """Однотонный PNG 13000×13000 весит килобайты, а в памяти — полгигабайта на
+    копию. Такой файл отбивается по заголовку, не декодируясь."""
+    from src.pipeline.reedit import MEDIA_MAX_PIXELS, _normalise_picture
+
+    raw = tmp_path / "huge.png"
+    side = int(MEDIA_MAX_PIXELS ** 0.5) + 200
+    Image.new("1", (side, side)).save(raw)
+    with pytest.raises(ValueError):
+        _normalise_picture(raw, tmp_path / "out.jpg")
+    assert not (tmp_path / "out.jpg").exists()
+
+
+def test_a_rotated_phone_photo_is_shrunk_and_turned_upright(tmp_path):
+    from src.pipeline.reedit import MEDIA_SIDE, _normalise_picture
+
+    raw = tmp_path / "phone.jpg"
+    img = Image.new("RGB", (4000, 3000), (200, 100, 50))
+    exif = img.getexif()
+    exif[0x0112] = 6  # снято боком: поворот на 90°
+    img.save(raw, "JPEG", exif=exif.tobytes())
+    aspect = _normalise_picture(raw, tmp_path / "out.jpg")
+    with Image.open(tmp_path / "out.jpg") as out:
+        assert out.size == (1200, MEDIA_SIDE) and aspect == pytest.approx(0.75)
+
+
+async def test_a_dropped_picture_drops_its_sound_too(tmp_path):
+    from src.core.edl import Sfx
+    from src.pipeline.reedit import stage_pictures
+
+    edl = base_edl(broll=[Broll(word_idx=3, duration=2.0, query="q", anim=BrollAnim.POP_IN, anchor="card",
+                                asset=str(tmp_path / "gone.png"))],
+                   sfx=[Sfx(at_word_idx=3, name="whoosh")])
+
+    async def download(key, path):
+        raise AssertionError("качать нечего")
+
+    assert await stage_pictures(edl, tmp_path, download) == 0 and edl.sfx == []

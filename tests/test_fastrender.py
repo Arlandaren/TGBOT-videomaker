@@ -238,3 +238,69 @@ def test_the_fast_deadline_matches_the_render_deadline():
     from src.pipeline.render import RENDER_TIMEOUT
 
     assert fr.FAST_TIMEOUT == RENDER_TIMEOUT
+
+
+# ---------------------------------------------------------------- найдено ревью 28.11.2026
+
+
+@pytest.mark.parametrize("field,value", [
+    ("ink", {"text": "#111111"}),
+    ("anchor_path", [[0.0, 0.5, 0.4]]),
+    ("quiet", True),
+])
+def test_blocks_libass_cannot_draw_go_to_the_browser(field, value):
+    """Свой цвет светлой сцены, привязка к голове и тихий регистр у левого края —
+    libass нарисовал бы их белыми, неподвижными и по центру."""
+    block = _block(PlanRect(x=100, y=1300, width=400, height=200))
+    assert not fr._browser_block(block)
+    setattr(block, field, value)
+    assert fr._browser_block(block)
+
+
+def test_a_cancelled_build_stops_at_once_and_leaves_no_encoder(tmp_path):
+    """Отмена (выкладка перезапускает воркер) обрывает цикл кадров. Кодер при
+    этом ждал бы вход ещё 10 минут и прятал настоящую ошибку за тайм-аутом."""
+    import threading
+    import time
+
+    src = tmp_path / "in.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=2",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)],
+        check=True, timeout=120,
+    )
+    plan = _ass_plan(PlanRect(x=40, y=400, width=280, height=80))
+    plan.width, plan.height, plan.duration, plan.video = 360, 640, 2.0, str(src)
+    cancel = threading.Event()
+    cancel.set()
+    started = time.monotonic()
+    with pytest.raises(fr.FastRenderError, match="отменена"):
+        fr.render_fast(plan, tmp_path / "out.mp4", work_dir=tmp_path, cfg=settings, cancel=cancel)
+    assert time.monotonic() - started < 30
+
+
+def test_a_held_last_frame_is_a_fresh_copy(tmp_path, monkeypatch):
+    """Видео короче плана: последний кадр держится. `paint` красит буфер на
+    месте, поэтому держать надо КОПИЮ — иначе слои удержанных кадров копятся."""
+    src = tmp_path / "in.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=1",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)],
+        check=True, timeout=120,
+    )
+    plan = _ass_plan(None)
+    plan.width, plan.height, plan.duration, plan.video = 360, 640, 1.5, str(src)
+    seen: list[int] = []
+    real = fr._Painter.paint
+
+    def paint(self, buf, frame, layer=None):
+        # Что пришло на вход, и пометка на месте — как это делает настоящая отрисовка.
+        seen.append(int(buf[0]))
+        buf[0] = 255 if buf[0] != 255 else 0
+        return real(self, buf, frame, layer)
+
+    monkeypatch.setattr(fr._Painter, "paint", paint)
+    fr.render_fast(plan, tmp_path / "out.mp4", work_dir=tmp_path, cfg=settings)
+    held = seen[30:]
+    assert len(held) > 2
+    assert set(held) == {seen[29]}, "удержанный кадр приходит чистым, без отрисовки прошлого"

@@ -428,20 +428,30 @@ def render_ass(
     work_dir: str | Path,
     cfg: Settings | None = None,
 ) -> Path:
-    """Быстрый рендер (`fastrender`): кадр собирает ffmpeg, браузер снимает
-    только кадры с графикой, заголовком и b-roll.
+    """Бэкенд `ass`: быстрая сборка (`fastrender`), а без неё — один libass.
 
-    План, где браузеру всё равно снимать большую часть кадров целиком
-    (`fastrender.supports`), уходит в обычный рендер.
+    Обещание бэкенда — ролик без Node: машина с `RENDER_BACKEND=ass` может не
+    иметь ни Node, ни Chromium. Поэтому быстрая сборка (ей браузер нужен для
+    заголовков, плашек и вставок) здесь — только попытка: план, ей невыгодный,
+    или её сбой собираются прежним путём — субтитры libass поверх видео, — а
+    не уходят в Remotion.
     """
     from src.pipeline.fastrender import render_fast, supports
+    from src.pipeline.subs_ass import burn, write_ass
 
     cfg = cfg or default_settings
+    work_dir = Path(work_dir)
     ok, why = supports(plan)
-    if not ok:
-        log.info("быстрый рендер не выгоден (%s) — обычный рендер", why)
-        return render_remotion(plan, out, assets_dir=work_dir, job_key=Path(work_dir).name, cfg=cfg)
-    return render_fast(plan, out, work_dir=Path(work_dir), cfg=cfg)
+    if ok:
+        try:
+            return render_fast(plan, out, work_dir=work_dir, cfg=cfg)
+        except Exception as e:  # noqa: BLE001 — ниже ролик соберёт libass
+            log.warning("быстрая сборка не удалась (%s) — субтитры libass", e)
+            Path(out).unlink(missing_ok=True)
+    else:
+        log.info("быстрая сборка не выгодна (%s) — субтитры libass", why)
+    ass_path = write_ass(plan, work_dir / "captions.ass")
+    return burn(plan, ass_path, out, fonts_dir=cfg.fonts_dir)
 
 
 def render(

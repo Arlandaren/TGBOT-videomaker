@@ -55,25 +55,27 @@ async def stand(tmp_path, monkeypatch):
     from src.worker import tasks
 
     log = SimpleNamespace(created=[], queued=[], said=[], watched=[], refunded=[], balance=100, jobs={},
-                          no_balance=False)
+                          no_balance=False, blocked=False, admin=False, active=0, queue=0)
     log.jobs[JOB_ID] = done_job()
 
     async def upsert(user_id, **fields):
         return SimpleNamespace(id=user_id, balance=log.balance, videos_done=1, preset="glass", settings={},
                                lang="ru", ref_credit=0, username=None, first_name="Т", language_code="ru",
-                               is_admin=fields.get("is_admin", False))
+                               is_admin=log.admin, is_blocked=log.blocked)
+
+    async def active_jobs_count(user_id=None):
+        return log.active if user_id is not None else log.queue
 
     async def get_job(job_id):
         return log.jobs.get(str(job_id))
-
-    async def next_version(root_id):
-        return 3
 
     async def create_job(user_id, **kw):
         if log.no_balance:
             raise repo.InsufficientBalance(user_id)
         log.created.append(kw)
-        made = done_job(id=uuid.uuid4(), status=JobStatus.QUEUED, result_key=None, version=kw.get("version", 1),
+        # Номер версии в настоящей базе считает `create_job` (version=None).
+        version = 3 if kw.get("version", 1) is None else kw.get("version", 1)
+        made = done_job(id=uuid.uuid4(), status=JobStatus.QUEUED, result_key=None, version=version,
                         root_id=kw.get("root_id"), edl=kw.get("edl"), options=kw["options"], preset=kw["preset"],
                         kind=kw.get("kind", "video"))
         log.jobs[str(made.id)] = made
@@ -105,7 +107,7 @@ async def stand(tmp_path, monkeypatch):
 
     monkeypatch.setattr(repo, "upsert_user", upsert)
     monkeypatch.setattr(repo, "get_job", get_job)
-    monkeypatch.setattr(repo, "next_version", next_version)
+    monkeypatch.setattr(repo, "active_jobs_count", active_jobs_count)
     monkeypatch.setattr(repo, "create_job", create_job)
     monkeypatch.setattr(repo, "update_job", nothing)
     monkeypatch.setattr(repo, "mark_failed", nothing)
@@ -161,7 +163,7 @@ async def test_building_a_version_creates_a_charged_job_from_the_edited_list(sta
     assert r.status == 200, await r.text()
     made = log.created[0]
     # Версия ссылается на исходную задачу, своих файлов исходника у неё нет.
-    assert str(made["root_id"]) == JOB_ID and made["version"] == 3
+    assert str(made["root_id"]) == JOB_ID and made["version"] is None, "номер считает база"
     assert made["source_key"] is None and made["source_duration"] == 5.0
     assert made["charge"] is True and made["cost"] == 4
     assert [w["text"] for w in made["edl"]["words"][:3]] == ["Эта", "тачка", "лям"]
@@ -342,3 +344,80 @@ def test_a_cover_job_is_shown_as_a_picture_not_a_video():
     assert view["kind"] == "cover" and view["editable"] is False
     assert view["video_url"] is None and view["image_url"].startswith(f"/cover/{JOB_ID}.jpg?t=")
     assert view["thumb_url"] and view["cover"] == {"style": "neon", "text": "Привет"}
+
+
+# ------------------------------------------------------------ найдено ревью 28.11.2026
+
+
+@pytest.mark.parametrize("path,body", [
+    (f"/api/jobs/{JOB_ID}/edit", {"edits": {"scenes": {"0": {"size": "l"}}}}),
+    ("/api/covers", {"job_id": JOB_ID, "style": "plate", "text": "а"}),
+])
+async def test_versions_and_covers_pass_the_same_gate_as_a_new_reel(stand, path, body):
+    """Заблокированный, второй ролик в работе, полная очередь — отказ до списания."""
+    client, log = stand
+    log.blocked = True
+    assert (await client.post(path, json=body, headers=auth())).status == 403
+    log.blocked, log.active = False, 1
+    assert (await client.post(path, json=body, headers=auth())).status == 429
+    log.active, log.queue = 0, 10_000
+    assert (await client.post(path, json=body, headers=auth())).status == 503
+    assert log.created == [] and log.queued == []
+    # Владелец не ограничен одним роликом в работе — как и при загрузке.
+    log.queue, log.active, log.admin = 0, 3, True
+    assert (await client.post(path, json=body, headers=auth())).status == 200
+
+
+@pytest.mark.parametrize("bad", [
+    {"edits": {"scenes": {"0": {"cut": [{}]}}}},
+    {"edits": {"scenes": {"0": {"cut": ["1"]}}}},
+    {"edits": {"scenes": {"0": {"size": "l"}}}, "accent": ["red"]},
+    {"edits": {"scenes": {"0": {"size": "l"}}}, "preset": {"x": 1}},
+])
+async def test_malformed_edits_are_a_clear_refusal_not_a_crash(stand, bad):
+    client, log = stand
+    r = await client.post(f"/api/jobs/{JOB_ID}/edit", json=bad, headers=auth())
+    assert r.status in (200, 400), await r.text()
+    if r.status == 200:
+        # Негодный стиль или цвет игнорируются, правка размера — нет.
+        assert log.created[0]["preset"] == "glass"
+
+
+async def test_the_editor_timeline_of_an_uncut_reel_is_the_whole_source(stand):
+    """Ролик «без нарезки»: сцены стоят на полном исходнике, и шкала обязана
+    быть той же длины, а не суммой резов."""
+    from src.core.edl import Cut
+
+    client, log = stand
+    edl = base_edl(cuts=[Cut(src_in=0.0, src_out=1.0, reason="keep"), Cut(src_in=1.0, src_out=3.0, reason="drop_silence"),
+                         Cut(src_in=3.0, src_out=4.9, reason="keep")])
+    log.jobs[JOB_ID] = done_job(options={"cut": False}, edl=json.loads(edl.model_dump_json()), result_duration=2.9)
+    body = await (await client.get(f"/api/jobs/{JOB_ID}/scenes", headers=auth())).json()
+    assert body["duration"] == pytest.approx(edl.source_duration)
+    assert max(s["end"] for s in body["scenes"]) <= body["duration"]
+
+
+async def test_a_version_whose_original_is_gone_is_not_offered_the_editor(stand, monkeypatch):
+    from src.db import repo
+
+    client, log = stand
+    version = done_job(id=uuid.UUID("33333333-3333-3333-3333-333333333333"), root_id=uuid.UUID(ROOT_ID), version=2)
+    origin = done_job(id=uuid.UUID(ROOT_ID), files_purged_at=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    log.jobs[ROOT_ID] = origin
+
+    async def user_jobs(user_id, limit=30):
+        return [version]
+
+    async def no_user(user_id):
+        return None
+
+    async def no_live(ids):
+        return {}
+
+    from src.webapp import server as mod
+
+    monkeypatch.setattr(repo, "user_jobs", user_jobs)
+    monkeypatch.setattr(repo, "get_user", no_user)
+    monkeypatch.setattr(mod, "_live_progress", no_live)
+    body = await (await client.get("/api/jobs", headers=auth())).json()
+    assert body["jobs"][0]["editable"] is False

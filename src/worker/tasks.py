@@ -842,12 +842,18 @@ async def startup(ctx: dict[str, Any]) -> None:
     except Exception as e:  # noqa: BLE001 — без прогрева работать можно, просто медленнее
         log.warning("прогрев ASR не удался (%s) — модели подтянутся на первом ролике", e)
 
-    if settings.render_backend == "remotion":
-        # Chromium скачивается один раз при старте, а не на каждый рендер (M5 ⚠).
-        from src.pipeline.render import ensure_browser, ensure_bundle
+    # Chromium скачивается один раз при старте, а не на каждый рендер (M5 ⚠).
+    # Браузер нужен и бэкенду `ass`: его быстрая сборка снимает браузером кадры
+    # с заголовком и графикой. Там он необязателен — без него ролик соберёт libass.
+    from src.pipeline.render import ensure_browser, ensure_bundle
 
+    try:
         await asyncio.to_thread(ensure_browser)
         await asyncio.to_thread(ensure_bundle)
+    except Exception as e:  # noqa: BLE001
+        if settings.render_backend == "remotion":
+            raise
+        log.warning("браузер для быстрой сборки не подготовлен (%s) — ролики соберёт libass", e)
     log.info("воркер поднят: очередь=%s", ctx.get("queue_name", "?"))
 
 

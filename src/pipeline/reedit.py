@@ -36,6 +36,11 @@ log = logging.getLogger(__name__)
 Progress = Callable[[str, float, str | None], Awaitable[None]]
 # Своя картинка ужимается до этой стороны: карточка в кадре 1080 шире не бывает.
 MEDIA_SIDE = 1600
+# Больше стольких пикселей картинку не принимаем вовсе. Файл в 8 МБ бывает
+# однотонным PNG 13000×13000 — это полгигабайта на одну копию в памяти процесса
+# бота, то есть способ уронить его для всех. 40 Мп — с запасом больше любой
+# камеры телефона.
+MEDIA_MAX_PIXELS = 40_000_000
 
 
 def _normalise_picture(raw: Path, out: Path) -> float:
@@ -47,8 +52,15 @@ def _normalise_picture(raw: Path, out: Path) -> float:
     from PIL import Image, ImageOps
 
     with Image.open(raw) as img:
-        img = ImageOps.exif_transpose(img).convert("RGB")
+        # Размер известен из заголовка, до декодирования: огромное отбиваем сразу.
+        if img.width * img.height > MEDIA_MAX_PIXELS:
+            raise ValueError(f"картинка {img.width}×{img.height} больше {MEDIA_MAX_PIXELS} пикселей")
+        # JPEG декодер умеет читать сразу уменьшенным (1/2…1/8) — полный кадр в
+        # память не попадает. Уменьшение — ДО поворота и перевода в RGB: те
+        # делают копии, и делать их надо с маленькой картинки.
+        img.draft("RGB", (MEDIA_SIDE, MEDIA_SIDE))
         img.thumbnail((MEDIA_SIDE, MEDIA_SIDE))
+        img = ImageOps.exif_transpose(img).convert("RGB")
         img.save(out, "JPEG", quality=90)
         return img.width / img.height
 
@@ -78,6 +90,9 @@ async def stage_pictures(edl: EDL, work: Path, download: Callable[[str, Path], A
             log.info("вставка %r выпала: файла в кеше уже нет", item.query)
             continue
         kept.append(item)
+    if len(kept) != len(edl.broll):
+        # Картинка выпала — её whoosh тоже: сведение расставит акценты заново.
+        edl.sfx = []
     edl.broll = kept
     return len(kept)
 

@@ -368,7 +368,9 @@ def _promised_bytes(open_uploads: list[tuple[Path, dict[str, Any]]]) -> int:
     return promised
 
 
-def _job_view(job: Job, *, live: dict[str, Any] | None, secret: str, lang: str, cfg: Settings) -> dict[str, Any]:
+def _job_view(
+    job: Job, *, live: dict[str, Any] | None, secret: str, lang: str, cfg: Settings, source_gone: bool = False,
+) -> dict[str, Any]:
     from src.pipeline.job import STAGE_KEYS_BY_TITLE
 
     progress = job.progress
@@ -400,7 +402,7 @@ def _job_view(job: Job, *, live: dict[str, Any] | None, secret: str, lang: str, 
         # («Монтаж · версия 3») и можно ли открыть его в редакторе сцен.
         "kind": getattr(job, "kind", None) or "video",
         "version": int(getattr(job, "version", None) or 1),
-        "editable": _editable(job),
+        "editable": _editable(job, source_gone=source_gone),
         "video_url": None,
         # Кадр ролика для строки списка: приложение показывает его миниатюрой.
         "thumb_url": None,
@@ -1131,10 +1133,18 @@ async def jobs_list(request: web.Request) -> web.Response:
     live = await _live_progress(active)
     db_user = await repo.get_user(user.id)
     lang = lang_of(db_user) if db_user else lang_of(user)
+    # У версий исходник лежит у исходной задачи: удалён он — редактор не открыть.
+    by_id = {j.id: j for j in jobs}
+    gone: set[Any] = set()
+    for root_id in {getattr(j, "root_id", None) for j in jobs} - {None}:
+        origin = by_id.get(root_id) or await repo.get_job(root_id)
+        if origin is None or origin.files_purged_at is not None:
+            gone.add(root_id)
     return web.json_response(
         {
             "jobs": [
-                _job_view(j, live=live.get(str(j.id)), secret=cfg.bot_token, lang=lang, cfg=cfg)
+                _job_view(j, live=live.get(str(j.id)), secret=cfg.bot_token, lang=lang, cfg=cfg,
+                          source_gone=getattr(j, "root_id", None) in gone)
                 for j in jobs
             ],
             "balance": db_user.balance if db_user else 0,
@@ -1219,6 +1229,9 @@ async def cover_create(request: web.Request) -> web.Response:
         origin = job if root == job.id else await repo.get_job(root)
         if origin is None or origin.files_purged_at is not None:
             return await _fail(request, 410, "api.cover_unavailable")
+    gate = await _new_job_gate(request, user, cfg)
+    if gate is not None:
+        return gate
 
     try:
         made = await repo.create_job(
@@ -1286,6 +1299,22 @@ async def cover_image(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(cache, headers={"Cache-Control": "private, max-age=3600"})
 
 
+async def _new_job_gate(request: web.Request, user: Any, cfg: Settings) -> web.Response | None:
+    """Те же проверки, что у загрузки ролика, — для версии и обложки.
+
+    Без них заблокированный человек продолжал бы ставить задачи, а владелец
+    или бесплатный режим (версия и обложка тогда ничего не стоят) — забивать
+    единственный слот воркера десятками задач впереди чужих оплаченных роликов.
+    """
+    if user.is_blocked:
+        return await _fail(request, 403, "api.blocked")
+    if not user.is_admin and await repo.active_jobs_count(user.id) >= 1:
+        return await _fail(request, 429, "video.one_in_flight")
+    if await repo.active_jobs_count() >= cfg.queue_max_size:
+        return await _fail(request, 503, "video.queue_full")
+    return None
+
+
 async def _own_job(request: web.Request, user: WebAppUser) -> Job | None:
     try:
         job = await repo.get_job(request.match_info["job_id"])
@@ -1310,14 +1339,19 @@ def _own_media_key(user_id: int, key: Any) -> bool:
     )
 
 
-def _editable(job: Job) -> bool:
-    """Можно ли открыть ролик в редакторе сцен: готов, лист сохранён, файлы целы."""
+def _editable(job: Job, *, source_gone: bool = False) -> bool:
+    """Можно ли открыть ролик в редакторе сцен: готов, лист сохранён, файлы целы.
+
+    `source_gone` — у версии удалён исходник ИСХОДНОЙ задачи (он лежит у неё, а
+    срок хранения у неё истекает раньше): собирать новую версию не из чего.
+    """
     status = job.status.value if isinstance(job.status, JobStatus) else str(job.status)
     return (
         getattr(job, "kind", "video") == "video"
         and status == JobStatus.DONE.value
         and bool(getattr(job, "edl", None))
         and getattr(job, "files_purged_at", None) is None
+        and not source_gone
     )
 
 
@@ -1363,7 +1397,9 @@ async def job_scenes(request: web.Request) -> web.Response:
         {
             "job": _job_view(job, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg),
             "scenes": scenes_of(edl, apply_cuts=options.cut),
-            "duration": round(float(job.result_duration or edl.out_duration), 2),
+            # Длина того же таймлайна, на котором стоят сцены: ролик «без
+            # нарезки» идёт целиком, и сумма резов здесь была бы короче видео.
+            "duration": round(float(edl.out_duration if options.cut else edl.source_duration), 2),
             "preset": job.preset,
             "accent": options.accent,
             "title": edl.title,
@@ -1450,16 +1486,20 @@ async def job_edit(request: web.Request) -> web.Response:
         if item.asset_key and item.asset_key not in known and not _own_media_key(user.id, item.asset_key):
             return await _fail(request, 400, "api.edit_bad")
 
-    preset = body.get("preset") if body.get("preset") in available() else job.preset
-    accent = body.get("accent") if body.get("accent") in ACCENTS else options.accent
+    asked_preset, asked_accent = body.get("preset"), body.get("accent")
+    preset = asked_preset if isinstance(asked_preset, str) and asked_preset in available() else job.preset
+    accent = asked_accent if isinstance(asked_accent, str) and asked_accent in ACCENTS else options.accent
     if not changed(edl, new) and preset == job.preset and accent == options.accent:
         log.warning("редактор: в правках ролика %s ничего не меняется: %s", job.id, json.dumps(asked, ensure_ascii=False)[:400])
         return await _fail(request, 400, "api.edit_nothing")
     new.preset = preset
     fresh = options.model_copy(update={"cut": cut_on, "accent": accent})
 
+    gate = await _new_job_gate(request, user, cfg)
+    if gate is not None:
+        return gate
+
     root = getattr(job, "root_id", None) or job.id
-    version = await repo.next_version(root)
     try:
         made = await repo.create_job(
             user.id,
@@ -1472,13 +1512,14 @@ async def job_edit(request: web.Request) -> web.Response:
             charge=cfg.charges(is_admin=user.is_admin) and cfg.tokens_per_edit > 0,
             cost=cfg.tokens_per_edit,
             root_id=root,
-            version=version,
+            version=None,  # номер считает база, в той же транзакции
             edl=json.loads(new.model_dump_json()),
             source_duration=job.source_duration,
         )
     except repo.InsufficientBalance:
         log.warning("редактор: человеку %s не хватило токенов на версию ролика %s", user.id, job.id)
         return await _fail(request, 402, "api.no_balance_edit", extra={"balance": user.balance})
+    version = int(getattr(made, "version", None) or 2)
     log.info("редактор: версия %d ролика %s — задача %s", version, root, made.id)
 
     status_id: int | None = None

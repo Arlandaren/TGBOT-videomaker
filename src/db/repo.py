@@ -214,7 +214,7 @@ async def create_job(
     cost: int | None = None,
     kind: str = "video",
     root_id: uuid.UUID | str | None = None,
-    version: int = 1,
+    version: int | None = 1,
     edl: dict[str, Any] | None = None,
     source_duration: float | None = None,
 ) -> Job:
@@ -231,6 +231,20 @@ async def create_job(
     """
     cost = (default_settings.tokens_per_video if cost is None else max(0, cost)) if charge else 0
     async with session() as s:
+        if version is None:
+            # Номер версии считается в ТОЙ ЖЕ транзакции, что и вставка, под
+            # замком строки исходной задачи: два «Собрать» разом (двойной тап,
+            # два устройства) иначе получили бы один номер на двоих.
+            root = uuid.UUID(str(root_id))
+            await s.execute(select(Job.id).where(Job.id == root).with_for_update())
+            last = (
+                await s.execute(
+                    select(func.max(Job.version)).where(
+                        or_(Job.id == root, Job.root_id == root), Job.kind == "video"
+                    )
+                )
+            ).scalar_one_or_none()
+            version = int(last or 1) + 1
         if charge:
             left = (
                 await s.execute(
@@ -263,20 +277,6 @@ async def create_job(
         await s.flush()
         await s.refresh(job)
         return job
-
-
-async def next_version(root_id: uuid.UUID | str) -> int:
-    """Номер следующей версии ролика: на единицу больше последней собранной."""
-    root = uuid.UUID(str(root_id))
-    async with session() as s:
-        last = (
-            await s.execute(
-                select(func.max(Job.version)).where(
-                    or_(Job.id == root, Job.root_id == root), Job.kind == "video"
-                )
-            )
-        ).scalar_one_or_none()
-        return int(last or 1) + 1
 
 
 async def get_job(job_id: uuid.UUID | str) -> Job | None:

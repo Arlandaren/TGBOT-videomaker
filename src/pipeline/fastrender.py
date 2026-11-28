@@ -26,13 +26,17 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
+import os
 import re
+import signal
 import subprocess
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -108,10 +112,25 @@ class BrowserWork:
 
 def _browser_block(b: Any) -> bool:
     """Блок, который libass так же не нарисует: заголовок, плашка, значок,
-    панель, уход за голову, эмодзи (цветных глифов в libass нет)."""
+    панель, уход за голову, эмодзи (цветных глифов в libass нет), свой цвет
+    светлой сцены (`ink`: тёмный текст на светлой карточке — libass взял бы
+    белый цвет темы), привязка к голове (`anchor_path`: libass ставит блок
+    неподвижно) и тихий регистр (у левого края, а libass центрирует)."""
     if b.title_card or b.pill or b.icon or b.behind or b.panel:
         return True
+    if getattr(b, "ink", None) or getattr(b, "anchor_path", None) or getattr(b, "quiet", False):
+        return True
     return any(w.emoji for w in b.words)
+
+
+def _kill_group(proc: subprocess.Popen[Any]) -> None:
+    """Снять Node вместе с его Chromium. `proc.kill()` убил бы один Node, а
+    браузер остался бы сиротой (то же, что `render._kill_tree`)."""
+    with suppress(ProcessLookupError, PermissionError, OSError):
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
 
 
 def _span(start: float, end: float, fps: float, total: int, tail: int = TAIL_FRAMES) -> range:
@@ -416,7 +435,11 @@ class _BrowserFeed:
         self.on_progress = on_progress
         self.started = time.monotonic()
 
-        staged = R.prepare_assets(replace(plan, meta=dict(plan.meta)), work_dir, cfg=cfg)
+        # Копия ГЛУБОКАЯ: `prepare_assets` переписывает на месте пути масок
+        # (`block.behind.dir`) и вставок. С мелкой копией они менялись и в
+        # исходном плане, и если быстрый путь упадёт, обычный рендер искал бы
+        # маски по относительному пути — титр «за головой» рисовался бы поверх лица.
+        staged = R.prepare_assets(copy.deepcopy(plan), work_dir, cfg=cfg)
         req = R.RenderRequest(
             plan=staged, out=work_dir / "browser.unused.mp4", assets_dir=work_dir,
             job_key=f"{work_dir.name}-fast", crf=cfg.render_crf,
@@ -435,8 +458,12 @@ class _BrowserFeed:
         self.proc = subprocess.Popen(
             ["node", str(R.RENDER_CLI)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            # Своя группа процессов: снимать Node — значит снимать и его Chromium.
+            **R._OWN_GROUP,
         )
-        self.alarm = deadline(self.proc, FAST_TIMEOUT)
+        # Убит после того, как отдал все кадры: это не сбой (см. `close`).
+        self.killed_when_done = False
+        self.alarm = deadline(self.proc, FAST_TIMEOUT, kill=_kill_group)
         self.alarm.__enter__()
         assert self.proc.stdin is not None
         self.proc.stdin.write(json.dumps(payload, ensure_ascii=False))
@@ -489,13 +516,30 @@ class _BrowserFeed:
         return path
 
     def close(self) -> None:
+        """Снять браузер. Если он отдал все кадры и только закрывает Chromium —
+        дать ему выйти самому: убитый в этот момент Node возвращал ненулевой
+        код, и целиком собранный ролик выбрасывался ради обычного рендера."""
         if self.proc.poll() is None:
-            self.proc.kill()
+            with self.cond:
+                done = all(f in self.ready for f in self.kind)
+            if done:
+                try:
+                    self.proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.killed_when_done = True
+                    _kill_group(self.proc)
+            else:
+                _kill_group(self.proc)
+        else:
+            # Node вышел, а его Chromium мог остаться: группу снимаем в любом случае.
+            _kill_group(self.proc)
         self.alarm.__exit__(None, None, None)
+        with suppress(Exception):
+            self.proc.wait(timeout=10)
         self.reader.join(timeout=10)
 
     def check(self) -> None:
-        if self.proc.returncode not in (0, None):
+        if self.proc.returncode not in (0, None) and not self.killed_when_done:
             raise FastRenderError("кадры браузера не сняты:\n" + "\n".join(self.tail[-30:]))
 
 
@@ -610,7 +654,10 @@ def render_fast(
 
     frame = 0
     missing = 0
-    last = np.zeros(size, dtype=np.uint8)
+    finished = False
+    # Байты последнего прочитанного кадра — как их отдал декодер. Буфер кадра
+    # `paint` красит на месте, поэтому удерживать надо именно байты, а не буфер.
+    last_raw = bytes(size)
     try:
         assert dec.stdout is not None and enc.stdin is not None
         while frame < total:
@@ -623,11 +670,13 @@ def render_fast(
                 # держит его <Video> в браузере.
                 if frame == 0:
                     break
-                buf = last
+                # Свежая копия нетронутых байт: удержанный кадр рисуется с чистого
+                # листа, а не поверх отрисовки прошлого кадра.
+                buf = np.frombuffer(last_raw, dtype=np.uint8).copy()
             else:
                 # Копия: буфер из `read` только для чтения, а полосу красим на месте.
                 buf = np.frombuffer(raw, dtype=np.uint8).copy()
-                last = buf
+                last_raw = raw
             layer = None
             if frame in pending:
                 layer = pending.pop(frame).result()
@@ -638,12 +687,25 @@ def render_fast(
             if on_progress and frame % max(1, total // 50) == 0:
                 on_progress(frame / total)
         enc.stdin.close()
+        finished = True
     except BrokenPipeError:
         pass
     finally:
-        dec.kill()
-        dec.wait()
-        enc.wait(timeout=600)
+        # Каждый шаг уборки — свой: сбой одного не должен оставить живыми
+        # остальные процессы (ffmpeg, Node с Chromium) до их двухчасовых сроков.
+        with suppress(Exception):
+            dec.kill()
+            dec.wait(timeout=30)
+        if not finished:
+            # Цикл оборвался (отмена выкладкой, сбой кадра): кодер ждёт вход и
+            # сам не выйдет — без этого `wait` висел бы 10 минут и прятал
+            # настоящую ошибку за TimeoutExpired.
+            with suppress(Exception):
+                enc.stdin.close()
+            with suppress(Exception):
+                enc.kill()
+        with suppress(Exception):
+            enc.wait(timeout=600)
         dec_alarm.__exit__(None, None, None)
         enc_alarm.__exit__(None, None, None)
         for r in readers:

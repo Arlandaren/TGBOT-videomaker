@@ -9,7 +9,7 @@ import subprocess
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +63,9 @@ async def arun(cmd: list[str], *, stdin: str | None = None, timeout: float | Non
 
 
 @contextmanager
-def deadline(proc: subprocess.Popen[Any], seconds: float) -> Iterator[None]:
+def deadline(
+    proc: subprocess.Popen[Any], seconds: float, *, kill: Callable[[Any], None] | None = None,
+) -> Iterator[None]:
     """Крайний срок процессу, чей вывод читают потоком.
 
     `run()` отмеряет срок сам, но его нельзя применить там, где вывод читается
@@ -75,8 +77,11 @@ def deadline(proc: subprocess.Popen[Any], seconds: float) -> Iterator[None]:
     Будильник убивает процесс, `read` отдаёт пустоту, и читающий цикл кончается
     сам — для вызывающего это «данных меньше, чем ожидалось», случай, который он
     и так обрабатывает.
+
+    `kill(proc)` — чем снимать вместо `proc.kill()`: Node с Chromium снимается
+    группой процессов, иначе браузер остался бы сиротой.
     """
-    alarm = threading.Timer(seconds, proc.kill)
+    alarm = threading.Timer(seconds, kill or (lambda p: p.kill()), args=(proc,))
     alarm.start()
     try:
         yield

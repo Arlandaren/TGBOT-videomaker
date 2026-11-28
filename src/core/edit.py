@@ -168,6 +168,27 @@ def _carve(cuts: list[Cut], holes: list[tuple[float, float]]) -> list[Cut]:
 
 
 def apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[EDL, bool]:
+    """Правки → лист; любой мусор во входе — `EditError("edit_bad")`, а не 500."""
+    try:
+        return _apply_edits(edl, edits, apply_cuts=apply_cuts)
+    except EditError:
+        raise
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
+        # Сюда попадает то, что не прошло проверку формы: несписок вместо
+        # списка, словарь вместо номера слова, `Broll` с негодным полем.
+        raise EditError("edit_bad", f"правки не разобрать: {e}") from None
+
+
+def _out_to_src(tl: Timeline, t: float) -> float:
+    """Время результата → время исходника (обратное `Timeline.map`)."""
+    for src_in, src_out, out_start in tl.segments:
+        if t <= out_start + (src_out - src_in) + 1e-9:
+            return src_in + max(0.0, t - out_start)
+    src_in, src_out, _ = tl.segments[-1]
+    return src_out
+
+
+def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[EDL, bool]:
     """Правки редактора → новый лист. Исходный лист не меняется.
 
     `edits`: `{"scenes": {"<i>": {"text"?, "cut"?, "position"?, "size"?,
@@ -203,7 +224,8 @@ def apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[E
         ids = [cw.word_idx for cw in block.words]
 
         cut = change.get("cut") or []
-        if not isinstance(cut, list) or not set(cut) <= set(ids):
+        if not isinstance(cut, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in cut) \
+                or not set(cut) <= set(ids):
             raise EditError("edit_bad", f"сцена {bi}: вырезать можно только её слова")
         dropped |= set(cut)
         left = [cw for cw in block.words if cw.word_idx not in dropped]
@@ -307,7 +329,15 @@ def apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[E
         new.cuts = _carve(new.cuts, holes)
         if not new.kept_cuts:
             raise EditError("edit_empty", "вырезано всё — в ролике ничего не осталось")
-        new.sfx = [s for s in new.sfx if s.at_word_idx not in dropped]
+        # «Два видео»: момент раскрытия стоит в секундах РЕЗУЛЬТАТА, а вырезанное
+        # слово сдвигает всё, что после него. Переводим момент через исходник:
+        # старый таймлайн → секунда исходника → новый таймлайн.
+        if new.split_until is not None:
+            old_tl = _timeline(edl, apply_cuts)
+            fresh_tl = _timeline(new, True)
+            moved = fresh_tl.map(_out_to_src(old_tl, new.split_until), clamp=True)
+            if moved is not None:
+                new.split_until = round(min(moved, fresh_tl.duration), 3)
 
     # Картинки, слово которых вырезано, уходят вместе с ним; свои встают в лист
     # и не наезжают друг на друга и на прежние.
@@ -317,6 +347,12 @@ def apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[E
         if item.word_idx not in dropped:
             new.broll.append(item)
     new.broll.sort(key=lambda b: b.word_idx)
+    # Звуковые акценты (whoosh на входе картинки, swish на укрупнении) стоят на
+    # словах. Сменились картинки или резы — расстановка устарела: убранная
+    # картинка оставила бы свой whoosh, а своя появилась бы беззвучно. Пустой
+    # список сведение расставляет заново той же функцией (`audio_post.plan_sfx`).
+    if dropped or [b.model_dump() for b in new.broll] != [b.model_dump() for b in edl.broll]:
+        new.sfx = []
     busy_until = -1.0
     for item in new.broll:
         window = out_tl.word_window(by_idx[item.word_idx]) if item.word_idx in by_idx else None

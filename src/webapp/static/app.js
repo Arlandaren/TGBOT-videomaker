@@ -12,9 +12,10 @@ const I18N = {
     "nav.home": "Главная", "nav.invite": "Пригласить", "nav.studio": "Студия", "nav.edit": "Монтаж", "nav.videos": "Результаты",
     "nav.tariffs": "Тарифы", "nav.profile": "Профиль", "nav.collapse": "Свернуть панель",
     "title.invite": "Приглашайте друзей", "step": "Шаг {n} из 2",
-    "home.new": "Новый ролик", "home.new_sub": "Загрузите видео — смонтируем за пару минут",
+    "home.new": "Новый ролик", "home.new_sub": "Загрузите видео, а мы смонтируем его в трендовом формате",
+    "hero.badge": "Создай видео за", "hero.badge_em": "2 минуты", "hero.title2": "за пару минут", "hero.cta": "Создать ролик",
     "home.recent": "Последнее", "home.all": "Все", "home.invite": "Пригласите друга",
-    "home.invite_sub": "Токены вам — с каждой его покупки",
+    "home.invite_sub": "Получайте токены с каждой его покупки", "home.invite_bonus": "+10% токенов",
     "studio.new_sub": "Из видео — готовый Reels",
     "notif.title": "Уведомления", "notif.empty": "Пока нет уведомлений",
     "notif.done": "Ролик готов", "notif.failed": "Ролик не получился", "notif.failed_sub": "Токены вернулись на баланс",
@@ -171,9 +172,10 @@ const I18N = {
     "nav.home": "Home", "nav.invite": "Invite", "nav.studio": "Studio", "nav.edit": "Editor", "nav.videos": "Results",
     "nav.tariffs": "Pricing", "nav.profile": "Profile", "nav.collapse": "Collapse sidebar",
     "title.invite": "Invite friends", "step": "Step {n} of 2",
-    "home.new": "New reel", "home.new_sub": "Upload a video — we'll edit it in a couple of minutes",
+    "home.new": "New reel", "home.new_sub": "Upload a video and we'll edit it in a trending format",
+    "hero.badge": "Create a video in", "hero.badge_em": "2 minutes", "hero.title2": "in minutes", "hero.cta": "Create reel",
     "home.recent": "Recent", "home.all": "All", "home.invite": "Invite a friend",
-    "home.invite_sub": "Tokens for you — from every purchase they make",
+    "home.invite_sub": "Earn tokens from every purchase they make", "home.invite_bonus": "+10% tokens",
     "studio.new_sub": "From a video to a finished Reel",
     "notif.title": "Notifications", "notif.empty": "No notifications yet",
     "notif.done": "Your reel is ready", "notif.failed": "The reel failed", "notif.failed_sub": "The tokens went back to your balance",
@@ -1249,6 +1251,8 @@ function inspectVideo(file, alive, onMeta, onThumb) {
     freed = true;
     clearTimeout(guard);
     probe.removeAttribute("src");
+    // Без load() браузер ещё дочитывает отозванный blob и сыплет ошибками в консоль.
+    probe.load();
     URL.revokeObjectURL(url);
   };
   const guard = setTimeout(done, 3000);
@@ -1796,7 +1800,7 @@ function renderHome() {
     el("button", { class: "list-row", type: "button", onclick: () => openJob(j) }, [
       jobThumb(j),
       el("span", { class: "list-row__text" }, [el("b", { text: jobTitle(j) }), el("span", { class: "muted", text: jobSub(j) })]),
-      icon("chevron", 18, "chev"),
+      el("span", { class: "more-btn", "aria-hidden": "true" }, [icon("more", 18)]),
     ])));
 }
 
@@ -3106,7 +3110,7 @@ function renderUser() {
     n.style.backgroundImage = photo ? `url("${encodeURI(photo)}")` : "";
   }
   for (const brand of $$("[data-brand]")) {
-    brand.replaceChildren(state.boot.bot_name || "Reels", el("i", { class: "grad-dot", text: "." }));
+    brand.replaceChildren(state.boot.bot_name || "Reels", el("i", { class: "grad-dot", text: "▶" }));
   }
   for (const n of $$("[data-needs='referral']")) n.hidden = !state.boot.referral;
   const p = state.boot.referral ? state.boot.referral.percent : 0;

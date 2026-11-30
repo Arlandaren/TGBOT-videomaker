@@ -1746,6 +1746,30 @@ async def invoice(request: web.Request) -> web.Response:
     return web.json_response({"link": link})
 
 
+async def save_settings(request: web.Request) -> web.Response:
+    """Выбор шага оформления без видео: сам ролик придёт в чат с ботом.
+
+    Видео из чата Telegram заливает сам, в том числе свёрнутым, а приложение
+    так не умеет: iOS замораживает WebView, и загрузка встаёт до возвращения.
+    Ролик из чата берёт запомненные тему, цвет и переключатели (`handlers/video.py`)
+    — их здесь и запоминаем, той же записью, что при запуске монтажа из приложения.
+    """
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return await _fail(request, 400, "api.unknown_style")
+    preset = str(body.get("preset") or "")
+    if preset not in available():
+        return await _fail(request, 400, "api.unknown_style")
+    options = JobOptions.for_new_job(body.get("options") or {})
+    user = await _db_user(request)
+    await repo.set_user_preset(user.id, preset)
+    await repo.set_user_settings(user.id, accent=options.accent, font=options.font, **options.remembered())
+    return web.json_response({"ok": True})
+
+
 async def set_language(request: web.Request) -> web.Response:
     """Смена языка из приложения. Тот же выбор, что кнопками в чате, — и кнопка меню тоже."""
     from src.bot.handlers.common import apply_menu_button
@@ -1970,6 +1994,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_get("/api/payhot/orders/{order_id}", payhot_order_status)
     app.cleanup_ctx.append(_payhot_lifecycle)
     app.router.add_post("/api/language", set_language)
+    app.router.add_post("/api/settings", save_settings)
     app.router.add_get("/api/referrals", referrals)
     app.router.add_get("/api/payments", payments_history)
     return app

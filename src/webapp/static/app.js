@@ -78,7 +78,10 @@ const I18N = {
     "edit.s1_lead_split": "Сверху — то, что показываете, снизу — вы в кадре. Соберём из двух видео ролик с субтитрами.",
     "cta.topup": "Пополнить баланс", "cta.missing": "на ролик не хватает {n}",
     "cta.free": "бесплатно для владельца", "cta.ready": "готовый ролик придёт в чат", "cta.pick": "сначала выберите видео", "cta.charge": "спишется {c} из {n}",
-    "cta.uploading": "Загрузка {p}%", "cta.checking": "Проверяю видео…", "cta.keep_open": "свернуть можно — загрузка продолжится, когда вернётесь; совсем не закрывайте",
+    "cta.uploading": "Загрузка {p}%", "cta.checking": "Проверяю видео…", "cta.keep_open": "не сворачивайте до 100% · свёрнутым грузит только чат",
+    "chat.go": "Через чат с ботом — можно свернуть", "chat.title": "Отправьте видео в чат",
+    "chat.text": "Настройки сохранены. Пришлите видео боту — Telegram загрузит его, даже если свернуть, и монтаж начнётся сам.",
+    "chat.no_music": "Музыка по ссылке добавляется только при загрузке в приложении",
     "upload.lost": "Связь оборвалась во время загрузки. Попробуйте ещё раз.",
     "toast.accepted_title": "Видео загружено",
     "toast.accepted": "Приложение можно закрыть: монтаж идёт на сервере. Готовый ролик придёт в чат, прогресс виден в «Результатах».",
@@ -238,7 +241,10 @@ const I18N = {
     "edit.s1_lead_split": "On top — what you show, below — you on camera. We'll turn the two videos into a reel with captions.",
     "cta.topup": "Top up balance", "cta.missing": "{n} short of a reel",
     "cta.free": "free for the owner", "cta.ready": "the finished reel arrives in the chat", "cta.pick": "pick a video first", "cta.charge": "uses {c} of your {n}",
-    "cta.uploading": "Uploading {p}%", "cta.checking": "Checking the video…", "cta.keep_open": "you can minimise — the upload resumes when you come back; just don’t close it",
+    "cta.uploading": "Uploading {p}%", "cta.checking": "Checking the video…", "cta.keep_open": "keep it open until 100% · only the chat uploads minimised",
+    "chat.go": "Via the bot chat — you can minimise", "chat.title": "Send the video to the chat",
+    "chat.text": "Settings saved. Send the video to the bot — Telegram uploads it even when minimised, and editing starts by itself.",
+    "chat.no_music": "Music from a link is added only when uploading in the app",
     "upload.lost": "The connection dropped during upload. Please try again.",
     "toast.accepted_title": "Video uploaded",
     "toast.accepted": "You can close the app: editing runs on the server. The finished reel arrives in the chat; progress is in “Results”.",
@@ -1388,6 +1394,7 @@ function initEdit() {
       maxClips() > 1 ? tr("req.clips", { n: maxClips() }) : "",
     ].filter(Boolean).join("\n"));
   });
+  $("#via-chat").addEventListener("click", sendViaChat);
   $("#send-in-chat").addEventListener("click", () => {
     haptic();
     openTelegram(`https://t.me/${state.boot.bot_username}`);
@@ -1541,6 +1548,7 @@ function renderCta(progressText, share) {
   const sub = $("#cta-sub");
   $("#cta-fill").style.width = share ? `${Math.round(share * 100)}%` : "0";
   if (!u) return;
+  $("#via-chat").hidden = Boolean(progressText) || state.layout === "split";
   if (progressText) {
     title.textContent = progressText;
     sub.textContent = tr("cta.keep_open");
@@ -1603,6 +1611,26 @@ async function onCta() {
   }
 }
 
+// «Через чат»: выбранное на шаге оформления запоминается на сервере, а видео
+// человек присылает боту. Чат Telegram заливает сам и свёрнутым — WebView на
+// iOS при сворачивании замирает, и загрузка из приложения встаёт.
+async function sendViaChat() {
+  if (state.busy) return;
+  haptic();
+  const btn = $("#via-chat");
+  btn.disabled = true;
+  try {
+    await api("/api/settings", { method: "POST", body: { preset: state.preset, options: { ...state.options, accent: state.accent } } });
+  } catch (e) {
+    // Старый сервер без этой ручки: ролик из чата возьмёт прошлые настройки — в чат всё равно ведём.
+    if (e.status !== 404) { btn.disabled = false; popup(tr("err.title"), e.message); return; }
+  }
+  btn.disabled = false;
+  if (state.music.status === "ready") toast(tr("chat.no_music"));
+  popup(tr("chat.title"), tr("chat.text"));
+  openTelegram(`https://t.me/${state.boot.bot_username}`);
+}
+
 // Один файл кусками; `onBytes(сколько принято)` — для общей полосы прогресса.
 // Ждать, пока страница снова станет видимой (приложение развернули).
 function untilVisible() {
@@ -1627,6 +1655,28 @@ function guardClosing(on) {
   } catch (_) { /* старый клиент */ }
 }
 
+// Кусок — через XHR, а не fetch: у fetch нет прогресса отправки, и полоса
+// стояла на «0%», пока не уйдут целые 8 МБ (на мобильной сети — десятки секунд).
+function putChunk(path, blob, onSent) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", path);
+    x.setRequestHeader("Authorization", `tma ${tg ? tg.initData : ""}`);
+    x.upload.onprogress = (ev) => onSent(ev.loaded);
+    x.onload = () => {
+      let data = {};
+      try { data = JSON.parse(x.responseText || "{}"); } catch (_) { /* пустой ответ */ }
+      if (x.status >= 200 && x.status < 300) { resolve(data); return; }
+      const err = new Error(data.error || `HTTP ${x.status}`);
+      err.status = x.status;
+      err.data = data;
+      reject(err);
+    };
+    x.onerror = x.ontimeout = x.onabort = () => reject(new Error(tr("upload.lost")));
+    x.send(blob);
+  });
+}
+
 async function uploadOne(file, onBytes) {
   const start = await api("/api/uploads", { method: "POST", body: { size: file.size, name: file.name } });
   const id = start.upload_id;
@@ -1637,7 +1687,8 @@ async function uploadOne(file, onBytes) {
     const end = Math.min(size, offset + start.chunk_bytes);
     onBytes(offset);
     try {
-      const res = await api(`/api/uploads/${id}?offset=${offset}`, { method: "PUT", body: file.slice(offset, end), raw: true });
+      const at = offset;
+      const res = await putChunk(`/api/uploads/${id}?offset=${at}`, file.slice(at, end), (n) => onBytes(at + n));
       offset = res.received;
       failures = 0;
     } catch (e) {

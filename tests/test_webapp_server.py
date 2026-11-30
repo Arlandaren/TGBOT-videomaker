@@ -1769,3 +1769,43 @@ def test_a_support_contact_becomes_a_telegram_link():
     assert _tg_link("https://t.me/reel_support") == "https://t.me/reel_support"
     assert _tg_link("напишите нам") == "", "из произвольного текста ссылку не выдумываем"
     assert _tg_link(None) == "" and _tg_link("  ") == ""
+
+
+async def test_the_design_step_is_remembered_for_a_video_sent_to_the_chat(booted, monkeypatch):
+    """«Отправить через чат»: тема и переключатели запоминаются без видео."""
+    from src.core.preset import available
+    from src.db import repo
+
+    saved = {}
+
+    async def set_preset(user_id, preset):
+        saved["preset"] = (user_id, preset)
+
+    async def set_settings(user_id, **values):
+        saved["settings"] = (user_id, values)
+
+    monkeypatch.setattr(repo, "set_user_preset", set_preset)
+    monkeypatch.setattr(repo, "set_user_settings", set_settings)
+    theme = sorted(available())[0]
+    resp = await booted.post(
+        "/api/settings", headers=auth(), json={"preset": theme, "options": {"sfx": False, "accent": "theme"}}
+    )
+    assert resp.status == 200
+    assert saved["preset"] == (42, theme)
+    user_id, values = saved["settings"]
+    assert user_id == 42 and values["sfx"] is False and values["accent"] == "theme"
+
+
+async def test_an_unknown_theme_is_not_remembered(booted, monkeypatch):
+    from src.db import repo
+
+    touched = []
+
+    async def nope(*args, **kwargs):
+        touched.append(args)
+
+    monkeypatch.setattr(repo, "set_user_preset", nope)
+    monkeypatch.setattr(repo, "set_user_settings", nope)
+    resp = await booted.post("/api/settings", headers=auth(), json={"preset": "no-such-theme", "options": {}})
+    assert resp.status == 400
+    assert touched == []

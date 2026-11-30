@@ -84,7 +84,10 @@ svg { flex: none; }
 .shell { min-height: 100vh; }
 /* Низ — ровно под плавающую панель (её высоту меряет app.js), без лишнего запаса:
    лишние 40 px заставляли главную листаться на обычных телефонах. */
-.main { min-width: 0; padding-bottom: calc(var(--tabbar-h, 72px) + 20px + var(--safe-bottom)); }
+.main { min-width: 0; padding-bottom: calc(var(--tabbar-h, 72px) + 44px + var(--safe-bottom)); }
+/* Шар «Студия» торчит над панелью на ~30 px: длинным экранам нужен запас, а главной —
+   нет, у неё по центру низа пусто, и лишние 24 px заставили бы её листаться. */
+.main:has(> .screens > [data-screen="home"]:not([hidden])) { padding-bottom: calc(var(--tabbar-h, 72px) + 20px + var(--safe-bottom)); }
 .sidebar { display: none; }
 
 .topbar {
@@ -1437,3 +1440,10 @@ button.history-row { min-height: 72px; }
   .hero__visual { width: 200px; margin-top: -100px; }
   #home-recent > .list-row:nth-child(n+3) { display: none; }
 }
+
+/* Шаг оформления — свой поток с кнопкой «назад»: нижняя панель только
+   перекрывала кнопку загрузки и подпись под ней (как в редакторе сцен). */
+html.is-design .tabbar { display: none; }
+html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
+.via-chat { align-self: center; justify-content: center; min-height: 38px; margin-top: 2px; }
+.via-chat svg { color: #2db547; }

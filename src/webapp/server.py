@@ -486,6 +486,8 @@ def cap_em(file: str | None) -> float | None:
 
 async def bootstrap(request: web.Request) -> web.Response:
     """Всё, что приложению нужно для первого экрана, одним запросом."""
+    from src.bot.handlers.video import CLOUD_BOT_API_MAX_MB  # отложенно: хендлеры тянут весь бот
+
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
     user = await _db_user(request)
@@ -611,6 +613,9 @@ async def bootstrap(request: web.Request) -> web.Response:
                 "chunk_bytes": cfg.webapp_chunk_mb * 1024 * 1024,
                 # Сколько видео склеивается в один ролик (`pipeline.join`).
                 "max_clips": _max_clips(),
+                # Больше этого бот из чата файл не получит (облачный Bot API);
+                # null — свой сервер Bot API, лимита нет.
+                "chat_mb": None if cfg.bot_api_url else CLOUD_BOT_API_MAX_MB,
             },
             "defaults": JobOptions().model_dump(),
             # Какие переключатели эффектов показывать: только те, что на этом

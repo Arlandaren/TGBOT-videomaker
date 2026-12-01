@@ -1548,7 +1548,7 @@ function renderCta(progressText, share) {
   const sub = $("#cta-sub");
   $("#cta-fill").style.width = share ? `${Math.round(share * 100)}%` : "0";
   if (!u) return;
-  $("#via-chat").hidden = Boolean(progressText) || state.layout === "split";
+  $("#via-chat").hidden = Boolean(progressText) || !chatTakes();
   if (progressText) {
     title.textContent = progressText;
     sub.textContent = tr("cta.keep_open");
@@ -1614,6 +1614,14 @@ async function onCta() {
 // «Через чат»: выбранное на шаге оформления запоминается на сервере, а видео
 // человек присылает боту. Чат Telegram заливает сам и свёрнутым — WebView на
 // iOS при сворачивании замирает, и загрузка из приложения встаёт.
+// Через чат уходит одно видео и не больше лимита облачного Bot API: файл
+// крупнее бот из чата не получит, и человек зря прождал бы загрузку в Telegram.
+function chatTakes() {
+  if (state.layout === "split" || state.clips.length > 1) return false;
+  const mb = state.boot && state.boot.limits && state.boot.limits.chat_mb;
+  return !mb || !state.file || state.file.size <= mb * 1024 * 1024;
+}
+
 async function sendViaChat() {
   if (state.busy) return;
   haptic();

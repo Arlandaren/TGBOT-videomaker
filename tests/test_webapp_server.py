@@ -1024,6 +1024,12 @@ async def test_bootstrap_lists_the_payhot_methods_and_stars(paying):
         "sbp", "card", "crypto", "stars", "applepay", "googlepay"]
 
 
+async def test_bootstrap_tells_the_app_how_big_a_file_the_chat_takes(booted):
+    """Облачный Bot API отдаёт боту файлы до 20 МБ: крупнее приложение в чат не шлёт."""
+    body = await (await booted.get("/api/bootstrap", headers=auth())).json()
+    assert body["limits"]["chat_mb"] == 20
+
+
 async def test_bootstrap_without_a_key_offers_only_stars(booted):
     body = await (await booted.get("/api/bootstrap", headers=auth())).json()
     assert [m["key"] for m in body["pay_methods"]] == ["stars"]

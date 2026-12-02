@@ -62,6 +62,40 @@ def test_zero_keeps_the_source_rate():
     assert target_fps(0.0, cfg(output_fps=0, render_fps=25)) == 25
 
 
+def test_the_cap_lowers_only_faster_footage():
+    """«Как снято, но не выше 30»: 60 → 30, а 24/25/30 остаются как есть —
+    кадры повтором не добираются."""
+    capped = cfg(output_fps=0, output_fps_max=30)
+    assert target_fps(59.94, capped) == 30 and target_fps(50.0, capped) == 30
+    assert target_fps(30.0, capped) == 30 and target_fps(25.0, capped) == 25
+    assert target_fps(23.976, capped) == 24
+    # Заданная частота сильнее потолка.
+    assert target_fps(30.0, cfg(output_fps=60, output_fps_max=30)) == 60
+
+
+def test_the_cut_already_lowers_the_rate(tmp_path):
+    """Понижение — в нарезке: кроп и рендер сразу получают 30 кадров, без
+    лишнего прохода после кропа. И ролик «резать нечего» тоже не копируется."""
+    from src.core.edl import EDL, Cut
+    from src.pipeline.cut import apply_cuts
+
+    src = tmp_path / "clip60.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-v", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=144x256:rate=60:duration=2",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-shortest", str(src)],
+        check=True,
+    )
+    whole = EDL.model_construct(cuts=[Cut(src_in=0.0, src_out=2.0, reason="keep")])
+    out = apply_cuts(whole, src, tmp_path / "whole.mp4", normalize_audio=False,
+                     cfg=cfg(output_fps=0, output_fps_max=30))
+    assert round(probe(out).fps) == 30
+    out = apply_cuts(whole, src, tmp_path / "free.mp4", normalize_audio=False, cfg=cfg(output_fps=0))
+    assert round(probe(out).fps) == 60
+
+
 def test_the_source_rate_is_the_default():
     # 60 повтором кадров плавности не даёт, а рендер удваивает (см. config);
     # дорисовка по движению в лимиты воркера не помещается.

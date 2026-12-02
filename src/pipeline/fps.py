@@ -59,7 +59,8 @@ def target_fps(src_fps: float, cfg: Settings | None = None) -> int:
     cfg = cfg or default_settings
     if cfg.output_fps > 0:
         return cfg.output_fps
-    return int(round(src_fps)) if src_fps and src_fps > 0 else cfg.render_fps
+    fps = int(round(src_fps)) if src_fps and src_fps > 0 else cfg.render_fps
+    return min(fps, cfg.output_fps_max) if cfg.output_fps_max > 0 else fps
 
 
 @dataclass(frozen=True)

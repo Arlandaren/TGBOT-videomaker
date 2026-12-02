@@ -777,3 +777,36 @@ def test_invented_credits_never_reach_the_captions(monkeypatch, tmp_path):
     ]})
     got = asr._transcribe_faster_whisper(tmp_path / "a.wav", language="ru", model_name="m")
     assert [w.text for w in got.words] == ["Привет", "всем"] and got.dropped_segments == 1
+
+
+def test_local_recognition_runs_one_at_a_time():
+    """Воркер берёт несколько роликов сразу (потоки одного процесса): локальная
+    модель не грузится и не гоняется двумя задачами одновременно."""
+    import threading
+    import time
+
+    from src.pipeline import asr as asr_mod
+
+    inside: list[int] = []
+    overlaps: list[bool] = []
+
+    @asr_mod._one_at_a_time
+    def fake() -> None:
+        inside.append(1)
+        overlaps.append(len(inside) > 1)
+        time.sleep(0.05)
+        inside.pop()
+
+    threads = [threading.Thread(target=fake) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert overlaps == [False] * 4
+    # Оба локальных бэкенда под замком, и он повторно входимый (whisperx при
+    # сбое сам зовёт faster-whisper).
+    assert asr_mod._transcribe_faster_whisper.__wrapped__
+    assert asr_mod._transcribe_whisperx.__wrapped__
+    with asr_mod._LOCAL_ASR_LOCK:
+        with asr_mod._LOCAL_ASR_LOCK:
+            pass

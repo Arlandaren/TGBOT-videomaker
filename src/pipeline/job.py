@@ -475,9 +475,18 @@ async def process_video(
         # таймлайне, что и план, а кроп длительность не меняет. Ждёт вставок —
         # на них ложатся звуковые эффекты. Стадию прогресса не сообщает: после
         # «кадрирую» полоса пошла бы назад.
+        #
+        # Звук, замер яркости и маска друг от друга не зависят и идут РАЗОМ:
+        # замер пишет в лист только `bg_luma` субтитров, а звук и маска его не
+        # читают. Это три разных ffmpeg/onnx на одном кадрированном видео —
+        # раньше они ждали друг друга (на ролике 2:30 звук и замер — по 22 с).
         audio_path: str | None = None
         audio_report: dict[str, Any] | None = None
-        if cfg.audio_post_enabled:
+
+        async def audio_post() -> None:
+            nonlocal audio_path, audio_report
+            if not cfg.audio_post_enabled:
+                return
             t = time.perf_counter()
             try:
                 track = await asyncio.to_thread(
@@ -498,18 +507,23 @@ async def process_video(
                 log.warning("звуковой пост пропущен: %s", e)
             mark("audio", t)
 
-        t = time.perf_counter()
-        await asyncio.to_thread(
-            _measure_luma, edl, staged, preset=style, cut_pauses=cut_pauses, cfg=cfg
-        )
-        mark("luma", t)
+        async def luma() -> None:
+            t = time.perf_counter()
+            await asyncio.to_thread(
+                _measure_luma, edl, staged, preset=style, cut_pauses=cut_pauses, cfg=cfg
+            )
+            mark("luma", t)
 
-        t = time.perf_counter()
-        behind = await asyncio.to_thread(
-            _measure_behind, edl, staged, work, preset=style, cut_pauses=cut_pauses,
-            backend=backend or cfg.render_backend, cfg=cfg,
-        )
-        mark("matte", t)
+        async def matte():
+            t = time.perf_counter()
+            found = await asyncio.to_thread(
+                _measure_behind, edl, staged, work, preset=style, cut_pauses=cut_pauses,
+                backend=backend or cfg.render_backend, cfg=cfg,
+            )
+            mark("matte", t)
+            return found
+
+        _, _, behind = await asyncio.gather(audio_post(), luma(), matte())
 
         # ---------------------------------------------------------- рендер
         await _notify(progress, "render")

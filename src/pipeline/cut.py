@@ -15,6 +15,7 @@ from src.core.config import Settings, settings as default_settings
 from src.core.edl import EDL, Cut
 from src.core.proc import INTERMEDIATE_PRESET, ffmpeg
 from src.pipeline.audio import loudnorm_filter, measure_loudness
+from src.pipeline.fps import target_fps
 from src.pipeline.probe import MediaInfo, probe
 
 log = logging.getLogger(__name__)
@@ -85,8 +86,20 @@ def apply_cuts(
     if not segments:
         raise ValueError("в EDL нет kept-кусков: нечего склеивать")
 
+    src_fps = int(round(info.fps)) or cfg.render_fps
+    # Частота ПОНИЖАЕТСЯ здесь, а не после кропа (`fps.to_output_fps`): тогда
+    # кроп, замеры, маска и рендер сразу работают с меньшим числом кадров, а
+    # лишнего прохода ffmpeg нет. Повышение (дорисовка до 60) — по-прежнему
+    # после кропа: там кадр уже 1080×1920, а не исходные 4K.
+    fps = min(src_fps, target_fps(info.fps, cfg))
+
     # Резать нечего — весь ролик целиком. Копируем без второго пересжатия.
-    if len(segments) == 1 and segments[0].src_in <= 0.01 and segments[0].src_out >= info.duration - 0.01:
+    if (
+        fps == src_fps
+        and len(segments) == 1
+        and segments[0].src_in <= 0.01
+        and segments[0].src_out >= info.duration - 0.01
+    ):
         if not normalize_audio or not info.has_audio:
             log.info("нарезка не требуется, копирую поток")
             ffmpeg(["-i", str(src), "-c", "copy", "-movflags", "+faststart", str(dst)], timeout=1800)
@@ -96,7 +109,6 @@ def apply_cuts(
     if normalize_audio and info.has_audio:
         audio_filter = loudnorm_filter(measure_loudness(src))
 
-    fps = int(round(info.fps)) or cfg.render_fps
     fc, outputs = build_filter(segments, has_audio=info.has_audio, fps=fps, audio_filter=audio_filter)
 
     args = ["-i", str(src), "-filter_complex", fc]

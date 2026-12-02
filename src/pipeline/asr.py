@@ -26,7 +26,9 @@ import logging
 import math
 import os
 import re
+import functools
 import tempfile
+import threading
 import unicodedata
 import wave
 from dataclasses import dataclass, field
@@ -50,6 +52,23 @@ os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "20")
 
 # Модели тяжёлые (сотни МБ) — грузим один раз на процесс.
 _MODEL_CACHE: dict[tuple, Any] = {}
+
+# Локальное распознавание — строго по одному на процесс. Воркер берёт
+# несколько роликов сразу (`MAX_CONCURRENT_JOBS`), и это потоки одного
+# процесса: без замка две задачи одновременно грузили бы модель (по 1.7 ГБ
+# каждая, кеш ещё пуст) и гоняли бы её из двух потоков. Модель и так занимает
+# все ядра (`WHISPER_CPU_THREADS`), так что очередь здесь ничего не стоит.
+# Повторно входимый: whisperx при сбое сам зовёт faster-whisper.
+_LOCAL_ASR_LOCK = threading.RLock()
+
+
+def _one_at_a_time(fn):
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _LOCAL_ASR_LOCK:
+            return fn(*args, **kwargs)
+
+    return locked
 
 
 @dataclass(slots=True)
@@ -448,6 +467,7 @@ def unreadable_share(words: list[Word]) -> float:
 # ------------------------------------------------------------------ бэкенды
 
 
+@_one_at_a_time
 def _transcribe_faster_whisper(wav: Path, *, language: str | None, model_name: str) -> ASRResult:
     from faster_whisper import WhisperModel
 
@@ -571,6 +591,7 @@ def _whisperx_model(model_name: str, language: str | None):
     return model
 
 
+@_one_at_a_time
 def _transcribe_whisperx(wav: Path, *, language: str | None, model_name: str) -> ASRResult:
     """whisperx с откатом на faster_whisper на ЛЮБОМ его отказе.
 

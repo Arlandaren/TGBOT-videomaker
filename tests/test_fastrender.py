@@ -236,7 +236,120 @@ def test_only_frosted_glass_needs_whole_frames(blur, pill_blur, panel, pill, who
     plan.blocks = [block]
     work = fr.browser_work(plan, 120, all_captions=True)
     assert bool(work.under) is whole
-    assert 10 in work.under or 10 in work.overlay
+    assert 10 in work.under or 10 in work.overlay or 10 in work.reuse
+
+
+# ---------------------------------------------------------------- повтор кадров слоя
+
+
+def _words_block(*spans, **kw) -> PlanBlock:
+    words = [PlanWord(text=f"слово{i}", start=s, end=e, emphasis=kw.get("emphasis", "none"),
+                      emoji=None, word_idx=i, size=76.0) for i, (s, e) in enumerate(spans)]
+    return PlanBlock(start=spans[0][0], end=spans[-1][1], position="bottom", lines=[words],
+                     rect=PlanRect(x=100, y=1300, width=400, height=200))
+
+
+def _anim_plan(*blocks) -> RenderPlan:
+    plan = _plan()
+    plan.preset = {"animation": {"pop_ms": 160, "block_in_ms": 180, "block_out_ms": 140,
+                                 "block_overlap_min_ms": 220, "block_gap_ms": 0, "word_in_ms": 0}}
+    plan.blocks = list(blocks)
+    return plan
+
+
+def test_a_still_caption_is_shot_once_and_repeated():
+    """Блок 0.5-3.5 с, два слова: между событиями слой неподвижен, и браузер его
+    не снимает — кадры идут повтором последнего снятого."""
+    plan = _anim_plan(_words_block((0.5, 1.0), (2.5, 3.5)))
+    work = fr.browser_work(plan, 120, all_captions=True)
+    full = fr.browser_work(plan, 120, all_captions=True, dedup=False)
+    assert set(work.overlay) | set(work.reuse) == set(full.overlay)
+    assert not set(work.overlay) & set(work.reuse)
+    # Вход блока и начало каждого слова — снимаются.
+    for f in (15, 16, 20, 75, 76, 80):
+        assert f in work.overlay, f
+    # Между словами слой стоит: 1.5-2.3 с — повтор.
+    for f in range(45, 70):
+        assert f in work.reuse, f
+    # Повтор всегда берёт снятый кадр, и не из будущего.
+    assert all(src in work.overlay and src < f for f, src in work.reuse.items())
+    assert len(work.overlay) < len(full.overlay) // 2
+
+
+def test_head_anchored_and_shouting_words_keep_every_frame():
+    anchored = _words_block((0.5, 1.0), (2.5, 3.5))
+    anchored.anchor_path = [[0.0, float(i)] for i in range(100)]
+    reuse = fr.browser_work(_anim_plan(anchored), 120, all_captions=True).reuse
+    # Вся жизнь блока (15 … 105 + хвост 8) снимается; после неё слой пуст.
+    assert not any(15 <= f <= 114 for f in reuse)
+    # Крик: пружина угла — две секунды подряд снимаются.
+    shout = _words_block((0.5, 3.5), emphasis="shout")
+    work = fr.browser_work(_anim_plan(shout), 120, all_captions=True)
+    assert all(f in work.overlay for f in range(15, 75))
+
+
+def test_broll_and_graphics_are_never_repeated():
+    plan = _anim_plan(_words_block((0.5, 3.5)))
+    plan.broll = [_card(1.0, 2.0)]
+    plan.meta = {"visuals": {"overlays": [{"kind": "sticker", "start": 2.5, "end": 3.0, "out_frames": 9}]}}
+    work = fr.browser_work(plan, 120, all_captions=True)
+    assert not any(28 <= f <= 61 for f in work.reuse)  # вставка 1-2 с
+    assert not any(73 <= f <= 108 for f in work.reuse)  # стикер с уходом
+
+
+def test_a_repeated_frame_gets_the_layer_of_its_source(tmp_path, monkeypatch):
+    """Сквозной прогон со «снятым браузером»: повторные кадры получают слой."""
+    import cv2
+
+    src = tmp_path / "in.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", "color=c=black:s=360x640:r=30:d=2",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)],
+        check=True, timeout=120,
+    )
+    from src.core.preset import load_preset
+
+    block = _words_block((0.2, 1.8))
+    block.title_card = True  # блок браузера и в режиме без hybrid
+    plan = _anim_plan(block)
+    plan.preset = load_preset("pulse").model_dump()
+    plan.width, plan.height, plan.duration, plan.video = 360, 640, 2.0, str(src)
+    work = fr.browser_work(plan, 60)
+    assert work.reuse, "в ролике должны быть повторные кадры"
+
+    layer = np.zeros((640, 360, 4), np.uint8)
+    layer[100:200, 100:200] = 255  # белый квадрат
+    png = tmp_path / "layer.png"
+    png.write_bytes(cv2.imencode(".png", layer)[1].tobytes())
+    shot: list[int] = []
+
+    class Feed:
+        def __init__(self, plan, work, work_dir, cfg, on_progress):
+            self.kind = {f: "overlay" for f in work.overlay}
+
+        def wait(self, frame):
+            shot.append(frame)
+            return png
+
+        def close(self):
+            pass
+
+        def check(self):
+            pass
+
+    monkeypatch.setattr(fr, "_BrowserFeed", Feed)
+    out = tmp_path / "out.mp4"
+    fr.render_fast(plan, out, work_dir=tmp_path, cfg=settings)
+    assert not set(shot) & set(work.reuse)
+
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+        capture_output=True, check=True, timeout=60,
+    ).stdout
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, 640, 360)
+    for f in sorted(work.reuse)[:: max(1, len(work.reuse) // 8)]:
+        assert frames[f][150, 150] > 200, f"повторный кадр {f} без слоя"
+        assert frames[f][400, 300] < 40
 
 
 def test_pills_of_every_theme_get_their_frosted_glass():

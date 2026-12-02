@@ -40,7 +40,7 @@ import subprocess
 import threading
 import time
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -118,6 +118,9 @@ class BrowserWork:
     blocks: tuple[int, ...] = ()
     under: tuple[int, ...] = ()  # целый кадр: слою нужны пиксели видео
     overlay: tuple[int, ...] = ()  # прозрачный слой поверх кадра ffmpeg
+    # Кадр слоя → кадр, который браузер уже снял и который выглядит так же
+    # (`_changing`): такие кадры браузер не снимает вовсе.
+    reuse: dict[int, int] = field(default_factory=dict)
 
     @property
     def frames(self) -> int:
@@ -174,7 +177,94 @@ def _frosted(plan: RenderPlan, b: Any) -> bool:
     return bool(panel.get("enabled", True)) and (panel.get("blur") or 0) > 0
 
 
-def browser_work(plan: RenderPlan, total: int, *, all_captions: bool = False) -> BrowserWork:
+# Запас к каждому окну изменений, в кадрах. Ноль — проверено 02.12.2026 на
+# настоящем Chromium: все кадры слоя сняты подряд в одной вкладке, и каждый
+# пропущенный кадр побайтно равен своему источнику — темы bold, pulse,
+# cursive, glass, widescreen, со словами-криками и акцентами (924 кадра на
+# тему, 60 к/с). В несколько вкладок одинаковый DOM растрируется по-разному
+# (слой `willChange: transform` помнит масштаб растра с прошлого кадра своей
+# вкладки) — это мерцание в 1-2 px, и повтор кадра его только убирает.
+CHANGE_MARGIN = 0
+
+
+def _fade_frames(ms: float, fps: float) -> int:
+    """`fadeFrames` из `style.ts`: без порога в восемь кадров."""
+    return max(1, _js_round(ms / 1000 * fps))
+
+
+def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int) -> set[int]:
+    """Кадры, на которых прозрачный слой браузера МОЖЕТ отличаться от
+    предыдущего кадра. На остальных он ровно такой же — их браузер не снимает.
+
+    Субтитр меняется только около событий (`Captions.tsx`): вход блока
+    (`rise` за `inFrames`), уход (`fall` за `outFrames` от `outStart`), конец
+    его окна видимости (`end + tail`), начало слова (пшик `pop_ms`, проявление
+    `word_in_ms`, у крика — тряска и пружина) и кадр после его конца (слово
+    становится прошедшим). Между событиями блок неподвижен: непрерывной
+    анимации у субтитров нет. Исключения — блок, привязанный к голове
+    (`anchor_path`: сдвиг на каждом кадре), и блок «за головой» (маска на
+    каждом кадре): они меняются всё время жизни. Вставки b-roll (наезд Ken
+    Burns) и графика (`Overlays.tsx`) — тоже целиком: их анимации здесь не
+    разбираются, и это сознательный запас.
+    """
+    fps = plan.fps
+    a = plan.preset.get("animation") or {}
+
+    def num(key: str, fallback: float) -> float:
+        v = a.get(key)
+        return float(v) if isinstance(v, (int, float)) else fallback
+
+    out: set[int] = set()
+
+    def span(first: int, last: int) -> None:
+        # И кадр ПОСЛЕ окна: на нём слой меняется в последний раз (уходит в покой).
+        out.update(range(max(0, first - CHANGE_MARGIN), min(total, last + CHANGE_MARGIN + 2)))
+
+    gap_ms = num("block_gap_ms", 0)
+    leaves_early = gap_ms > 0
+    tail = _anim_frames(max(num("block_out_ms", 140), num("block_overlap_min_ms", 220)), fps)
+    in_frames = (_fade_frames if leaves_early else _anim_frames)(num("block_in_ms", 180), fps)
+    pop = _anim_frames(num("pop_ms", 160), fps)
+    reveal = num("word_in_ms", 0)
+    word_window = max(pop, _fade_frames(reveal, fps) if reveal > 0 else 0)
+    # Крик: тряска `0.36 с` и пружина угла. Натуральную длину пружины меряет
+    # `measureSpring` в браузере; здесь — две секунды с запасом: криков в
+    # ролике единицы, а недоснятая пружина — это застывший наклон слова.
+    shout_window = max(word_window, MIN_ANIM_FRAMES, _js_round(0.36 * fps), 2 * fps)
+
+    for i in blocks:
+        b = plan.blocks[i]
+        s, e = _js_round(b.start * fps), _js_round(b.end * fps)
+        if b.anchor_path or b.behind is not None:
+            span(s, e + tail)
+            continue
+        span(s, s + in_frames)
+        if leaves_early:
+            out_frames = _fade_frames(num("block_out_ms", 140), fps)
+            out_start = e - _fade_frames(gap_ms, fps) - out_frames
+            span(out_start, out_start + out_frames)
+        else:
+            span(e, e + tail)
+        span(e + tail, e + tail)  # конец окна видимости блока
+        for w in b.words:
+            ws, we = _js_round(w.start * fps), _js_round(w.end * fps)
+            span(ws, ws + (shout_window if w.emphasis == "shout" else word_window))
+            span(we, we + 1)  # «звучит» → «прозвучало»
+
+    visuals = plan.meta.get("visuals") or {}
+    for item in visuals.get("overlays") or []:
+        o = int(item.get("out_frames") or 0)
+        span(_js_round(float(item.get("start", 0)) * fps) - LEAD_FRAMES,
+             _js_round(float(item.get("end", 0)) * fps) + max(TAIL_FRAMES, o + 2))
+    for item in plan.broll:
+        if item.asset:
+            span(_js_round(item.start * fps) - LEAD_FRAMES, _js_round(item.end * fps) + BROLL_TAIL_FRAMES)
+    return out
+
+
+def browser_work(
+    plan: RenderPlan, total: int, *, all_captions: bool = False, dedup: bool = True
+) -> BrowserWork:
     """Какие кадры и какие слои снимет браузер.
 
     `all_captions` — все субтитры рисует браузер (режим `hybrid`): вид ровно
@@ -204,8 +294,23 @@ def browser_work(plan: RenderPlan, total: int, *, all_captions: bool = False) ->
                              tail=max(TAIL_FRAMES, out + 2)))
     for i in blocks:
         overlay.update(_span(plan.blocks[i].start, plan.blocks[i].end, fps, total))
+    overlay -= under
+    reuse: dict[int, int] = {}
+    if dedup:
+        # Снимается первый кадр каждого непрерывного куска слоя и каждый кадр,
+        # где слой мог измениться; остальные — копия последнего снятого.
+        changing = _changing(plan, blocks, total)
+        shot: set[int] = set()
+        last = -1
+        for f in sorted(overlay):
+            if f - 1 not in overlay or f in changing:
+                shot.add(f)
+                last = f
+            else:
+                reuse[f] = last
+        overlay = shot
     return BrowserWork(blocks=blocks, under=tuple(sorted(under)),
-                       overlay=tuple(sorted(overlay - under)))
+                       overlay=tuple(sorted(overlay)), reuse=reuse)
 
 
 def supports(plan: RenderPlan, *, all_captions: bool = False) -> tuple[bool, str]:
@@ -470,9 +575,15 @@ class _Painter:
 
     def _whole(self, bgr: np.ndarray):
         y, u, v = self._rgb_to_yuv(bgr[..., 2::-1])
-        return "under", (np.clip(y + 0.5, 0, 255).astype(np.uint8),
-                         np.clip(self._half(u) + 0.5, 0, 255).astype(np.uint8),
-                         np.clip(self._half(v) + 0.5, 0, 255).astype(np.uint8))
+        planes = (np.clip(y + 0.5, 0, 255).astype(np.uint8),
+                  np.clip(self._half(u) + 0.5, 0, 255).astype(np.uint8),
+                  np.clip(self._half(v) + 0.5, 0, 255).astype(np.uint8))
+        # Только для чтения: слой может достаться и следующим кадрам
+        # (`BrowserWork.reuse`), а `paint` докрашивает полосу на месте — с
+        # запретом записи он сначала снимет копию.
+        for p in planes:
+            p.setflags(write=False)
+        return "under", planes
 
     def prepare(self, kind: str, path: Path | None):
         """Кадр браузера → готовые к наложению плоскости. Идёт в потоке: cv2 и
@@ -833,6 +944,7 @@ def render_fast(
     frame = 0
     missing = 0
     finished = False
+    held: tuple[int, Any] = (-1, None)
     # Байты последнего прочитанного кадра — как их отдал декодер. Буфер кадра
     # `paint` красит на месте, поэтому удерживать надо именно байты, а не буфер.
     last_raw = bytes(size)
@@ -860,6 +972,15 @@ def render_fast(
                 layer = pending.pop(frame).result()
                 if layer is None and feed is not None and feed.kind[frame] == "under":
                     missing += 1
+                held = (frame, layer)
+            elif frame in work.reuse:
+                # Кадр слоя такой же, как снятый раньше: его разобранные
+                # плоскости и кладём. Источник — всегда последний снятый кадр
+                # слоя (`browser_work`), поэтому хранить больше одного незачем.
+                src, kept = held
+                layer = kept if src == work.reuse[frame] else None
+                if src != work.reuse[frame]:
+                    log.warning("кадр %d: нет снятого кадра %d — кадр без слоя", frame, work.reuse[frame])
             enc.stdin.write(painter.paint(buf, frame, layer).tobytes())
             frame += 1
             if on_progress and frame % max(1, total // 50) == 0:
@@ -903,7 +1024,7 @@ def render_fast(
         log.warning("быстрый рендер: %d целых кадров браузера не снялись — там кадр ffmpeg", missing)
     seconds = time.monotonic() - started
     log.info(
-        "быстрый рендер: %d кадров (браузер — %d) за %.1f с (%.2fx реального времени)",
-        frame, work.frames, seconds, seconds / max(0.001, plan.duration),
+        "быстрый рендер: %d кадров (браузер — %d, повтором — %d) за %.1f с (%.2fx реального времени)",
+        frame, work.frames, len(work.reuse), seconds, seconds / max(0.001, plan.duration),
     )
     return out

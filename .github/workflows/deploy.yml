@@ -140,7 +140,7 @@ jobs:
           # Имя хоста то же, что в локальном ~/.ssh/config: update.sh не меняется.
           cat > ~/.ssh/config <<'EOF'
           Host redstar
-            HostName 77.216.6.4
+            HostName 77.216.149.12
             User developer
             IdentityFile ~/.ssh/deploy
             IdentitiesOnly yes

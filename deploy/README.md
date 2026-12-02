@@ -50,6 +50,7 @@ deploy/update.sh
 | ролики и исходники | `~/reelbot-runtime/storage` (`STORAGE_BACKEND=local`, MinIO не нужен) |
 | модель распознавания | `~/reelbot-runtime/hf` |
 | службы | `~/.config/systemd/user/reelbot-*.service` (копии из `deploy/systemd/`) |
+| системные пакеты Skia | `libegl1`, `libgl1` (ставит `admin` через apt; без них `skia-python` не грузится, и субтитры быстрой сборки снова рисует браузер) |
 
 Порты только на `127.0.0.1`: Postgres 5439, Redis 6390, Mini App 8099. Наружу
 приложение выходит через cloudflared-туннель. Его держит отдельная служба

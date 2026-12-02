@@ -1,0 +1,368 @@
+"""Слой Skia (`src/pipeline/skia_layer.py`) — зеркало браузерного рисования.
+
+Формулы сверяются с тем кодом, который уходит в кадр браузером: движение
+стикера — с `render/src/visuals/motion.mjs`, пружина крика — с Remotion из
+`render/node_modules` (обоих считает node). Раскладка — с `src/core/geometry.py`,
+которым Python мерил строки и который сверен с Chromium до 2 px.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from src.core.config import settings
+from src.core.geometry import Rect as PlanRect
+from src.core.render_plan import PlanBlock, PlanWord, RenderPlan
+from src.pipeline import fastrender as fr
+from src.pipeline import skia_layer as SL
+
+ROOT = Path(__file__).resolve().parents[1]
+MOTION = ROOT / "render" / "src" / "visuals" / "motion.mjs"
+STYLE = ROOT / "render" / "src" / "style.ts"
+CAPTIONS = ROOT / "render" / "src" / "layers" / "Captions.tsx"
+REMOTION_SPRING = ROOT / "render" / "node_modules" / "remotion" / "dist" / "cjs" / "spring" / "index.js"
+
+needs_skia = pytest.mark.skipif(SL.skia is None, reason=f"нет skia-python: {SL._IMPORT_ERROR}")
+
+
+def _node() -> str:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("нет node — эталонные формулы не считаются")
+    return node
+
+
+def _run_node(code: str, *, module: bool) -> object:
+    args = [_node(), *(["--input-type=module"] if module else []), "-e", code]
+    out = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def _preset() -> dict:
+    from src.core.preset import load_preset
+
+    return load_preset("pulse").model_dump()
+
+
+def _plan(blocks: list[PlanBlock] | None = None, overlays: list[dict] | None = None,
+          preset: dict | None = None, duration: float = 6.0) -> RenderPlan:
+    plan = RenderPlan(version=1, fps=30, width=1080, height=1920, duration=duration,
+                      video="in.mp4", preset=preset or _preset(),
+                      meta={"visuals": {"overlays": overlays or [], "scenes": []}})
+    plan.blocks = blocks or []
+    return plan
+
+
+def _block(texts: list[list[str]], *, start: float = 0.5, step: float = 0.3,
+           preset: dict, **kw) -> PlanBlock:
+    """Блок с прямоугольником, посчитанным тем же `geometry`, что и план."""
+    from src.core import geometry as G
+
+    lines, t, idx = [], start, 0
+    for line in texts:
+        row = []
+        for text in line:
+            row.append(PlanWord(text=text, start=t, end=t + step * 0.8, emphasis=kw.get("emphasis", "none"),
+                                emoji=None, word_idx=idx, size=float(preset["font"]["size"])))
+            t += step
+            idx += 1
+        lines.append(row)
+    block = PlanBlock(start=start, end=t, position="bottom", lines=lines)
+    r = G.caption_rect(block, SL._ns(preset), (1080, 1920))
+    block.rect = PlanRect(x=r.x, y=r.y, width=r.width, height=r.height)
+    return block
+
+
+# ------------------------------------------------------------------ константы
+
+
+def test_motion_constants_are_the_ones_the_browser_uses():
+    code = MOTION.read_text(encoding="utf-8")
+    for name in ("MIN_ANIM_FRAMES", "POP_FROM", "POP_OVERSHOOT", "POP_PEAK_AT", "POP_FADE", "POP_OUT",
+                 "SLIDE_RATIO", "SLIDE_MIN_PX", "SLIDE_MAX_PX", "FLOAT_PERIOD_S", "FLOAT_SWAY_DEG",
+                 "SIDE_RATIO", "SIDE_MIN_PX", "SIDE_MAX_PX", "SIDE_FADE", "DROP_RATIO", "DROP_MIN_PX",
+                 "DROP_MAX_PX", "DROP_FADE", "DROP_FALL", "DROP_HOP", "STAMP_FROM", "STAMP_FADE",
+                 "WIPE_FADE"):
+        m = re.search(rf"export const {name} = ([0-9.]+);", code)
+        assert m, f"в motion.mjs нет {name}"
+        assert float(m.group(1)) == pytest.approx(getattr(SL, name)), name
+    spin = re.search(r"export const SPIN_DEG = \{([^}]*)\}", code)
+    assert spin
+    for kind, value in re.findall(r"(\w+): (\d+)", spin.group(1)):
+        assert SL.SPIN_DEG[kind] == int(value)
+
+
+def test_caption_curves_are_the_ones_the_browser_uses():
+    style = STYLE.read_text(encoding="utf-8")
+    assert re.search(r"export const MIN_ANIM_FRAMES = 8;", style)
+    assert "popBump = (q: number, rise = 0.45)" in style
+    assert "1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3)" in style
+    captions = CAPTIONS.read_text(encoding="utf-8")
+    # Тень и тряска крика — числами из Captions.tsx.
+    for frag in ("s * 0.07", "s * 0.012", "s * 0.03", "s * 0.05", "s * 0.1)", "s * 0.11", "s * 0.26",
+                 "Math.round(0.36 * fps)", "Math.PI * 2 * 3 * shakeT", 'transformOrigin: "center bottom"'):
+        assert frag in captions, frag
+
+
+# ------------------------------------------------------------------ кривые
+
+
+def test_pop_bump_rises_and_falls_to_zero():
+    assert SL.pop_bump(0) == 0 and SL.pop_bump(1) == 0
+    assert SL.pop_bump(0.45) == pytest.approx(1.0)
+    assert 0 < SL.pop_bump(0.2) < 1 and 0 < SL.pop_bump(0.8) < 1
+
+
+def test_spring_matches_remotion():
+    if not REMOTION_SPRING.exists():
+        pytest.skip("нет render/node_modules — Remotion не установлен")
+    cfg = {"damping": 12.0, "stiffness": 190.0, "mass": 0.7}
+    code = f"""
+const s = require({json.dumps(str(REMOTION_SPRING))});
+const fps = 30, config = {json.dumps(cfg)};
+const natural = s.measureSpring({{fps, config}});
+const duration = Math.max(8, natural);
+const rows = [];
+for (let f = 0; f <= 40; f++) rows.push(s.spring({{frame: f, fps, config, durationInFrames: duration}}));
+console.log(JSON.stringify({{natural, rows}}));
+"""
+    ref = _run_node(code, module=False)
+    c, m, k = cfg["damping"], cfg["mass"], cfg["stiffness"]
+    assert SL.measure_spring(30, c, m, k) == ref["natural"]
+    duration = SL.spring_frames(30, c, m, k)
+    got = [SL.spring(f, 30, c, m, k, duration) for f in range(41)]
+    assert got == pytest.approx(ref["rows"], abs=1e-9)
+
+
+def test_sticker_motion_matches_motion_mjs():
+    anims = ["pop", "slide", "from_left", "from_right", "drop", "stamp", "wipe", "fade"]
+    base = {"kind": "sticker", "start": 1, "end": 4, "in_frames": 12, "out_frames": 9,
+            "rect": {"x": 100, "y": 300, "width": 200, "height": 160}, "rotate": -6, "seed": 3,
+            "float_px": 10}
+    code = f"""
+import * as m from {json.dumps(MOTION.as_uri())};
+const base = {json.dumps(base)};
+const out = {{}};
+for (const anim of {json.dumps(anims)}) {{
+  out[anim] = [];
+  for (let f = 28; f <= 122; f++) out[anim].push(m.overlayAt({{...base, anim}}, f, 30));
+}}
+console.log(JSON.stringify(out));
+"""
+    ref = _run_node(code, module=True)
+    for anim in anims:
+        for f, want in zip(range(28, 123), ref[anim]):
+            got = SL.overlay_at({**base, "anim": anim}, f, 30)
+            assert got["visible"] == want["visible"], (anim, f)
+            for key in ("opacity", "scale", "dx", "dy", "rotate"):
+                assert got[key] == pytest.approx(want[key], abs=1e-9), (anim, f, key)
+
+
+# ------------------------------------------------------------------ контраст
+
+
+def test_look_without_the_rule_is_the_theme():
+    preset = _preset()
+    preset["contrast"] = {**(preset.get("contrast") or {}), "enabled": False}
+    assert SL.look_for(preset, 0.9) == (preset["panel"]["opacity"], preset["colors"]["active"])
+
+
+def test_look_lifts_the_panel_until_the_text_reads():
+    preset = _preset()
+    preset["panel"] = {**preset["panel"], "enabled": True, "color": "#000000", "opacity": 0.0}
+    preset["contrast"] = {"enabled": True, "min_ratio": 4.5, "luma_dark": 0.2, "luma_light": 0.8,
+                          "panel_opacity_dark": 0.0, "panel_opacity_light": 0.0,
+                          "text_dark": "#FFFFFF", "text_light": "#FFFFFF"}
+    opacity, text = SL.look_for(preset, 0.9)
+    assert text.lower() == "#ffffff" and opacity > 0
+    s = SL._to_srgb(0.9)
+    under = SL._to_linear(s + (SL._to_srgb(0.0) - s) * opacity)
+    assert SL._ratio(1.0, under) == pytest.approx(4.5, abs=0.01)
+
+
+# ------------------------------------------------------------------ что рисует Skia
+
+
+def test_plain_blocks_and_stickers_go_to_skia_and_the_rest_stays_in_the_browser(monkeypatch):
+    monkeypatch.setattr(SL, "available", lambda: True)
+    preset = _preset()
+    plain = _block([["раз", "два"]], preset=preset)
+    card = _block([["титр"]], preset=preset)
+    card.title_card = True
+    glass = _block([["стекло"]], preset=preset)
+    glass.panel = True
+    quiet = _block([["тихо"]], preset=preset)
+    quiet.quiet = True
+    loose = _block([["без", "рамки"]], preset=preset)
+    loose.rect = None
+    overlays = [{"kind": "sticker", "emoji": "🔥", "start": 1, "end": 2},
+                {"kind": "chip", "start": 1, "end": 2},
+                {"kind": "sticker", "emoji": "🔥", "behind": {"dir": "x"}, "start": 1, "end": 2},
+                {"kind": "sticker", "start": 1, "end": 2}]
+    plan = _plan([plain, card, glass, quiet, loose], overlays, preset)
+    blocks, stickers = SL.ownership(plan)
+    assert blocks == {0, 3}  # обычный и тихий регистр
+    assert stickers == {0}
+
+
+def test_a_quiet_block_is_set_in_its_own_register_at_the_left_edge():
+    """Тихий регистр (`registerOf` в Captions.tsx): свой кегль, выключка влево."""
+    preset = _preset()
+    quiet = preset["caption"].get("quiet")
+    if not quiet or not quiet.get("enabled"):
+        pytest.skip("у темы нет тихого регистра")
+    block = _block([["То", "есть", "если"]], preset=preset)
+    block.quiet = True
+    ps = SL.register_preset(preset, block)
+    assert ps["font"]["size"] == quiet["font_size"]
+    assert ps["caption"]["align"] == quiet["align"]
+    assert ps["animation"]["accent_scale"] == 1
+    from src.core import geometry as G
+
+    r = G.caption_rect(block, SL._ns(ps), (1080, 1920))
+    block.rect = PlanRect(x=60.0, y=r.y, width=r.width, height=r.height)
+    lay = SL.layout_block(_plan([block], preset=preset), 0)
+    panel = ps["panel"]
+    pad = (panel["padding_x"] + panel["border_width"]) if panel.get("enabled", True) else 0
+    if quiet["align"] == "left":
+        assert lay.words[0].x == pytest.approx(60.0 + pad, abs=0.01)
+    assert lay.words[0].size == pytest.approx(block.lines[0][0].size)
+    assert lay.preset is not preset and lay.preset["font"]["size"] == quiet["font_size"]
+
+
+def test_the_switch_hands_everything_back_to_the_browser(monkeypatch):
+    monkeypatch.setenv("RENDER_SKIA", "0")
+    preset = _preset()
+    plan = _plan([_block([["раз"]], preset=preset)], [{"kind": "sticker", "emoji": "🔥"}], preset)
+    assert SL.ownership(plan) == (frozenset(), frozenset())
+
+
+def test_the_browser_does_not_shoot_what_skia_draws():
+    preset = _preset()
+    a = _block([["раз", "два"]], start=0.5, preset=preset)
+    b = _block([["три"]], start=3.0, preset=preset)
+    b.title_card = True
+    plan = _plan([a, b], [{"kind": "sticker", "emoji": "🔥", "start": 1.0, "end": 2.0,
+                           "in_frames": 9, "out_frames": 9}], preset)
+    total = 180
+    every = fr.browser_work(plan, total, all_captions=True, dedup=False)
+    split = fr.browser_work(plan, total, all_captions=True, dedup=False,
+                            skia=(frozenset({0}), frozenset({0})))
+    assert every.blocks == (0, 1) and split.blocks == (1,)
+    # Кадры блока 0 и стикера браузеру больше не нужны, кадры титра — нужны.
+    assert 20 in every.overlay and 20 not in split.overlay
+    assert 40 in every.overlay and 40 not in split.overlay
+    assert 95 in split.overlay
+
+
+# ------------------------------------------------------------------ раскладка
+
+
+def test_layout_centres_each_line_inside_the_block_rect():
+    preset = _preset()
+    block = _block([["Каждый", "человек"], ["должен"]], preset=preset)
+    plan = _plan([block], preset=preset)
+    lay = SL.layout_block(plan, 0)
+    panel = preset["panel"]
+    pad = (panel["padding_x"] + panel["border_width"]) if panel.get("enabled", True) else 0
+    left, right = block.rect.x + pad, block.rect.x + block.rect.width - pad
+    first = [w for w in lay.words if w.word.word_idx in (0, 1)]
+    assert first[0].x == pytest.approx(left, abs=0.6)  # самая длинная строка — во всю ширину
+    assert first[-1].x + first[-1].width == pytest.approx(right, abs=0.6)
+    second = [w for w in lay.words if w.word.word_idx == 2][0]
+    assert second.x - left == pytest.approx(right - (second.x + second.width), abs=0.6)
+    assert second.top > first[0].top
+
+
+@needs_skia
+def test_skia_shapes_words_exactly_as_python_measured_them():
+    from src.core import geometry as G
+
+    preset = _preset()
+    fonts = SL._Fonts(settings.fonts_dir / preset["font"]["file"], settings.emoji_font)
+    metrics = G.metrics_for(SL._ns(preset))
+    fs = preset["font"]["size"]
+    ls = preset["font"]["letter_spacing"]
+    for text, size in (("Каждый", fs), ("человек", fs), ("истину", fs * 2.03), ("AVATAR", fs)):
+        p = fonts.paragraph(text, size, paint=SL.skia.Paint(), letter_px=ls * fs)
+        want = G.measure_word(text, size, metrics=metrics, letter_spacing=ls, spacing_size=fs)
+        assert p.MaxIntrinsicWidth == pytest.approx(want, abs=0.05), text
+
+
+# ------------------------------------------------------------------ кадр
+
+
+@needs_skia
+def test_a_frame_comes_out_as_even_edged_premultiplied_tiles(tmp_path):
+    preset = _preset()
+    block = _block([["Каждый", "человек"]], preset=preset)
+    sticker = {"kind": "sticker", "emoji": "🔥", "start": 0.4, "end": 3.0, "in_frames": 9,
+               "out_frames": 9, "rect": {"x": 150, "y": 200, "width": 120, "height": 120},
+               "rotate": -6, "anim": "pop", "seed": 1, "float_px": 10, "glyph_size": 100}
+    plan = _plan([block], [sticker], preset)
+    layer = SL.make_layer(plan, tmp_path, settings, 180, frozenset({0}), frozenset({0}))
+    assert layer is not None
+    frames = layer.frames()
+    assert set(range(15, 34)) <= frames
+    tiles = layer.render(27)  # оба слова прозвучали, блок ещё не уходит
+    assert len(tiles) == 2, "стикер наверху и субтитр внизу — две плитки"
+    for x0, y0, tile in tiles:
+        assert x0 % 2 == 0 and y0 % 2 == 0
+        assert tile.shape[0] == 4 and tile.shape[1] % 2 == 0 and tile.shape[2] % 2 == 0
+        y, u, v, a = tile  # Y'CbCrA с умноженной альфой, в долях от 255
+        assert a.max() > 0.99
+        assert (np.maximum(np.maximum(y, u), v) <= a * 240 / 255 + 1e-3).all(), \
+            "альфа должна быть умножена"
+    # Субтитр лежит внутри своего прямоугольника (с запасом под тень).
+    (bx, by, bt), = [t for t in tiles if t[1] > 1000]
+    rect = block.rect
+    assert bx >= rect.x - 80 and bx + bt.shape[2] <= rect.x + rect.width + 80
+    # Второе слово ещё не прозвучало (ghost_opacity 0): в кадре его нет.
+    (_gx, _gy, early), = [t for t in layer.render(20) if t[1] > 1000]
+    assert early[3].sum() < bt[3].sum()
+
+
+@needs_skia
+def test_a_fading_block_keeps_its_panel_under_the_text(tmp_path):
+    """Прозрачность блока — группой: где буква лежит на заслонке, альфа та же,
+    что у буквы, а не сумма двух полупрозрачных слоёв."""
+    preset = _preset()
+    preset["panel"] = {**preset["panel"], "enabled": True, "opacity": 0.6, "color": "#000000"}
+    preset["contrast"] = {**(preset.get("contrast") or {}), "enabled": False}
+    block = _block([["Привет"]], start=0.5, preset=preset)
+    plan = _plan([block], preset=preset)
+    layer = SL.make_layer(plan, tmp_path, settings, 180, frozenset({0}), frozenset())
+    start = SL._js_round(block.start * 30)
+    tiles = layer.render(start + 1)  # первые кадры входа: блок полупрозрачный
+    (x0, y0, tile), = tiles
+    assert 0 < tile[3].max() < 0.99
+
+
+@needs_skia
+def test_the_process_pool_draws_the_same_tiles_as_this_process(tmp_path):
+    """Слой в процессах (`LayerPool`) — тот же слой: плитки байт в байт."""
+    preset = _preset()
+    blocks = [_block([["Каждый", "человек"]], start=0.5, preset=preset),
+              _block([["должен", "понять"]], start=2.0, preset=preset)]
+    plan = _plan(blocks, [], preset)
+    layer = SL.make_layer(plan, tmp_path, settings, 180, frozenset({0, 1}), frozenset())
+    frames = sorted(layer.frames())
+    local = SL.LayerPool(layer, set(frames), workers=0)
+    pool = SL.LayerPool(layer, set(frames), workers=2, chunk=8)
+    try:
+        for f in frames:
+            a, b = local.take(f), pool.take(f)
+            assert [(x, y) for x, y, _t in a] == [(x, y) for x, y, _t in b], f
+            for (_x, _y, ta), (_x2, _y2, tb) in zip(a, b):
+                assert ta.dtype == np.uint8 and np.array_equal(ta, tb), f
+    finally:
+        pool.close()

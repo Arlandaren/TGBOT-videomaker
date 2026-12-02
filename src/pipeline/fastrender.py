@@ -39,6 +39,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -192,7 +193,8 @@ def _fade_frames(ms: float, fps: float) -> int:
     return max(1, _js_round(ms / 1000 * fps))
 
 
-def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int) -> set[int]:
+def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int,
+              skip_overlays: frozenset[int] = frozenset()) -> set[int]:
     """Кадры, на которых прозрачный слой браузера МОЖЕТ отличаться от
     предыдущего кадра. На остальных он ровно такой же — их браузер не снимает.
 
@@ -252,7 +254,9 @@ def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int) -> set[int]
             span(we, we + 1)  # «звучит» → «прозвучало»
 
     visuals = plan.meta.get("visuals") or {}
-    for item in visuals.get("overlays") or []:
+    for k, item in enumerate(visuals.get("overlays") or []):
+        if k in skip_overlays:
+            continue
         o = int(item.get("out_frames") or 0)
         span(_js_round(float(item.get("start", 0)) * fps) - LEAD_FRAMES,
              _js_round(float(item.get("end", 0)) * fps) + max(TAIL_FRAMES, o + 2))
@@ -263,19 +267,25 @@ def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int) -> set[int]
 
 
 def browser_work(
-    plan: RenderPlan, total: int, *, all_captions: bool = False, dedup: bool = True
+    plan: RenderPlan, total: int, *, all_captions: bool = False, dedup: bool = True,
+    skia: tuple[frozenset[int], frozenset[int]] = (frozenset(), frozenset()),
 ) -> BrowserWork:
     """Какие кадры и какие слои снимет браузер.
 
     `all_captions` — все субтитры рисует браузер (режим `hybrid`): вид ровно
     прежний, libass не участвует, а ffmpeg остаётся видео, камера и переходы.
 
+    `skia` — номера блоков и элементов `visuals.overlays`, которые рисует
+    `skia_layer` (`skia_layer.ownership`): их браузер не снимает вовсе.
+
     Вставки b-roll — прозрачным слоем: самой картинке видео под ней не нужно,
     а размытую подложку карточки рисует Python (`CardBackdrop`).
     """
     fps = plan.fps
+    skia_blocks, skia_overlays = skia
     blocks = tuple(
-        i for i, b in enumerate(plan.blocks) if all_captions or _browser_block(b)
+        i for i, b in enumerate(plan.blocks)
+        if i not in skia_blocks and (all_captions or _browser_block(b))
     )
     visuals = plan.meta.get("visuals") or {}
     under: set[int] = set()
@@ -288,7 +298,9 @@ def browser_work(
     for item in plan.broll:
         if item.asset:  # без картинки `Broll.tsx` не рисует ничего
             overlay.update(_span(item.start, item.end, fps, total, tail=BROLL_TAIL_FRAMES))
-    for item in visuals.get("overlays") or []:
+    for k, item in enumerate(visuals.get("overlays") or []):
+        if k in skia_overlays:
+            continue
         out = int(item.get("out_frames") or 0)
         overlay.update(_span(float(item.get("start", 0)), float(item.get("end", 0)), fps, total,
                              tail=max(TAIL_FRAMES, out + 2)))
@@ -299,7 +311,7 @@ def browser_work(
     if dedup:
         # Снимается первый кадр каждого непрерывного куска слоя и каждый кадр,
         # где слой мог измениться; остальные — копия последнего снятого.
-        changing = _changing(plan, blocks, total)
+        changing = _changing(plan, blocks, total, skia_overlays)
         shot: set[int] = set()
         last = -1
         for f in sorted(overlay):
@@ -624,6 +636,34 @@ class _Painter:
         ly, lu, lv = self._rgb_to_yuv(tile[..., 2::-1])
         return "overlay", (x0, y0, x1, y1, ly, self._half(lu), self._half(lv), a, self._half(a))
 
+    def skia_tiles(self, tiles) -> list[tuple]:
+        """Плитки `skia_layer` → готовые к наложению плоскости.
+
+        Плитка — байты (4, h, w): Y', Cb, Cr и альфа, все с УМНОЖЕННОЙ альфой
+        (`skia_layer._to_u8`, `_as_bytes`). Наложение — `кадр·(1 − a) + слой`,
+        без деления на альфу. Цветность — среднее по 2×2 тоже с умноженной
+        альфой: так усредняет и сам ffmpeg при 4:2:0.
+        """
+        out = []
+        for x0, y0, tile in tiles:
+            ly, lu, lv, a = (p.astype(np.float32) for p in tile)
+            a *= 1 / 255
+            out.append((x0, y0, x0 + tile.shape[2], y0 + tile.shape[1],
+                        ly, self._half(lu), self._half(lv), 1 - a, 1 - self._half(a)))
+        return out
+
+    @staticmethod
+    def _blend_premul(y, u, v, data):
+        x0, y0, x1, y1, ly, lu, lv, keep, keep2 = data
+        y, u, v = (p if p.flags.writeable else p.copy() for p in (y, u, v))
+        ys = y[y0:y1, x0:x1].astype(np.float32)
+        y[y0:y1, x0:x1] = np.clip(ys * keep + ly + 0.5, 0, 255).astype(np.uint8)
+        cy0, cy1, cx0, cx1 = y0 // 2, y1 // 2, x0 // 2, x1 // 2
+        for plane, layer in ((u, lu), (v, lv)):
+            ps = plane[cy0:cy1, cx0:cx1].astype(np.float32)
+            plane[cy0:cy1, cx0:cx1] = np.clip(ps * keep2 + layer + 0.5, 0, 255).astype(np.uint8)
+        return y, u, v
+
     @staticmethod
     def _blend(y, u, v, data):
         x0, y0, x1, y1, ly, lu, lv, a, a2 = data
@@ -636,7 +676,7 @@ class _Painter:
             plane[cy0:cy1, cx0:cx1] = np.clip(ps + (layer - ps) * a2 + 0.5, 0, 255).astype(np.uint8)
         return y, u, v
 
-    def paint(self, buf: np.ndarray, frame: int, layer=None) -> np.ndarray:
+    def paint(self, buf: np.ndarray, frame: int, layer=None, skia=None) -> np.ndarray:
         cv2 = self.cv2
         w, h = self.w, self.h
         y = buf[: w * h].reshape(h, w)
@@ -671,6 +711,10 @@ class _Painter:
                     y, u, v = self._backdrop(y, u, v, a)
         if kind == "overlay":
             y, u, v = self._blend(y, u, v, data)
+        # Слой Skia — субтитры и стикеры — над слоем браузера: в `Reel.tsx`
+        # субтитры лежат выше всего, а графика выше вставок b-roll.
+        for tile in skia or ():
+            y, u, v = self._blend_premul(y, u, v, tile)
         if self.bar:
             # Полоса прогресса (`ProgressBar`): во всю ширину, растёт слева.
             height, (by, bu, bv) = self.bar
@@ -711,6 +755,7 @@ class _BrowserFeed:
     def __init__(
         self, plan: RenderPlan, work: BrowserWork, work_dir: Path, cfg: Settings,
         on_progress: Callable[[float], None] | None,
+        skia_overlays: frozenset[int] = frozenset(),
     ) -> None:
         from src.pipeline import render as R
 
@@ -728,7 +773,20 @@ class _BrowserFeed:
         # (`block.behind.dir`) и вставок. С мелкой копией они менялись и в
         # исходном плане, и если быстрый путь упадёт, обычный рендер искал бы
         # маски по относительному пути — титр «за головой» рисовался бы поверх лица.
-        staged = R.prepare_assets(copy.deepcopy(plan), work_dir, cfg=cfg)
+        own = copy.deepcopy(plan)
+        # Стикеры, которые рисует Skia (`skia_layer`), браузеру не отдаются.
+        # Метка — на самом элементе, а не номер: `stage_visual_assets` ниже
+        # выбрасывает элементы без картинки, и номера после него съезжают.
+        visuals = own.meta.get("visuals") if isinstance(own.meta, dict) else None
+        if skia_overlays and isinstance(visuals, dict):
+            for k, item in enumerate(visuals.get("overlays") or []):
+                if k in skia_overlays and isinstance(item, dict):
+                    item["_skia"] = True
+        staged = R.prepare_assets(own, work_dir, cfg=cfg)
+        visuals = staged.meta.get("visuals") if isinstance(staged.meta, dict) else None
+        if skia_overlays and isinstance(visuals, dict):
+            visuals["overlays"] = [o for o in visuals.get("overlays") or []
+                                   if not (isinstance(o, dict) and o.get("_skia"))]
         req = R.RenderRequest(
             plan=staged, out=work_dir / "browser.unused.mp4", assets_dir=work_dir,
             job_key=f"{work_dir.name}-fast", crf=cfg.render_crf,
@@ -834,6 +892,24 @@ class _BrowserFeed:
 
 # Сколько кадров браузера разбирать заранее: столько потоков и держит пул.
 PREFETCH = 6
+# Слой Skia: процессы (`skia_layer.LayerPool`; в потоках ему мешает GIL). Больше
+# четырёх не нужно — остальные ядра заняты декодером, кодером и докраской.
+# Меньше `SKIA_PROCESS_MIN` кадров слоя — считаем в этом же процессе: запуск
+# процесса с numpy, OpenCV и Skia стоит дороже такого слоя.
+SKIA_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))
+SKIA_PROCESS_MIN = 150
+# Докраска кадров (`_Painter.paint`): потоки и сколько готовых кадров держать
+# перед кодером. Кадр — 3 МБ, так что запас в 12 — это 36 МБ.
+PAINT_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))
+PAINT_AHEAD = 12
+
+
+def _painted(painter: "_Painter", buf: np.ndarray, frame: int, layer, tiles) -> bytes:
+    if tiles:
+        painted = painter.paint(buf, frame, layer, painter.skia_tiles(tiles))
+    else:
+        painted = painter.paint(buf, frame, layer)
+    return painted.tobytes()
 
 
 def render_fast(
@@ -871,10 +947,19 @@ def render_fast(
     if not video or not Path(video).exists():
         raise FastRenderError(f"нет видео плана: {plan.video}")
 
-    work = browser_work(plan, total, all_captions=all_captions)
+    # Обычные субтитры и стикеры рисует Skia (`skia_layer`): кадр браузера
+    # стоил ~230 мс, кадр Skia — единицы миллисекунд. Не собрался слой — всё
+    # как раньше, браузер.
+    from src.pipeline import skia_layer
 
-    # Блоки браузера libass не рисует: иначе они вышли бы дважды.
-    own = set(work.blocks)
+    skia_own = skia_layer.ownership(plan)
+    sk = skia_layer.make_layer(plan, work_dir, cfg, total, *skia_own) if any(skia_own) else None
+    if sk is None:
+        skia_own = (frozenset(), frozenset())
+    work = browser_work(plan, total, all_captions=all_captions, skia=skia_own)
+
+    # Блоки браузера и Skia libass не рисует: иначе они вышли бы дважды.
+    own = set(work.blocks) | set(skia_own[0])
     simple = replace(plan, blocks=[b for i, b in enumerate(plan.blocks) if i not in own])
     font_file = cfg.fonts_dir / (plan.preset.get("font") or {}).get("file", "")
     em = font_em_scale(font_file)
@@ -910,9 +995,22 @@ def render_fast(
     painter = _Painter(plan, total)
     size = w * h * 3 // 2
     started = time.monotonic()
-    feed = _BrowserFeed(plan, work, work_dir, cfg, None) if work.frames else None
+    feed = _BrowserFeed(plan, work, work_dir, cfg, None, skia_own[1]) if work.frames else None
     pool = ThreadPoolExecutor(max_workers=PREFETCH) if feed else None
     pending: dict[int, Future] = {}
+    paint_pool = ThreadPoolExecutor(max_workers=PAINT_WORKERS)
+    painting: deque[Future] = deque()
+    sk_frames = sk.frames() if sk is not None else set()
+    # Ядра делятся между роликами, которые воркер собирает одновременно
+    # (`max_concurrent_jobs`): два ролика по четыре процесса слоя на шести
+    # ядрах только мешали бы друг другу.
+    jobs = max(1, int(getattr(cfg, "max_concurrent_jobs", 1) or 1))
+    skia_workers = max(1, SKIA_WORKERS // jobs)
+    sk_pool = (
+        skia_layer.LayerPool(sk, sk_frames,
+                             workers=skia_workers if len(sk_frames) >= SKIA_PROCESS_MIN else 0)
+        if sk is not None and sk_frames else None
+    )
 
     def schedule(upto: int) -> None:
         if feed is None or pool is None:
@@ -981,10 +1079,21 @@ def render_fast(
                 layer = kept if src == work.reuse[frame] else None
                 if src != work.reuse[frame]:
                     log.warning("кадр %d: нет снятого кадра %d — кадр без слоя", frame, work.reuse[frame])
-            enc.stdin.write(painter.paint(buf, frame, layer).tobytes())
+            # Сбой Skia не прячется: ролик без субтитров хуже обычного рендера,
+            # а `render._arender_fast` на исключении соберёт его браузером.
+            tiles = sk_pool.take(frame) if sk_pool is not None and frame in sk_frames else None
+            # Докраска кадра — в пуле: кадры друг от друга не зависят, а cv2 и
+            # numpy отпускают GIL. В один поток кодер ждал её: на ролике 59 с
+            # цикл шёл 66 с при кодере в 21 с (замер 02.12.2026). В кодер кадры
+            # уходят строго по порядку.
+            painting.append(paint_pool.submit(_painted, painter, buf, frame, layer, tiles))
+            while len(painting) > PAINT_AHEAD:
+                enc.stdin.write(painting.popleft().result())
             frame += 1
             if on_progress and frame % max(1, total // 50) == 0:
                 on_progress(frame / total)
+        while painting:
+            enc.stdin.write(painting.popleft().result())
         enc.stdin.close()
         finished = True
     except BrokenPipeError:
@@ -1011,6 +1120,9 @@ def render_fast(
             r.join(timeout=5)
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
+        paint_pool.shutdown(wait=False, cancel_futures=True)
+        if sk_pool is not None:
+            sk_pool.close()
         if feed is not None:
             feed.close()
 
@@ -1024,7 +1136,9 @@ def render_fast(
         log.warning("быстрый рендер: %d целых кадров браузера не снялись — там кадр ffmpeg", missing)
     seconds = time.monotonic() - started
     log.info(
-        "быстрый рендер: %d кадров (браузер — %d, повтором — %d) за %.1f с (%.2fx реального времени)",
-        frame, work.frames, len(work.reuse), seconds, seconds / max(0.001, plan.duration),
+        "быстрый рендер: %d кадров (браузер — %d, повтором — %d, Skia — %d: блоков %d, стикеров %d) "
+        "за %.1f с (%.2fx реального времени)",
+        frame, work.frames, len(work.reuse), len(sk_frames), len(skia_own[0]), len(skia_own[1]),
+        seconds, seconds / max(0.001, plan.duration),
     )
     return out

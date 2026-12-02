@@ -324,7 +324,7 @@ def test_a_repeated_frame_gets_the_layer_of_its_source(tmp_path, monkeypatch):
     shot: list[int] = []
 
     class Feed:
-        def __init__(self, plan, work, work_dir, cfg, on_progress):
+        def __init__(self, plan, work, work_dir, cfg, on_progress, skia_overlays=frozenset()):
             self.kind = {f: "overlay" for f in work.overlay}
 
         def wait(self, frame):

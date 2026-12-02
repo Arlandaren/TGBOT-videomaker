@@ -280,7 +280,14 @@ class Settings(BaseSettings):
     # русской речи; числа, цена и разбор faster_whisper/medium — в комментарии к
     # pick_backend в pipeline/asr.py. faster_whisper остаётся фолбэком: втрое
     # легче по памяти и не требует модели выравнивания.
-    asr_backend: Literal["auto", "whisperx", "faster_whisper"] = "auto"
+    # openai → Whisper API ($0.006/мин): ни модели в памяти воркера, ни минут
+    # процессора; при отказе API — откат на локальный faster_whisper с
+    # `whisper_model`. ⚠ whisper-1 отключают 26.02.2027 (шапка раздела в asr.py).
+    asr_backend: Literal["auto", "whisperx", "faster_whisper", "openai"] = "auto"
+    # Пусто → общий `openai_api_key`.
+    openai_asr_api_key: str = ""
+    # Только whisper-1 отдаёт пословные тайминги (на 02.12.2026).
+    openai_asr_model: str = "whisper-1"
     # small, а не medium: границы слов считает wav2vec2, и на ОДИНАКОВОМ тексте
     # размер модели Whisper их не двигает (на фикстуре списки слов совпали
     # побуквенно; на русском medium меняет сам текст, 38 слов против 39, и там

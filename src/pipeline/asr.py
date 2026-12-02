@@ -11,6 +11,10 @@
                    cross-attention самой модели. Втрое легче по памяти, но
                    промахивается по границам слов вчетверо сильнее (216 мс
                    против 46 на фикстуре, замеры в `pick_backend`). Фолбэк.
+- `openai`       — Whisper API (`whisper-1`): распознавание на стороне OpenAI,
+                   на сервере ни модели в памяти, ни минут процессора. Платно
+                   ($0.006 за минуту звука). При любом отказе API ролик
+                   считается локально на faster_whisper (см. `_transcribe_openai`).
 
 CLI: python -m src.pipeline.asr <file> > words.json
 """
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -36,7 +41,7 @@ from src.pipeline.audio import ASR_SAMPLE_RATE, extract_wav
 
 log = logging.getLogger(__name__)
 
-Backend = Literal["whisperx", "faster_whisper"]
+Backend = Literal["whisperx", "faster_whisper", "openai"]
 
 # Загрузка весов с CDN умеет вставать намертво: соединение живо, данные не идут.
 # Без таймаута это вешает задачу целиком, и пользователь смотрит на замерший
@@ -99,6 +104,10 @@ def pick_backend(requested: str = "auto") -> Backend:
         return "whisperx"
     if requested == "faster_whisper":
         return "faster_whisper"
+    if requested == "openai":
+        # Без ключа тоже "openai": `_transcribe_openai` сам уйдёт на локальный
+        # бэкенд и скажет об этом в логе, а не молча подменит выбор здесь.
+        return "openai"
     # auto: whisperx, если установлен — даже на CPU.
     #
     # Все числа ниже сняты при ASR_TRIM_WORD_SILENCE=1, то есть на той самой
@@ -654,6 +663,284 @@ def _whisperx_impl(wav: Path, *, language: str | None, model_name: str) -> ASRRe
     )
 
 
+# ------------------------------------------------------------------ Whisper API (OpenAI)
+#
+# Диалект сверен с документацией OpenAI 02.12.2026 (developers.openai.com,
+# справочник audio/transcriptions и руководство speech-to-text):
+#
+# - `POST {base}/audio/transcriptions`, multipart: `file`, `model`,
+#   `response_format=verbose_json`, `timestamp_granularities[]` (word, segment);
+#   пословные тайминги умеет ТОЛЬКО `whisper-1`;
+# - `language` на входе — ISO-639-1, а в ответе — английское имя («russian»);
+# - `words[]` — только `word`/`start`/`end`: ни вероятности, ни пунктуации;
+# - `segments[]` — `text` с пунктуацией, `avg_logprob` (ниже −1 — «декодирование
+#   не удалось»), `no_speech_prob`, `compression_ratio`;
+# - файл до 25 МБ; цена $0.006 за минуту.
+#
+# ⚠ `whisper-1` объявлен устаревшим, отключение — 26.02.2027. Замены с
+# пословными таймингами у OpenAI на 02.12.2026 нет (`gpt-transcribe` их не
+# отдаёт). После отключения API начнёт отвечать ошибкой, и ролики молча уедут
+# на локальный faster_whisper — работать будет, но медленнее и на памяти сервера.
+
+OPENAI_ASR_PRICE_PER_MIN = 0.006
+# Предел API — 25 МБ на файл; запас — на заголовки multipart.
+OPENAI_ASR_MAX_BYTES = 24 * 1024 * 1024
+
+# Коды и имена языков Whisper (ответ API называет язык именем, остальной код
+# живёт на кодах: модель выравнивания, корректор, подписи).
+_WHISPER_LANGUAGES = (
+    "en=english,zh=chinese,de=german,es=spanish,ru=russian,ko=korean,fr=french,"
+    "ja=japanese,pt=portuguese,tr=turkish,pl=polish,ca=catalan,nl=dutch,ar=arabic,"
+    "sv=swedish,it=italian,id=indonesian,hi=hindi,fi=finnish,vi=vietnamese,"
+    "he=hebrew,uk=ukrainian,el=greek,ms=malay,cs=czech,ro=romanian,da=danish,"
+    "hu=hungarian,ta=tamil,no=norwegian,th=thai,ur=urdu,hr=croatian,bg=bulgarian,"
+    "lt=lithuanian,la=latin,mi=maori,ml=malayalam,cy=welsh,sk=slovak,te=telugu,"
+    "fa=persian,lv=latvian,bn=bengali,sr=serbian,az=azerbaijani,sl=slovenian,"
+    "kn=kannada,et=estonian,mk=macedonian,br=breton,eu=basque,is=icelandic,"
+    "hy=armenian,ne=nepali,mn=mongolian,bs=bosnian,kk=kazakh,sq=albanian,"
+    "sw=swahili,gl=galician,mr=marathi,pa=punjabi,si=sinhala,km=khmer,sn=shona,"
+    "yo=yoruba,so=somali,af=afrikaans,oc=occitan,ka=georgian,be=belarusian,"
+    "tg=tajik,sd=sindhi,gu=gujarati,am=amharic,yi=yiddish,lo=lao,uz=uzbek,"
+    "fo=faroese,ht=haitian creole,ps=pashto,tk=turkmen,nn=nynorsk,mt=maltese,"
+    "sa=sanskrit,lb=luxembourgish,my=myanmar,bo=tibetan,tl=tagalog,mg=malagasy,"
+    "as=assamese,tt=tatar,haw=hawaiian,ln=lingala,ha=hausa,ba=bashkir,jw=javanese,"
+    "su=sundanese,yue=cantonese"
+)
+_LANGUAGE_CODES: dict[str, str] = {
+    name: code for code, name in (pair.split("=") for pair in _WHISPER_LANGUAGES.split(","))
+}
+_KNOWN_CODES = frozenset(_LANGUAGE_CODES.values())
+
+# Языки, за которые Whisper принимает короткую реплику на настроенном. Тот же
+# случай, что `choose_language` решает по вероятностям, — но API вероятностей
+# языка не отдаёт. Поэтому сосед настроенного языка распознаётся заново на
+# настроенном (второй платный проход, только на таких роликах), а язык другого
+# письма или семьи — как услышан: это и есть авария с китайским роликом.
+_CONFUSABLE: dict[str, frozenset[str]] = {
+    "ru": frozenset({"uk", "be", "bg", "mk", "sr"}),
+    "uk": frozenset({"ru", "be"}),
+    "be": frozenset({"ru", "uk"}),
+}
+
+# Пороги самого Whisper: ниже −1 средний логарифм вероятности токенов значит
+# «декодирование не удалось», сжатие выше 2.4 — зацикленный повтор.
+_API_LOGPROB_FAIL = -1.0
+_API_NO_SPEECH = 0.6
+_API_COMPRESSION_MAX = 2.4
+
+
+def _language_code(name: str | None) -> str:
+    v = (name or "").strip().lower()
+    if not v or v in _KNOWN_CODES:
+        return v
+    return _LANGUAGE_CODES.get(v, v)
+
+
+def _api_retry_language(configured: str | None, heard: str) -> str | None:
+    """Язык, на котором надо переспросить API, или None — ответ годится как есть."""
+    if not configured or not heard or heard == configured:
+        return None
+    return configured if heard in _CONFUSABLE.get(configured, ()) else None
+
+
+def _norm_token(s: str) -> str:
+    return "".join(ch for ch in s.lower() if ch.isalnum())
+
+
+def _punctuate(words: list[str], text: str) -> list[str]:
+    """Вернуть словам API пунктуацию из текста сегмента.
+
+    `words[]` приходят голыми («Привет», а не «Привет,»), а режиссёр режет по
+    концам предложений (`director.SENTENCE_END`) и без точек нарезал бы ролик
+    на куски без начала и конца. Текст сегмента — тот же самый транскрипт с
+    пунктуацией, поэтому слова сопоставляются с его токенами по порядку. Не
+    нашлось пары (число «100%» против слова «100», дефисы) — слово остаётся как
+    пришло: потерянная запятая лучше съехавшего слова.
+    """
+    tokens = [t for t in text.split() if _norm_token(t)]
+    out: list[str] = []
+    cursor = 0
+    for w in words:
+        key = _norm_token(w)
+        found = None
+        for j in range(cursor, min(cursor + 3, len(tokens))):
+            if _norm_token(tokens[j]) == key:
+                found = j
+                break
+        if found is None or not key:
+            out.append(w)
+            continue
+        out.append(tokens[found])
+        cursor = found + 1
+    return out
+
+
+def _openai_client() -> Any:
+    import httpx
+
+    # Ответ приходит целиком после распознавания: на трёхминутном ролике это
+    # десятки секунд. Соединение — отдельно и коротко: недоступный API должен
+    # быстро отдать ролик локальному бэкенду, а не держать задачу.
+    return httpx.Client(timeout=httpx.Timeout(180.0, connect=15.0))
+
+
+def _api_audio(wav: Path) -> tuple[Path, str, Path | None]:
+    """Файл для загрузки: wav как есть или mp3, если wav не влезает в предел API."""
+    if wav.stat().st_size <= OPENAI_ASR_MAX_BYTES:
+        return wav, "audio/wav", None
+    from src.core.proc import ffmpeg
+
+    tmp = Path(tempfile.mkdtemp(prefix="reelbot-asr-api-")) / "audio.mp3"
+    # 64 кбит/с моно — 25 МБ хватает на 50 минут; речь на таком битрейте
+    # распознаётся без потерь.
+    ffmpeg(["-i", str(wav), "-vn", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", str(tmp)],
+           timeout=600)
+    return tmp, "audio/mpeg", tmp
+
+
+def _openai_request(audio: Path, mime: str, *, language: str | None, client: Any) -> dict:
+    key = settings.openai_asr_api_key or settings.openai_api_key
+    data: dict[str, Any] = {
+        "model": settings.openai_asr_model,
+        "response_format": "verbose_json",
+        "timestamp_granularities[]": ["word", "segment"],
+        "temperature": "0",
+    }
+    if language:
+        data["language"] = language
+    with audio.open("rb") as f:
+        r = client.post(
+            f"{settings.openai_base_url.rstrip('/')}/audio/transcriptions",
+            headers={"Authorization": f"Bearer {key}"},
+            data=data,
+            files={"file": (audio.name, f, mime)},
+        )
+    if r.status_code != 200:
+        raise RuntimeError(f"Whisper API {r.status_code}: {r.text[:300]}")
+    return r.json()
+
+
+def _parse_openai(payload: dict, *, model_name: str) -> ASRResult:
+    """Ответ verbose_json → ASRResult: фильтр сегментов, пунктуация, уверенность."""
+    segments = sorted(payload.get("segments") or [], key=lambda s: float(s.get("start", 0.0)))
+    api_words = [w for w in payload.get("words") or [] if str(w.get("word") or "").strip()]
+    duration = float(payload.get("duration") or 0.0)
+
+    keep: list[bool] = []
+    dropped = 0
+    for seg in segments:
+        text = str(seg.get("text") or "")
+        logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
+        reason = None
+        if is_credits(text):
+            reason = "выдуманная подпись субтитров"
+        elif logprob < _API_LOGPROB_FAIL and float(seg.get("no_speech_prob", 0.0) or 0.0) > _API_NO_SPEECH:
+            reason = "тишина"
+        elif logprob < _API_LOGPROB_FAIL:
+            reason = f"неуверенное распознавание ({logprob:.2f})"
+        elif float(seg.get("compression_ratio", 0.0) or 0.0) > _API_COMPRESSION_MAX:
+            reason = "зацикленный повтор"
+        keep.append(reason is None)
+        if reason is not None:
+            dropped += 1
+            log.info("отброшен сегмент API (%s): %r", reason, text)
+
+    # Слова к сегментам — по середине слова: оба списка идут по времени, поэтому
+    # хватает одного указателя. Слово относится к первому сегменту, который
+    # кончается не раньше его середины (или к последнему).
+    groups: list[list[dict]] = [[] for _ in segments]
+    orphans: list[dict] = []
+    i = 0
+    for w in api_words:
+        if not segments:
+            orphans.append(w)
+            continue
+        mid = (float(w["start"]) + float(w["end"])) / 2
+        while i < len(segments) - 1 and mid > float(segments[i].get("end", 0.0)):
+            i += 1
+        groups[i].append(w)
+
+    raw: list[tuple[str, float, float, float]] = []
+    texts: list[str] = []
+    for seg, ok, group in zip(segments, keep, groups):
+        if not ok or not group:
+            continue
+        prob = min(1.0, math.exp(float(seg.get("avg_logprob", 0.0) or 0.0)))
+        texts.append(str(seg.get("text") or "").strip())
+        punct = _punctuate([str(w["word"]).strip() for w in group], str(seg.get("text") or ""))
+        raw.extend((t, float(w["start"]), float(w["end"]), prob) for t, w in zip(punct, group))
+    if orphans:
+        # Сегментов нет (ответ без них) — фильтровать нечем, кроме подписи.
+        if not is_credits(str(payload.get("text") or "")):
+            raw.extend((str(w["word"]), float(w["start"]), float(w["end"]), 1.0) for w in orphans)
+            texts.append(str(payload.get("text") or "").strip())
+        else:
+            dropped += 1
+
+    return ASRResult(
+        words=_finalize(raw, duration=duration),
+        language=_language_code(payload.get("language")),
+        backend="openai",
+        model=model_name,
+        duration=duration,
+        dropped_segments=dropped,
+        raw_text=" ".join(t for t in texts if t).strip(),
+        meta={"cost_usd": round(duration / 60.0 * OPENAI_ASR_PRICE_PER_MIN, 5)},
+    )
+
+
+def _transcribe_openai_impl(wav: Path, *, language: str | None) -> ASRResult:
+    model_name = settings.openai_asr_model
+    audio, mime, tmp = _api_audio(wav)
+    try:
+        with _openai_client() as client:
+            # Язык не навязывается: настроенный язык поверх чужой речи даёт не
+            # плохой транскрипт, а выдуманный (`_CREDITS`). API слушает сам, а
+            # переспрашивается только сосед настроенного языка.
+            result = _parse_openai(
+                _openai_request(audio, mime, language=None, client=client), model_name=model_name
+            )
+            retry = _api_retry_language(language, result.language)
+            if retry:
+                log.info("API услышал %s вместо %s — распознаю на %s", result.language, retry, retry)
+                cost = result.meta["cost_usd"]
+                result = _parse_openai(
+                    _openai_request(audio, mime, language=retry, client=client),
+                    model_name=model_name,
+                )
+                result.language = result.language or retry
+                result.meta["cost_usd"] = round(result.meta["cost_usd"] + cost, 5)
+            elif language and result.language != language:
+                log.info("язык записи — %s, а не настроенный %s: распознаю на нём",
+                         result.language, language)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+            tmp.parent.rmdir()
+    return result
+
+
+def _transcribe_openai(wav: Path, *, language: str | None, model_name: str) -> ASRResult:
+    """Whisper API с откатом на локальный faster_whisper на ЛЮБОМ отказе.
+
+    Сеть, ключ, лимиты, деньги на счёте, отключение модели — ролик важнее, и
+    локальный бэкенд лежит рядом. Откат на faster_whisper, а не на whisperx:
+    он втрое легче по памяти, а сервер рассчитан на то, что модели в памяти нет.
+    `model_name` — модель для отката (`WHISPER_MODEL`); модель API — своя.
+    """
+    if not (settings.openai_asr_api_key or settings.openai_api_key):
+        log.warning("ASR_BACKEND=openai, но ключа OpenAI нет — распознаю локально")
+        return _transcribe_faster_whisper(wav, language=language, model_name=model_name)
+    try:
+        return _transcribe_openai_impl(wav, language=language)
+    except Exception as e:  # noqa: BLE001 — отказ API не должен ронять задачу
+        log.warning(
+            "Whisper API не справился (%s: %s) — распознаю локально на faster-whisper",
+            type(e).__name__, e,
+        )
+        return _transcribe_faster_whisper(wav, language=language, model_name=model_name)
+
+
 # ------------------------------------------------------------------ публичный вход
 
 
@@ -682,7 +969,10 @@ def transcribe(
         tmp = Path(tempfile.mkdtemp(prefix="reelbot-asr-")) / "audio.wav"
         wav = extract_wav(src, tmp)
     try:
-        fn = _transcribe_whisperx if chosen == "whisperx" else _transcribe_faster_whisper
+        fn = {
+            "whisperx": _transcribe_whisperx,
+            "openai": _transcribe_openai,
+        }.get(chosen, _transcribe_faster_whisper)
         result = fn(wav, language=lang or None, model_name=model_name)
         if settings.asr_trim_word_silence:
             trimmed = trim_word_silence(result.words, wav)
@@ -717,6 +1007,12 @@ def prewarm(language: str | None = None, model: str | None = None) -> None:
     model_name = model or settings.whisper_model
     chosen = pick_backend(settings.asr_backend)
     log.info("прогрев ASR: бэкенд=%s модель=%s язык=%s", chosen, model_name, lang or "auto")
+
+    if chosen == "openai":
+        # Ради этого API и включают: модели в памяти воркера нет. Локальная
+        # модель отката грузится только при отказе API, в самой задаче.
+        log.info("прогрев ASR не нужен: распознаёт Whisper API")
+        return
 
     if chosen == "faster_whisper":
         _transcribe_faster_whisper  # noqa: B018 — модель грузится при первом вызове

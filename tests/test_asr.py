@@ -608,6 +608,165 @@ def test_a_russian_reel_costs_one_pass_and_an_unsure_guess_falls_back(monkeypatc
     assert calls == [None, "ru"], "неуверенная догадка — распознаём на настроенном языке"
 
 
+# ------------------------------------------------------------------ Whisper API (OpenAI)
+#
+# Сеть в тестах закрыта (`conftest._no_network`): API — двойник на MockTransport.
+
+
+def _api_seg(text, start, end, *, logprob=-0.2, no_speech=0.01, ratio=1.3):
+    return {"text": text, "start": start, "end": end, "avg_logprob": logprob,
+            "no_speech_prob": no_speech, "compression_ratio": ratio}
+
+
+def _api_payload(language, segments, words, duration=10.0):
+    return {"task": "transcribe", "language": language, "duration": duration,
+            "text": " ".join(s["text"] for s in segments), "segments": segments,
+            "words": [{"word": w, "start": s, "end": e} for w, s, e in words]}
+
+
+def _fake_api(monkeypatch, responses, *, key="sk-test"):
+    """Двойник API: отдаёт ответы по очереди и запоминает запросы."""
+    import httpx
+
+    from src.pipeline import asr
+
+    requests: list[httpx.Request] = []
+    queue = list(responses)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        request.read()  # файл закроется после запроса — тело читаем сейчас
+        requests.append(request)
+        status, body = queue.pop(0)
+        return httpx.Response(status, json=body)
+
+    monkeypatch.setattr(asr.settings, "openai_api_key", key)
+    monkeypatch.setattr(asr.settings, "openai_asr_api_key", "")
+    monkeypatch.setattr(asr, "_openai_client",
+                        lambda: httpx.Client(transport=httpx.MockTransport(handle)))
+    return requests
+
+
+def _form(request) -> str:
+    return request.read().decode("utf-8", "replace")
+
+
+def test_pick_backend_knows_the_api():
+    from src.pipeline import asr
+
+    assert asr.pick_backend("openai") == "openai"
+
+
+def test_api_words_get_their_punctuation_back_and_credits_are_dropped(monkeypatch, tmp_path):
+    """Слова API приходят без знаков, а режиссёр режет по концам предложений."""
+    from src.pipeline import asr
+
+    payload = _api_payload("russian", [
+        _api_seg(" Привет, всем! Как дела?", 0.0, 2.0),
+        _api_seg(" Субтитры создавал DimaTorzok", 8.0, 10.0),
+    ], [("Привет", 0.0, 0.4), ("всем", 0.5, 0.9), ("Как", 1.0, 1.2), ("дела", 1.3, 1.8),
+        ("Субтитры", 8.0, 8.5), ("создавал", 8.6, 9.0), ("DimaTorzok", 9.1, 9.8)])
+    requests = _fake_api(monkeypatch, [(200, payload)])
+    wav = _wav(tmp_path / "a.wav", [(0.0, 2.0)])
+    got = asr._transcribe_openai(wav, language="ru", model_name="small")
+
+    assert got.backend == "openai" and got.model == "whisper-1" and got.language == "ru"
+    assert [w.text for w in got.words] == ["Привет,", "всем!", "Как", "дела?"]
+    assert [w.idx for w in got.words] == [0, 1, 2, 3]
+    assert got.dropped_segments == 1
+    assert got.meta["cost_usd"] == pytest.approx(0.001)
+    assert len(requests) == 1
+    form = _form(requests[0])
+    assert requests[0].url.path.endswith("/audio/transcriptions")
+    assert requests[0].headers["Authorization"] == "Bearer sk-test"
+    assert "whisper-1" in form and "verbose_json" in form
+    assert form.count('name="timestamp_granularities[]"') == 2
+    assert 'name="language"' not in form, "язык не навязывается: API слушает сам"
+
+
+def test_api_drops_segments_whisper_itself_calls_failed():
+    from src.pipeline import asr
+
+    payload = _api_payload("russian", [
+        _api_seg("раз два", 0.0, 1.0),
+        _api_seg("шум шум", 1.0, 2.0, logprob=-1.4),
+        _api_seg("тишина", 2.0, 3.0, logprob=-1.2, no_speech=0.9),
+        _api_seg("ля ля ля ля ля ля", 3.0, 4.0, ratio=3.1),
+    ], [("раз", 0.0, 0.4), ("два", 0.5, 0.9), ("шум", 1.1, 1.4), ("шум", 1.5, 1.9),
+        ("тишина", 2.1, 2.8)] + [("ля", 3.0 + i * 0.15, 3.1 + i * 0.15) for i in range(6)])
+    got = asr._parse_openai(payload, model_name="whisper-1")
+    assert [w.text for w in got.words] == ["раз", "два"] and got.dropped_segments == 3
+    assert 0 < got.words[0].prob <= 1
+
+
+def test_api_asks_again_when_it_hears_a_neighbour_of_the_configured_language(monkeypatch, tmp_path):
+    """Короткую русскую реплику Whisper принимает за украинскую — переспрашиваем на русском."""
+    from src.pipeline import asr
+
+    uk = _api_payload("ukrainian", [_api_seg("Привіт усім", 0.0, 1.0)],
+                      [("Привіт", 0.0, 0.4), ("усім", 0.5, 0.9)])
+    ru = _api_payload("russian", [_api_seg("Привет всем.", 0.0, 1.0)],
+                      [("Привет", 0.0, 0.4), ("всем", 0.5, 0.9)])
+    requests = _fake_api(monkeypatch, [(200, uk), (200, ru)])
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
+                                 language="ru", model_name="small")
+    assert got.language == "ru" and [w.text for w in got.words] == ["Привет", "всем."]
+    assert len(requests) == 2 and 'name="language"' in _form(requests[1])
+
+
+def test_api_keeps_a_foreign_reel_in_its_own_language(monkeypatch, tmp_path):
+    """Авария 01-02.12.2026 на API: китайский ролик не переспрашивается по-русски."""
+    from src.pipeline import asr
+
+    zh = _api_payload("chinese", [_api_seg("我那万丈的胸心", 0.0, 2.5)], [("我那万丈的胸心", 0.0, 2.5)])
+    requests = _fake_api(monkeypatch, [(200, zh)])
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 2.5)]),
+                                 language="ru", model_name="small")
+    assert got.language == "zh" and len(requests) == 1
+
+
+@pytest.mark.parametrize("key, status", [("sk-test", 500), ("sk-test", 401), ("", None)])
+def test_api_failure_falls_back_to_local_faster_whisper(monkeypatch, tmp_path, key, status):
+    """Сеть, ключ, деньги, отключённая модель — ролик досчитывается локально."""
+    from src.core.edl import Word
+    from src.pipeline import asr
+
+    requests = _fake_api(monkeypatch, [(status, {"error": {"message": "x"}})] if status else [],
+                         key=key)
+    called: list[str] = []
+
+    def fake_fw(wav, *, language, model_name):
+        called.append(model_name)
+        return asr.ASRResult(words=[Word(idx=0, text="раз", start=0.0, end=0.5)],
+                             language=language or "", backend="faster_whisper", model=model_name)
+
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper", fake_fw)
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
+                                 language="ru", model_name="large-v3-turbo")
+    assert got.backend == "faster_whisper" and called == ["large-v3-turbo"]
+    assert len(requests) == (1 if status else 0)
+
+
+def test_api_backend_loads_no_model_on_worker_start(monkeypatch):
+    """Ради этого API и включают: память воркера свободна от модели."""
+    import sys
+
+    from src.pipeline import asr
+
+    monkeypatch.setattr(asr.settings, "asr_backend", "openai")
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    monkeypatch.setitem(sys.modules, "whisperx", None)
+    asr.prewarm()  # импорт любой модели упал бы на None в sys.modules
+
+
+def test_api_language_names_become_codes():
+    from src.pipeline.asr import _language_code
+
+    assert _language_code("russian") == "ru"
+    assert _language_code("Haitian Creole") == "ht"
+    assert _language_code("ru") == "ru"
+    assert _language_code(None) == ""
+
+
 def test_invented_credits_never_reach_the_captions(monkeypatch, tmp_path):
     """Подпись автора субтитров Whisper выдумывает с высокой уверенностью слов —
     порог уверенности её не ловит, поэтому она отбрасывается по тексту."""

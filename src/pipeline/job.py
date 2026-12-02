@@ -408,7 +408,12 @@ async def process_video(
         t = time.perf_counter()
         cut_path = work / "cut.mp4"
         if cut_pauses:
-            await asyncio.to_thread(apply_cuts, edl, src, cut_path, info=info, cfg=cfg)
+            # Следом кроп — картинку пересожмёт он, одним проходом (`cut.py`).
+            # «Двум видео» и сборке без кропа нужна настоящая нарезка.
+            await asyncio.to_thread(
+                apply_cuts, edl, src, cut_path, info=info, cfg=cfg,
+                defer_video=vertical and top_src is None and edl.split_until is None,
+            )
         else:
             await asyncio.to_thread(shutil.copy2, src, cut_path)
         if not await asyncio.to_thread(is_playable, cut_path):
@@ -652,7 +657,10 @@ async def process_from_edl(
     t = time.perf_counter()
     cut_path = work / "cut.mp4"
     if cut_pauses:
-        apply_cuts(edl, src, cut_path, info=info, cfg=cfg)
+        apply_cuts(
+            edl, src, cut_path, info=info, cfg=cfg,
+            defer_video=vertical and edl.split_until is None,
+        )
     else:
         shutil.copy2(src, cut_path)
     if not is_playable(cut_path):

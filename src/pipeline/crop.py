@@ -73,7 +73,7 @@ import logging
 import math
 import subprocess
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
 from typing import Protocol, Sequence
@@ -93,6 +93,7 @@ from src.core.framing import (  # noqa: F401 — крупность считае
 )
 from src.core.preset import Crop, Grade, Preset, load_preset
 from src.core.proc import INTERMEDIATE_PRESET, deadline, ffmpeg
+from src.pipeline.cut import DeferredCut, load_deferred
 from src.pipeline.fps import target_fps
 from src.core.track import (
     MISSING_CONF,
@@ -272,17 +273,22 @@ class Detection:
             return self.eye_y
         return self.top + EYES_BELOW_BOX_TOP * self.h
 
-    def rescaled(self, k: float) -> "Detection":
-        """Тот же бокс в другом масштабе кадра: детекция идёт на ужатой копии."""
+    def rescaled(self, k: float, ky: float | None = None) -> "Detection":
+        """Тот же бокс в другом масштабе кадра: детекция идёт на ужатой копии.
+
+        `ky` — свой множитель по вертикали: копия отложенной нарезки округлена до
+        чётных пикселей, и её пропорция на долю процента не та, что у кадра.
+        """
+        ky = k if ky is None else ky
         return Detection(
             x=self.x * k,
-            y=self.y * k,
+            y=self.y * ky,
             score=self.score,
-            area=self.area * k * k,
+            area=self.area * k * ky,
             w=self.w * k,
-            h=self.h * k,
-            eye_y=None if self.eye_y is None else self.eye_y * k,
-            mouth_y=None if self.mouth_y is None else self.mouth_y * k,
+            h=self.h * ky,
+            eye_y=None if self.eye_y is None else self.eye_y * ky,
+            mouth_y=None if self.mouth_y is None else self.mouth_y * ky,
         )
 
 
@@ -547,6 +553,14 @@ def scene_cuts(path: Path, info: MediaInfo, cfg: Settings | None = None) -> list
     if proc.returncode != 0 or frames < 3:
         log.warning("склейки не искали: ffmpeg отдал %d кадров, код %s", frames, proc.returncode)
         return []
+    return _cuts_in_thumbs(raw, w, h)
+
+
+def _cuts_in_thumbs(raw: bytes, w: int, h: int) -> list[int]:
+    """Склейки по уменьшенным серым кадрам, лежащим подряд."""
+    frames = len(raw) // (w * h)
+    if frames < 3:
+        return []
     thumbs = np.frombuffer(raw[: frames * w * h], dtype=np.uint8).reshape(frames, h * w)
     diffs = np.abs(np.diff(thumbs.astype(np.int16), axis=0)).mean(axis=1)
     return find_cuts([0.0, *diffs.tolist()])
@@ -559,8 +573,14 @@ def track_attention(
     sample_fps: float = 6.0,
     detector: Detector | None = None,
     find_scene_cuts: bool = True,
+    deferred: DeferredCut | None = None,
 ) -> Track:
     """Кадры → трек лица в пикселях ИСХОДНИКА.
+
+    `deferred` — нарезка отложена (`pipeline/cut.py`): `path` тогда — её
+    `cut.mp4`, где уже лежит каждый `deferred.step`-й кадр в растре детектора, а
+    уменьшенные кадры для склеек сняты тем же проходом. Декодировать и ужимать
+    здесь нечего, остаётся сам детектор. `info` — кадр и частота НАРЕЗКИ.
 
     Детекция идёт на кадре, приведённом к растру анализа (`analyze_scale`): у
     YuNet ограниченный диапазон размеров лиц, и на крупном селфи в нативном
@@ -573,15 +593,35 @@ def track_attention(
     path = Path(path)
     info = info or probe(path)
     detector = detector or make_detector()
-    cut_frames = scene_cuts(path, info) if find_scene_cuts else []
+    if deferred is None:
+        cut_frames = scene_cuts(path, info) if find_scene_cuts else []
+    elif find_scene_cuts:
+        cut_frames = _cuts_in_thumbs(
+            Path(deferred.thumbs).read_bytes(), deferred.thumb_w, deferred.thumb_h
+        )
+    else:
+        cut_frames = []
 
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise RuntimeError(f"OpenCV не открыл файл: {path}")
 
-    src_fps = cap.get(cv2.CAP_PROP_FPS) or info.fps or 30.0
-    step = max(1, int(round(src_fps / max(0.5, sample_fps))))
-    scale = analyze_scale(info.width, info.height)
+    if deferred is None:
+        src_fps = cap.get(cv2.CAP_PROP_FPS) or info.fps or 30.0
+        step = max(1, int(round(src_fps / max(0.5, sample_fps))))
+        scale = analyze_scale(info.width, info.height)
+        # Кадр файла → кадр ролика и обратный масштаб бокса по осям.
+        stride, back_x, back_y = 1, 1.0 / scale, 1.0 / scale
+    else:
+        # В файле уже пробы: k-й кадр файла — кадр нарезки номер k·stride, размер
+        # готовый. Реже, чем сняты (застывшее окно смотрит раз в секунду), пробы
+        # берутся через одну-несколько.
+        src_fps = float(deferred.fps)
+        stride = deferred.step
+        step = max(1, int(round(src_fps / max(0.5, sample_fps) / stride)))
+        scale = 1.0
+        back_x = deferred.width / deferred.proxy_w
+        back_y = deferred.height / deferred.proxy_h
 
     track = Track(detector=detector.name, cuts=[f / src_fps for f in cut_frames])
     prev_gray: np.ndarray | None = None
@@ -602,7 +642,8 @@ def track_attention(
         if not ok or frame is None:
             continue
 
-        passed = bisect_right(cut_frames, idx - 1)
+        frame_no = (idx - 1) * stride
+        passed = bisect_right(cut_frames, frame_no)
         if passed != seen_cuts:
             seen_cuts = passed
             prev_face = None
@@ -610,10 +651,10 @@ def track_attention(
 
         small = _resize(frame, scale)
         track.analyzed = (small.shape[1], small.shape[0])
-        t = (idx - 1) / src_fps
+        t = frame_no / src_fps
         best = pick_face(detector.detect(small), prev_face)
         if best is not None:
-            track.faces.append(best.rescaled(1.0 / scale))
+            track.faces.append(best.rescaled(back_x, back_y))
             track.motion_x.append(None)
             faces_found += 1
             prev_face = best
@@ -622,7 +663,7 @@ def track_attention(
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             mx = _motion_center(prev_gray, gray) if prev_gray is not None else None
             track.faces.append(None)
-            track.motion_x.append(mx / scale if mx is not None else None)
+            track.motion_x.append(mx * back_x if mx is not None else None)
             prev_gray = gray
         track.times.append(t)
 
@@ -1307,8 +1348,12 @@ def build_crop_filter(
     out_h: int,
     grade: str = "",
     cmd_file: Path | None = None,
+    source: str = "[0:v]",
 ) -> str:
     """filter_complex: своя крупность на каждом куске, склейка, цветокор.
+
+    `source` — откуда брать кадры: вход целиком или метка графа реза, когда
+    нарезка отложена и режется здесь же (`DeferredCut.graph`).
 
     Размер окна `crop` менять на ходу нельзя: `sendcmd` с командами `w`/`h`
     подвешивает ffmpeg 6.1 намертво (проверено на 6.1.1). Поэтому каждый кусок —
@@ -1328,7 +1373,7 @@ def build_crop_filter(
     и заведены, роняла весь этап.
     """
     parts: list[str] = []
-    head = "[0:v]"
+    head = source
     if cmd_file is not None:
         head += f"sendcmd=f='{_escape_path(cmd_file)}',"
 
@@ -1430,6 +1475,15 @@ def autocrop(
     cfg = cfg or default_settings
     src, dst = Path(src), Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
+    # Нарезка отложена (`pipeline/cut.py`): в `src` только звук и пробы для
+    # детектора, а картинку режем и кадрируем здесь одним проходом по исходнику.
+    # Кадр, частота и длина тогда — нарезки, а не файла с пробами.
+    deferred = load_deferred(src)
+    if deferred is not None:
+        info = replace(
+            probe(src), width=deferred.width, height=deferred.height,
+            fps=float(deferred.fps), duration=round(deferred.duration, 3),
+        )
     info = info or probe(src)
     out_w = out_width or cfg.render_width
     out_h = out_height or cfg.render_height
@@ -1449,6 +1503,7 @@ def autocrop(
     # всем кадрам файла ничего не даст.
     track = track_attention(
         src, info=info, sample_fps=1.0 if frozen else sample_fps, find_scene_cuts=not frozen,
+        deferred=deferred,
     )
 
     if frozen:
@@ -1482,6 +1537,7 @@ def autocrop(
     vf = build_crop_filter(
         segments, frame_w=info.width, frame_h=info.height,
         out_w=out_w, out_h=out_h, grade=grade, cmd_file=cmd_file,
+        source="[0:v]" if deferred is None else "[vcut]",
     )
     if track_out is not None:
         # Сетка трека — частота ГОТОВОГО ролика, а не этого файла: после кропа
@@ -1512,9 +1568,17 @@ def autocrop(
         out_w, out_h, grade or "выкл", track.detector, len(track),
     )
 
-    args = ["-i", str(src), "-filter_complex", vf, "-map", "[vout]"]
-    if info.has_audio:
-        args += ["-map", "0:a?", "-c:a", "copy"]
+    if deferred is None:
+        args = ["-i", str(src), "-filter_complex", vf, "-map", "[vout]"]
+        if info.has_audio:
+            args += ["-map", "0:a?", "-c:a", "copy"]
+    else:
+        # Картинка — с исходника через граф реза, звук — готовый из нарезки.
+        args = [
+            "-i", deferred.src, "-i", str(src),
+            "-filter_complex", f"{deferred.graph(video='[vcut]')};{vf}",
+            "-map", "[vout]", "-map", "1:a?", "-c:a", "copy", "-r", str(deferred.fps),
+        ]
     args += ["-c:v", "libx264", "-preset", INTERMEDIATE_PRESET, "-crf", str(crf),
              "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)]
     ffmpeg(args, timeout=7200)

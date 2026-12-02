@@ -522,7 +522,10 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
         # нарезался бы, а субтитры и звук разъехались бы с картинкой.
         cut_path = work / "cut.mp4"
         if options.cut:
-            await asyncio.to_thread(apply_cuts, edl, src_path, cut_path, info=info, cfg=cfg)
+            await asyncio.to_thread(
+                apply_cuts, edl, src_path, cut_path, info=info, cfg=cfg,
+                defer_video=edl.split_until is None,
+            )
         else:
             await asyncio.to_thread(shutil.copy2, src_path, cut_path)
         # Звук собирается заново, как и в основном прогоне. Без этого шага ролик

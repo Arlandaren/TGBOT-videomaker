@@ -135,7 +135,10 @@ async def render_edit(
     t = time.perf_counter()
     cut_path = work / "cut.mp4"
     if cut_pauses:
-        await asyncio.to_thread(apply_cuts, edl, src_path, cut_path, info=info, cfg=job_cfg)
+        await asyncio.to_thread(
+            apply_cuts, edl, src_path, cut_path, info=info, cfg=job_cfg,
+            defer_video=edl.split_until is None,
+        )
     else:
         await asyncio.to_thread(shutil.copy2, src_path, cut_path)
     if not await asyncio.to_thread(is_playable, cut_path):

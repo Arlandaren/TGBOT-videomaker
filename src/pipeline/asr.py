@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
+import unicodedata
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -368,6 +370,72 @@ def trim_word_silence(words: list[Word], wav: Path) -> int:
     return changed
 
 
+# ------------------------------------------------------------------ язык и галлюцинации
+
+# Whisper учили на видео с субтитрами, и на музыке, шуме и ЧУЖОМ языке он
+# дописывает то, чем такие субтитры кончаются, — подпись их автора. На проде
+# 01-02.12.2026 два ролика на китайском при языке, зашитом как русский, вышли с
+# единственной «репликой» «Субтитры создавал DimaTorzok». Уверенность слов у
+# такой подписи высокая (0.8+), порог `whisper_min_confidence` её не ловит.
+_CREDITS = re.compile(
+    r"субтитр\w*\s+(?:создавал\w*|сделал\w*|делал\w*|подогнал\w*|подготовил\w*|предоставил\w*)"
+    r"|dimatorzok|редактор\s+субтитров|корректор\s+[а-яё]\."
+    r"|amara\.org|subtitles\s+by\b|субтитры\s+от\s+сообщества",
+    re.IGNORECASE,
+)
+
+
+def is_credits(text: str) -> bool:
+    """Подпись автора субтитров, которую Whisper выдумывает вместо речи."""
+    return bool(_CREDITS.search(text or ""))
+
+
+# Когда верить определённому языку больше, чем настроенному. Настроенный язык
+# (`WHISPER_LANGUAGE=ru`) — это «наши пользователи говорят по-русски», и короткую
+# русскую реплику Whisper изредка принимает за украинский или болгарский.
+# Поэтому чужой язык берётся, только когда модель в нём уверена, а настроенному
+# не оставила почти ничего.
+LANGUAGE_SWITCH_PROB = 0.8
+LANGUAGE_KEEP_PROB = 0.1
+
+
+def choose_language(
+    configured: str | None,
+    detected: str | None,
+    probability: float,
+    all_probs: dict[str, float] | None = None,
+) -> str | None:
+    """На каком языке распознавать: настроенном или услышанном в записи.
+
+    Без настроенного языка — услышанный (прежнее «автоопределение»). С
+    настроенным он остаётся, пока запись не говорит уверенно обратное.
+    """
+    if not configured:
+        return detected or None
+    if not detected or detected == configured:
+        return configured
+    kept = float((all_probs or {}).get(configured, 0.0))
+    if probability >= LANGUAGE_SWITCH_PROB and kept < LANGUAGE_KEEP_PROB:
+        return detected
+    return configured
+
+
+def unreadable_share(words: list[Word]) -> float:
+    """Доля букв, которые субтитры нарисовать не могут: не кириллица и не латиница.
+
+    Шрифты тем несут эти два письма. Иероглифы, вязь и слоговые письма в них
+    отсутствуют: субтитр вышел бы рядом пустых прямоугольников.
+    """
+    letters = [ch for w in words for ch in w.text if ch.isalpha()]
+    if not letters:
+        return 0.0
+    foreign = sum(
+        1 for ch in letters
+        if not unicodedata.name(ch, "").startswith(("LATIN", "CYRILLIC"))
+    )
+    return foreign / len(letters)
+
+
 # ------------------------------------------------------------------ бэкенды
 
 
@@ -387,16 +455,36 @@ def _transcribe_faster_whisper(wav: Path, *, language: str | None, model_name: s
         )
         _MODEL_CACHE[key] = model
 
-    segments, info = model.transcribe(
-        str(wav),
-        language=language or None,
-        word_timestamps=True,
-        beam_size=settings.whisper_beam_size,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 400},
-        # Whisper без этого зацикливается и дописывает несказанное.
-        condition_on_previous_text=False,
+    def run(lang: str | None):
+        return model.transcribe(
+            str(wav),
+            language=lang or None,
+            word_timestamps=True,
+            beam_size=settings.whisper_beam_size,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 400},
+            # Whisper без этого зацикливается и дописывает несказанное.
+            condition_on_previous_text=False,
+        )
+
+    # Сначала слушаем, на каком языке запись, и только потом решаем, верить ли
+    # настроенному: язык, зашитый поверх чужой речи, даёт не плохой транскрипт,
+    # а выдуманный (см. `_CREDITS`). Определение языка — один проход кодировщика
+    # по первым 30 с, и оно делается ДО выдачи сегментов (они ленивые): если
+    # язык совпал с настроенным, второй вызов не нужен и цена прежняя.
+    segments, info = run(None)
+    heard = getattr(info, "language", None)
+    chosen = choose_language(
+        language, heard, float(getattr(info, "language_probability", 0.0) or 0.0),
+        dict(getattr(info, "all_language_probs", None) or []),
     )
+    if chosen != heard:
+        segments, info = run(chosen)
+    elif language and chosen != language:
+        log.info(
+            "язык записи — %s (уверенность %.2f), а не настроенный %s: распознаю на нём",
+            heard, info.language_probability, language,
+        )
 
     raw: list[tuple[str, float, float, float]] = []
     texts: list[str] = []
@@ -404,6 +492,10 @@ def _transcribe_faster_whisper(wav: Path, *, language: str | None, model_name: s
     for seg in segments:
         seg_words = list(getattr(seg, "words", None) or [])
         if not seg_words:
+            continue
+        if is_credits(seg.text):
+            dropped += 1
+            log.info("отброшена выдуманная подпись субтитров: %r", seg.text)
             continue
         probs = [float(getattr(w, "probability", 1.0) or 0.0) for w in seg_words]
         avg = sum(probs) / len(probs)
@@ -538,6 +630,10 @@ def _whisperx_impl(wav: Path, *, language: str | None, model_name: str) -> ASRRe
                 unaligned += 1
                 log.warning("слово без границ после выравнивания, выброшено: %r", w.get("word"))
         if not usable:
+            continue
+        if is_credits(str(seg.get("text") or "")):
+            dropped += 1
+            log.info("отброшена выдуманная подпись субтитров: %r", seg.get("text"))
             continue
         probs = [float(w.get("score", 1.0) or 0.0) for w in usable]
         if sum(probs) / len(probs) < settings.whisper_min_confidence:

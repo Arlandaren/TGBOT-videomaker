@@ -1003,3 +1003,22 @@ async def test_background_music_is_picked_only_when_asked_and_only_without_own_t
     )
     assert len(calls) == 1, "свой трек главнее — подбор не зовётся"
     assert mixes[-1]["music_file"] == own
+
+async def test_a_reel_in_a_script_the_captions_cannot_draw_is_refused(harness, monkeypatch):
+    """Ролик на китайском: распознан, но иероглифов в шрифтах субтитров нет.
+    Отказ с кодом (и возвратом у воркера) вместо ролика с пустыми прямоугольниками."""
+    from src.core.edl import Word
+    from src.pipeline.asr import ASRResult
+    from src.pipeline.job import JobError, process_video
+
+    src, work, seen = harness
+    words = [Word(idx=0, text="我那万丈的胸心", start=0.0, end=2.5),
+             Word(idx=1, text="从来没有消失过", start=2.5, end=5.7)]
+    monkeypatch.setattr(
+        "src.pipeline.job.transcribe",
+        lambda *a, **k: ASRResult(words=words, language="zh", backend="test", model="—"),
+    )
+    with pytest.raises(JobError) as e:
+        await process_video(src, work, preset="pulse", cfg=Settings(_env_file=None))
+    assert e.value.code == "unsupported_language"
+    assert "autocrop" not in seen, "отказ до тяжёлых этапов"

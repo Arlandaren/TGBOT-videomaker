@@ -487,3 +487,134 @@ def test_asr_output_feeds_director(fixture_video):
     edl = deterministic_edl(result.words, truth["duration"])
     assert validate_edl(edl) == []
     assert edl.out_duration < truth["duration"], "паузы должны были сократить ролик"
+
+# ------------------------------------------------------------------ язык и выдуманные подписи
+
+
+def test_the_configured_language_yields_only_to_a_confident_other_one():
+    """Язык в настройках — «наши говорят по-русски». Чужой берётся, только когда
+    модель в нём уверена, а русскому не оставила почти ничего: короткую русскую
+    реплику Whisper изредка принимает за украинский."""
+    from src.pipeline.asr import choose_language
+
+    assert choose_language("ru", "ru", 0.99, {"ru": 0.99}) == "ru"
+    assert choose_language("ru", "zh", 1.0, {"zh": 1.0, "ru": 0.0}) == "zh"
+    assert choose_language("ru", "en", 0.93, {"en": 0.93, "ru": 0.02}) == "en"
+    assert choose_language("ru", "uk", 0.62, {"uk": 0.62, "ru": 0.35}) == "ru"
+    assert choose_language("ru", "uk", 0.85, {"uk": 0.85, "ru": 0.14}) == "ru"
+    assert choose_language("ru", None, 0.0, {}) == "ru"
+    # Без настроенного языка — что услышано, то и берётся.
+    assert choose_language("", "kk", 0.4, {}) == "kk"
+    assert choose_language(None, None, 0.0, None) is None
+
+
+@pytest.mark.parametrize("text", [
+    " Субтитры создавал DimaTorzok", "Субтитры сделал DimaTorzok", "Субтитры делал DimaTorzok",
+    "Редактор субтитров А.Семкин Корректор А.Егорова", "Subtitles by the Amara.org community",
+])
+def test_whisper_credits_are_recognised(text):
+    from src.pipeline.asr import is_credits
+
+    assert is_credits(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Сегодня расскажу про субтитры", "Я сделал субтитры за минуту", "Спасибо за просмотр", "",
+])
+def test_ordinary_speech_about_subtitles_is_kept(text):
+    from src.pipeline.asr import is_credits
+
+    assert not is_credits(text)
+
+
+def test_letters_the_fonts_cannot_draw_are_counted():
+    from src.core.edl import Word
+    from src.pipeline.asr import unreadable_share
+
+    def words(*texts):
+        return [Word(idx=i, text=t, start=i, end=i + 0.5) for i, t in enumerate(texts)]
+
+    assert unreadable_share(words("Привет,", "world!", "қазақша", "ça", "2026")) == 0.0
+    assert unreadable_share(words("我那万丈的胸心")) == 1.0
+    assert unreadable_share(words("مرحبا", "بكم")) == 1.0
+    assert 0 < unreadable_share(words("Компания", "小米", "выпустила", "телефон")) < 0.3
+    assert unreadable_share([]) == 0.0
+
+
+class _Seg:
+    def __init__(self, text, start, end):
+        self.text = text
+        self.words = [
+            type("W", (), {"word": w, "start": start + i * 0.3, "end": start + i * 0.3 + 0.25,
+                           "probability": 0.9})()
+            for i, w in enumerate(text.split())
+        ]
+
+
+def _fake_whisper(monkeypatch, heard: str, prob: float, by_language: dict[str, list[_Seg]]):
+    """Whisper-двойник: «слышит» язык `heard` и отдаёт сегменты запрошенного языка."""
+    import sys
+    import types
+
+    from src.pipeline import asr
+
+    calls: list[str | None] = []
+
+    class Model:
+        def __init__(self, *a, **k):
+            pass
+
+        def transcribe(self, path, language=None, **k):
+            calls.append(language)
+            used = language or heard
+            info = types.SimpleNamespace(
+                language=used, language_probability=prob if language is None else 1.0,
+                all_language_probs=[(heard, prob), ("ru", 0.0 if heard != "ru" else prob)],
+                duration=15.0,
+            )
+            return iter(by_language.get(used, [])), info
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=Model))
+    monkeypatch.setattr(asr, "_MODEL_CACHE", {})
+    return calls
+
+
+def test_a_foreign_reel_is_transcribed_in_its_own_language(monkeypatch, tmp_path):
+    """Авария 01-02.12.2026: ролик на китайском при языке, зашитом как русский,
+    вышел с «репликой» «Субтитры создавал DimaTorzok». Теперь запись слушается
+    до распознавания, и уверенно чужой язык распознаётся как есть."""
+    from src.pipeline import asr
+
+    calls = _fake_whisper(monkeypatch, "zh", 1.0, {
+        "zh": [_Seg("我那万丈的胸心", 0.0, 2.5)],
+        "ru": [_Seg("Субтитры создавал DimaTorzok", 8.1, 11.0)],
+    })
+    got = asr._transcribe_faster_whisper(tmp_path / "a.wav", language="ru", model_name="m")
+    assert got.language == "zh" and [w.text for w in got.words] == ["我那万丈的胸心"]
+    assert calls == [None], "язык совпал с услышанным — второй проход не нужен"
+
+
+def test_a_russian_reel_costs_one_pass_and_an_unsure_guess_falls_back(monkeypatch, tmp_path):
+    from src.pipeline import asr
+
+    ru = {"ru": [_Seg("Привет всем", 0.0, 1.0)], "uk": [_Seg("Привіт усім", 0.0, 1.0)]}
+    calls = _fake_whisper(monkeypatch, "ru", 0.98, ru)
+    got = asr._transcribe_faster_whisper(tmp_path / "a.wav", language="ru", model_name="m")
+    assert got.language == "ru" and calls == [None]
+
+    calls = _fake_whisper(monkeypatch, "uk", 0.55, ru)
+    got = asr._transcribe_faster_whisper(tmp_path / "a.wav", language="ru", model_name="m")
+    assert got.language == "ru" and [w.text for w in got.words] == ["Привет", "всем"]
+    assert calls == [None, "ru"], "неуверенная догадка — распознаём на настроенном языке"
+
+
+def test_invented_credits_never_reach_the_captions(monkeypatch, tmp_path):
+    """Подпись автора субтитров Whisper выдумывает с высокой уверенностью слов —
+    порог уверенности её не ловит, поэтому она отбрасывается по тексту."""
+    from src.pipeline import asr
+
+    _fake_whisper(monkeypatch, "ru", 0.99, {"ru": [
+        _Seg("Привет всем", 0.0, 1.0), _Seg("Субтитры создавал DimaTorzok", 8.1, 11.0),
+    ]})
+    got = asr._transcribe_faster_whisper(tmp_path / "a.wav", language="ru", model_name="m")
+    assert [w.text for w in got.words] == ["Привет", "всем"] and got.dropped_segments == 1

@@ -83,7 +83,7 @@ def tokens_text(n: int, lang: str | None) -> str:
 ERROR_CODES = (
     "source_lost", "edl_missing", "too_short", "too_long", "no_audio",
     "no_speech", "edl_invalid", "cut_broken", "crop_broken", "worker_lost", "failed",
-    "cover_failed",
+    "cover_failed", "unsupported_language",
 )
 
 STAGE_KEYS = ("probe", "asr", "clean", "direct", "broll", "cut", "audio", "crop", "render", "done")
@@ -508,6 +508,7 @@ TEXTS: dict[str, dict[str, str]] = {
     "err.too_long": {"ru": "Видео длиннее {max_m} мин. Пришлите кусок покороче.", "en": "The video is longer than {max_m} min. Send a shorter clip."},
     "err.no_audio": {"ru": "В видео нет звуковой дорожки — субтитры делать не из чего.", "en": "The video has no audio track, so there's nothing to caption."},
     "err.no_speech": {"ru": "Речь не распознана. Возможно, в ролике только музыка или шум.", "en": "No speech detected. The video may contain only music or noise."},
+    "err.unsupported_language": {"ru": "Этот язык пока не поддерживается: субтитры умеем делать на языках с кириллицей и латиницей.", "en": "This language isn't supported yet: we make captions for languages written in Cyrillic or Latin script."},
     "err.edl_invalid": {"ru": "Не удалось собрать монтаж. Попробуйте прислать видео ещё раз.", "en": "Couldn't put the edit together. Please try sending the video again."},
     "err.cut_broken": {"ru": "Нарезка оборвалась — файл повреждён. Пришлите видео ещё раз.", "en": "Cutting was interrupted and the file is damaged. Please send the video again."},
     "err.crop_broken": {"ru": "Кадрирование оборвалось — файл повреждён. Пришлите видео ещё раз.", "en": "Reframing was interrupted and the file is damaged. Please send the video again."},

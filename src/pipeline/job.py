@@ -25,7 +25,7 @@ from src.core.track import load_track
 from src.llm.client import LLMClient
 from src.pipeline import broll as broll_mod
 from src.pipeline.visuals import plan_visuals, transitions_only, visuals_llm
-from src.pipeline.asr import ASRResult, transcribe
+from src.pipeline.asr import ASRResult, transcribe, unreadable_share
 from src.pipeline.audio_post import build_audio
 from src.pipeline.crop import autocrop, framing_spans
 from src.pipeline.fps import to_output_fps
@@ -67,6 +67,12 @@ def render_share(done: float) -> float:
 # ключ, чтобы показать стадию на языке пользователя.
 STAGE_KEYS_BY_TITLE = {title: key for key, title, _ in STAGES}
 STAGE_SHARE = {key: share for key, _, share in STAGES}
+
+
+# Выше этой доли «чужих» букв в расшифровке ролик считается роликом на языке,
+# который субтитры нарисовать не могут. Не ноль: имя или бренд иероглифами
+# посреди русской речи — не повод отказывать.
+UNREADABLE_MAX = 0.3
 
 
 class JobError(RuntimeError):
@@ -254,6 +260,15 @@ async def process_video(
         mark("asr", t)
         if not asr.words:
             raise JobError("Речь не распознана. Возможно, в ролике только музыка или шум.", "no_speech")
+        if unreadable_share(asr.words) > UNREADABLE_MAX:
+            # Речь распознана, но письмом, которого нет в шрифтах субтитров
+            # (иероглифы, вязь): ролик вышел бы с пустыми прямоугольниками.
+            # Честный отказ с возвратом лучше такого «готово».
+            raise JobError(
+                f"Язык ролика ({asr.language or '?'}) не поддерживается: субтитры "
+                "рисуются кириллицей и латиницей.",
+                "unsupported_language",
+            )
 
         # ---------------------------------------------------------- правка ASR
         words = asr.words

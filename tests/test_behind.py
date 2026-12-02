@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from src.core.behind import (
@@ -438,8 +440,9 @@ def test_the_matte_stage_feeds_every_plan_the_job_builds():
     assert "_measure_behind," in tasks and "behind=behind," in tasks
     # В новой задаче и при смене темы замер идёт в потоке: на цикле событий
     # висит пульс задачи, а модель считает секунды.
-    assert "await asyncio.to_thread(\n            _measure_behind," in job
-    assert "await asyncio.to_thread(\n            _measure_behind," in tasks
+    # Отступ не важен: в задаче замер идёт разом со звуком и яркостью.
+    in_thread = re.compile(r"await asyncio\.to_thread\(\s*_measure_behind,")
+    assert in_thread.search(job) and in_thread.search(tasks)
 
 
 def test_the_fallback_renderer_never_starts_the_model(monkeypatch, tmp_path):

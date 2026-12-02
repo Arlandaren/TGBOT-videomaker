@@ -698,6 +698,34 @@ def test_api_drops_segments_whisper_itself_calls_failed():
     assert 0 < got.words[0].prob <= 1
 
 
+def test_api_keeps_live_chatter_whose_window_compresses_well():
+    """`compression_ratio` у API — число всего окна, а не сегмента. Уличная
+    болтовня сжимается как зацикленная фраза, и порог по одному этому числу
+    выбросил первые восемь фраз ролика (03.12.2026): бот вырезал половину видео
+    как тишину. Повтор должен быть виден в самом сегменте или в его соседях."""
+    from src.pipeline import asr
+
+    said = ["Кто-то только что сказал", "Будем пить очень культурно", "Просто давай пиво купим",
+            "Без Ягеров", "Без 40 градусов", "Да, да"]
+    segments, words, t = [], [], 0.0
+    for text in said:
+        segments.append(_api_seg(" " + text, t, t + 1.0, ratio=2.7))
+        for k, w in enumerate(text.split()):
+            words.append((w.strip(","), t + 0.2 * k, t + 0.2 * k + 0.15))
+        t += 1.0
+    # А настоящая петля в том же окне уходит: одна фраза сегмент за сегментом.
+    for _ in range(4):
+        segments.append(_api_seg(" Спасибо за просмотр.", t, t + 1.0, ratio=2.7))
+        words += [("Спасибо", t, t + 0.3), ("за", t + 0.35, t + 0.5), ("просмотр", t + 0.55, t + 0.9)]
+        t += 1.0
+    got = asr._parse_openai(_api_payload("russian", segments, words, duration=t), model_name="whisper-1")
+    assert got.dropped_segments == 4
+    assert " ".join(w.text for w in got.words) == (
+        "Кто-то только что сказал Будем пить очень культурно Просто давай пиво купим "
+        "Без Ягеров Без 40 градусов Да, да"
+    )
+
+
 def test_api_asks_again_when_it_hears_a_neighbour_of_the_configured_language(monkeypatch, tmp_path):
     """Короткую русскую реплику Whisper принимает за украинскую — переспрашиваем на русском."""
     from src.pipeline import asr

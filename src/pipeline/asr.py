@@ -749,6 +749,17 @@ _CONFUSABLE: dict[str, frozenset[str]] = {
 _API_LOGPROB_FAIL = -1.0
 _API_NO_SPEECH = 0.6
 _API_COMPRESSION_MAX = 2.4
+# ⚠ `compression_ratio` — число не сегмента, а всего 30-секундного окна, в
+# котором он распознан: у всех сегментов окна оно одно. Живая болтовня («да,
+# да», «без ягеров, без сорока градусов») сжимается не хуже зацикленной фразы,
+# и порог по одному этому числу выбрасывал окно ЦЕЛИКОМ: 03.12.2026 у ролика
+# 19 с пропали первые восемь фраз, и режиссёр вырезал половину ролика как
+# тишину. Поэтому число окна — только повод присмотреться, а повтор должен
+# быть виден в самом сегменте: одно и то же в нём крутится по кругу
+# (`_LOOP_UNIQUE`) или он слово в слово повторяет соседей (`_LOOP_RUN`).
+_LOOP_MIN_TOKENS = 4
+_LOOP_UNIQUE = 0.34
+_LOOP_RUN = 3
 
 
 def _language_code(name: str | None) -> str:
@@ -767,6 +778,25 @@ def _api_retry_language(configured: str | None, heard: str) -> str | None:
 
 def _norm_token(s: str) -> str:
     return "".join(ch for ch in s.lower() if ch.isalnum())
+
+
+def _loops_inside(text: str) -> bool:
+    """В сегменте крутится одно и то же: «ля ля ля ля», фраза три раза подряд."""
+    tokens = [t for t in (_norm_token(w) for w in text.split()) if t]
+    return len(tokens) >= _LOOP_MIN_TOKENS and len(set(tokens)) / len(tokens) <= _LOOP_UNIQUE
+
+
+def _repeat_runs(texts: list[str]) -> list[int]:
+    """Для каждого сегмента — сколько подряд идущих сегментов с тем же текстом."""
+    keys = [" ".join(t for t in (_norm_token(w) for w in text.split()) if t) for text in texts]
+    runs = [1] * len(keys)
+    start = 0
+    for i in range(1, len(keys) + 1):
+        if i == len(keys) or keys[i] != keys[start] or not keys[start]:
+            for j in range(start, i):
+                runs[j] = i - start
+            start = i
+    return runs
 
 
 def _punctuate(words: list[str], text: str) -> list[str]:
@@ -876,7 +906,8 @@ def _parse_openai(payload: dict, *, model_name: str) -> ASRResult:
 
     keep: list[bool] = []
     dropped = 0
-    for seg in segments:
+    runs = _repeat_runs([str(seg.get("text") or "") for seg in segments])
+    for seg, run in zip(segments, runs):
         text = str(seg.get("text") or "")
         logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
         reason = None
@@ -886,7 +917,9 @@ def _parse_openai(payload: dict, *, model_name: str) -> ASRResult:
             reason = "тишина"
         elif logprob < _API_LOGPROB_FAIL:
             reason = f"неуверенное распознавание ({logprob:.2f})"
-        elif float(seg.get("compression_ratio", 0.0) or 0.0) > _API_COMPRESSION_MAX:
+        elif float(seg.get("compression_ratio", 0.0) or 0.0) > _API_COMPRESSION_MAX and (
+            _loops_inside(text) or run >= _LOOP_RUN
+        ):
             reason = "зацикленный повтор"
         keep.append(reason is None)
         if reason is not None:

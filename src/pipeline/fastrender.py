@@ -155,13 +155,23 @@ def _span(start: float, end: float, fps: float, total: int, tail: int = TAIL_FRA
 
 def _frosted(plan: RenderPlan, b: Any) -> bool:
     """Размывает ли блок видео под собой — условие `backdropFilter` в
-    `Captions.tsx`: стекло (`panel` или плашка `pill`) при включённой панели
-    темы и ненулевом `panel.blur`. Стекло без размытия (у большинства тем
-    `blur: 0`) — просто полупрозрачная заливка, ей хватает прозрачного слоя."""
+    `Captions.tsx` (`glass && p.blur > 0`), где `p` — панель РЕГИСТРА блока.
+
+    У плашки (`pill`) регистр подменяет панель своей (`registerOf`): она
+    включена всегда, а размытие — `caption.pill.blur` (16 почти во всех темах).
+    У остальных блоков стекло — флаг `panel` при включённой панели темы и её
+    `panel.blur`; без размытия (у большинства тем `blur: 0`) это просто
+    полупрозрачная заливка, ей хватает прозрачного слоя.
+    """
     panel = plan.preset.get("panel") or {}
-    if not panel.get("enabled", True) or not (panel.get("blur") or 0) > 0:
+    if b.pill is not None:
+        pill = (plan.preset.get("caption") or {}).get("pill")
+        if pill:
+            return (pill.get("blur") or 0) > 0
+        return bool(panel.get("enabled", True)) and (panel.get("blur") or 0) > 0
+    if not b.panel:
         return False
-    return bool(b.panel or b.pill is not None)
+    return bool(panel.get("enabled", True)) and (panel.get("blur") or 0) > 0
 
 
 def browser_work(plan: RenderPlan, total: int, *, all_captions: bool = False) -> BrowserWork:

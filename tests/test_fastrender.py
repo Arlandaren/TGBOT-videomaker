@@ -214,17 +214,21 @@ def test_a_whole_browser_frame_already_has_the_backdrop():
     assert set(np.unique(out)) == {90}
 
 
-@pytest.mark.parametrize("blur,panel,pill,whole", [
-    (0, True, False, False),  # стекло без размытия — просто заливка
-    (12, True, False, True),
-    (12, False, True, True),  # плашка — то же стекло
-    (12, False, False, False),
+@pytest.mark.parametrize("blur,pill_blur,panel,pill,whole", [
+    (0, 16, True, False, False),  # стекло без размытия — просто заливка
+    (12, 16, True, False, True),
+    (12, 16, False, False, False),
+    # Плашка размывается СВОИМ числом (`caption.pill.blur`), а не панелью темы:
+    # у почти всех тем панель без размытия, а плашка — с ним.
+    (0, 16, False, True, True),
+    (12, 0, False, True, False),
 ])
-def test_only_frosted_glass_needs_whole_frames(blur, panel, pill, whole):
+def test_only_frosted_glass_needs_whole_frames(blur, pill_blur, panel, pill, whole):
     from src.core.render_plan import PlanPill
 
     plan = _plan()
-    plan.preset = {"panel": {"enabled": True, "blur": blur}}
+    plan.preset = {"panel": {"enabled": True, "blur": blur},
+                   "caption": {"pill": {"blur": pill_blur}}}
     block = _block(PlanRect(x=100, y=1300, width=400, height=200))
     block.panel = panel
     if pill:
@@ -233,6 +237,25 @@ def test_only_frosted_glass_needs_whole_frames(blur, panel, pill, whole):
     work = fr.browser_work(plan, 120, all_captions=True)
     assert bool(work.under) is whole
     assert 10 in work.under or 10 in work.overlay
+
+
+def test_pills_of_every_theme_get_their_frosted_glass():
+    """Все темы, как они лежат в репозитории: плашка со стеклом обязана уйти
+    браузеру целым кадром, иначе её размытие пропадёт."""
+    import glob
+    import os
+
+    from src.core.preset import load_preset
+    from src.core.render_plan import PlanPill
+
+    for path in glob.glob(str(Path(fr.__file__).parents[1] / "core" / "presets" / "*.json")):
+        preset = load_preset(os.path.basename(path)[:-5]).model_dump()
+        plan = _plan()
+        plan.preset = preset
+        block = _block(PlanRect(x=100, y=1300, width=400, height=200))
+        block.pill = PlanPill(**{f: 0 for f in PlanPill.__slots__})
+        pill_blur = ((preset.get("caption") or {}).get("pill") or {}).get("blur") or 0
+        assert fr._frosted(plan, block) is (pill_blur > 0), path
 
 
 def test_the_font_correction_matches_libass():

@@ -1756,9 +1756,15 @@ async function uploadOne(file, onBytes, job = {}) {
   const retry = async (e) => {
     if (job.cancelled) throw CANCELLED;
     if (e.status && e.status < 500) throw e;
-    // Приложение свернули: телефон останавливает сеть у фоновой страницы. Это
-    // не обрыв связи — ждём возвращения и продолжаем с принятого байта.
-    if (document.hidden) { await untilVisible(); failures = 0; return; }
+    // Приложение свёрнуто («⌄» в Telegram) — страница жива и грузит дальше, а
+    // если ушли из Telegram совсем, телефон может придержать сеть. Ни то, ни
+    // другое не повод сдаваться: пробуем снова, не считая попыток, а при
+    // возвращении — сразу.
+    if (document.hidden) {
+      await Promise.race([untilVisible(), new Promise((r) => setTimeout(r, 5000))]);
+      failures = 0;
+      return;
+    }
     failures += 1;
     if (failures > 8) throw new Error(tr("upload.lost"));
     await new Promise((r) => setTimeout(r, Math.min(8000, 1500 * failures)));

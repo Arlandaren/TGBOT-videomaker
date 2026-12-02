@@ -730,7 +730,10 @@ def test_api_failure_falls_back_to_local_faster_whisper(monkeypatch, tmp_path, k
     from src.core.edl import Word
     from src.pipeline import asr
 
-    requests = _fake_api(monkeypatch, [(status, {"error": {"message": "x"}})] if status else [],
+    monkeypatch.setattr(asr, "API_RETRY_DELAYS", (0.0, 0.0))
+    # 500 повторяется (ещё две попытки), 401 — нет: ключ повтором не лечится.
+    tries = 3 if status == 500 else 1
+    requests = _fake_api(monkeypatch, [(status, {"error": {"message": "x"}})] * tries if status else [],
                          key=key)
     called: list[str] = []
 
@@ -743,7 +746,39 @@ def test_api_failure_falls_back_to_local_faster_whisper(monkeypatch, tmp_path, k
     got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
                                  language="ru", model_name="large-v3-turbo")
     assert got.backend == "faster_whisper" and called == ["large-v3-turbo"]
-    assert len(requests) == (1 if status else 0)
+    assert len(requests) == (tries if status else 0)
+
+
+def test_a_dropped_connection_is_retried_not_sent_to_the_local_model(monkeypatch, tmp_path):
+    """Один «Connection reset by peer» отправлял ролик на локальную модель —
+    517 с вместо 5. Сетевой сбой повторяется, и ролик распознаёт API."""
+    import httpx
+
+    from src.pipeline import asr
+
+    monkeypatch.setattr(asr, "API_RETRY_DELAYS", (0.0, 0.0))
+    payload = _api_payload("russian", [_api_seg(" Привет всем", 0.0, 1.0)],
+                           [("Привет", 0.0, 0.4), ("всем", 0.5, 0.9)])
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        request.read()
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("[Errno 104] Connection reset by peer")
+        if len(calls) == 2:
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(asr.settings, "openai_api_key", "sk-test")
+    monkeypatch.setattr(asr.settings, "openai_asr_api_key", "")
+    monkeypatch.setattr(asr, "_openai_client",
+                        lambda: httpx.Client(transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper",
+                        lambda *a, **k: pytest.fail("локальная модель не нужна"))
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
+                                 language="ru", model_name="large-v3-turbo")
+    assert got.backend == "openai" and len(calls) == 3
 
 
 def test_api_backend_loads_no_model_on_worker_start(monkeypatch):

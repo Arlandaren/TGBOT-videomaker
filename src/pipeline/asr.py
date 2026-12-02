@@ -29,6 +29,7 @@ import re
 import functools
 import tempfile
 import threading
+import time
 import unicodedata
 import wave
 from dataclasses import dataclass, field
@@ -819,7 +820,18 @@ def _api_audio(wav: Path) -> tuple[Path, str, Path | None]:
     return tmp, "audio/mpeg", tmp
 
 
+# Паузы перед повторами запроса к API. Откат на локальную модель стоит минут
+# (517 с на минутном ролике, 02.12.2026 — из-за одного «Connection reset by
+# peer»), а сетевой сбой обычно проходит за секунды. Повторяются только
+# сбои сети и ответы 429/5xx; ключ, деньги и неверный запрос (4xx) не лечатся
+# повтором, а таймаут чтения (180 с) повтором только удвоился бы.
+API_RETRY_DELAYS = (2.0, 5.0)
+_API_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
 def _openai_request(audio: Path, mime: str, *, language: str | None, client: Any) -> dict:
+    import httpx
+
     key = settings.openai_asr_api_key or settings.openai_api_key
     data: dict[str, Any] = {
         "model": settings.openai_asr_model,
@@ -829,16 +841,31 @@ def _openai_request(audio: Path, mime: str, *, language: str | None, client: Any
     }
     if language:
         data["language"] = language
-    with audio.open("rb") as f:
-        r = client.post(
-            f"{settings.openai_base_url.rstrip('/')}/audio/transcriptions",
-            headers={"Authorization": f"Bearer {key}"},
-            data=data,
-            files={"file": (audio.name, f, mime)},
-        )
-    if r.status_code != 200:
-        raise RuntimeError(f"Whisper API {r.status_code}: {r.text[:300]}")
-    return r.json()
+    transient = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError,
+                 httpx.ReadError, httpx.WriteError)
+    for delay in (*API_RETRY_DELAYS, None):
+        try:
+            with audio.open("rb") as f:
+                r = client.post(
+                    f"{settings.openai_base_url.rstrip('/')}/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    data=data,
+                    files={"file": (audio.name, f, mime)},
+                )
+        except transient as e:
+            if delay is None:
+                raise
+            why = f"{type(e).__name__}: {e}"
+        else:
+            if r.status_code == 200:
+                return r.json()
+            error = RuntimeError(f"Whisper API {r.status_code}: {r.text[:300]}")
+            if delay is None or r.status_code not in _API_RETRY_STATUS:
+                raise error
+            why = str(error)
+        log.warning("Whisper API: %s — повтор через %.0f с", why, delay)
+        time.sleep(delay)
+    raise AssertionError("недостижимо: последняя попытка либо вернула ответ, либо бросила")
 
 
 def _parse_openai(payload: dict, *, model_name: str) -> ASRResult:

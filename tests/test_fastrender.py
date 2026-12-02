@@ -87,16 +87,152 @@ def test_graphics_and_titles_go_to_the_browser_on_their_frames_only():
     assert 0 in work.overlay and 100 not in work.overlay
 
 
-def test_broll_needs_whole_browser_frames():
+BROLL_TSX = Path(__file__).resolve().parents[1] / "render" / "src" / "layers" / "Broll.tsx"
+
+
+@pytest.mark.parametrize("name", ["FADE_MS", "ENTER_MS", "BACKDROP_BLUR", "BACKDROP_BRIGHTNESS"])
+def test_backdrop_constants_match_the_browser(name):
+    m = re.search(rf"const {name} = ([0-9.]+);", BROLL_TSX.read_text(encoding="utf-8"))
+    assert m, name
+    assert getattr(fr, name) == float(m.group(1))
+
+
+def test_the_soft_curve_matches_the_browser():
+    m = re.search(r"const SOFT = Easing\.bezier\(([^)]*)\);", BROLL_TSX.read_text(encoding="utf-8"))
+    assert m and tuple(float(x) for x in m.group(1).split(",")) == fr.SOFT
+    # Значения `Easing.bezier(0.33, 0, 0.25, 1)` из Remotion (node, 02.12.2026).
+    for x, want in [(0.1, 0.037063), (0.25, 0.28411), (0.5, 0.765375), (0.75, 0.954964), (0.9, 0.993631)]:
+        assert fr._soft(x) == pytest.approx(want, abs=1e-5)
+
+
+def _card(start=1.0, end=2.0, **kw):
     from src.core.render_plan import PlanBroll
 
+    fields = dict(start=start, end=end, anim="card", anchor="card", asset="a.jpg", query="",
+                  rect=PlanRect(x=140, y=500, width=800, height=1000))
+    return PlanBroll(**(fields | kw))
+
+
+def test_broll_is_a_transparent_layer_not_a_whole_frame():
+    """Самой вставке видео под ней не нужно — браузер снимает её прозрачным
+    слоем, и даже вставка на весь ролик быстрый путь не выключает."""
     plan = _plan()
-    plan.broll = [PlanBroll(start=1.0, end=1.5, anim="card", anchor="center", asset="a.jpg", query="")]
+    plan.broll = [_card(1.0, 1.5)]
     work = fr.browser_work(plan, 120)
-    assert 30 in work.under and 31 not in work.overlay
+    assert not work.under
+    assert {28, 30, 45, 46} <= set(work.overlay) and 47 not in work.overlay
+    plan.broll[0].end = 3.9
     assert fr.supports(plan)[0]
-    plan.broll[0].end = 3.9  # почти весь ролик — быстрее обычным рендером
-    assert not fr.supports(plan)[0]
+    plan.broll[0].asset = None  # без картинки рисовать нечего
+    assert not fr.browser_work(plan, 120).frames
+
+
+def test_only_cards_get_a_backdrop():
+    plan = _plan()
+    plan.broll = [
+        _card(),
+        _card(anchor="top_right"),
+        _card(rect=PlanRect(x=0, y=0, width=1080, height=1920)),  # полный кадр
+        _card(rect=None),
+        _card(asset=None),
+    ]
+    assert fr.card_backdrops(plan) == [fr.CardBackdrop(first=30, last=60, enter=18, fade=8)]
+
+
+def test_the_backdrop_fades_in_and_out_like_the_card():
+    plan = _plan()
+    plan.preset = {"animation": {"broll_in_ms": 400}}
+    plan.broll = [_card(1.0, 2.0)]
+    (card,) = fr.card_backdrops(plan)
+    assert card.enter == 12
+    assert card.opacity(29) == 0 and card.opacity(30) == 0
+    assert 0 < card.opacity(33) < card.opacity(36) < 1
+    assert card.opacity(45) == pytest.approx(1)
+    assert 0 < card.opacity(57) < 1
+    assert card.opacity(60) == 0 and card.opacity(61) == 0
+
+
+def test_the_backdrop_darkens_and_blurs_the_video_under_the_card():
+    plan = _plan()
+    plan.width, plan.height = 360, 640
+    plan.broll = [_card(0.0, 2.0, rect=PlanRect(x=40, y=100, width=280, height=400))]
+    painter = fr._Painter(plan, 60)
+    w, h = 360, 640
+    y = np.full((h, w), 200, np.uint8)
+    y[:, : w // 2] = 40  # резкая граница — после размытия она мягкая
+    uv = np.full((h // 2, w // 2), 128, np.uint8)
+    buf = np.concatenate([y.reshape(-1), uv.reshape(-1), uv.reshape(-1)])
+
+    out = painter.paint(buf.copy(), 30)  # середина вставки: подложка целиком
+    oy = out[: w * h].reshape(h, w).astype(float)
+    ou = out[w * h : w * h * 5 // 4].reshape(h // 2, w // 2).astype(float)
+    # Вдали от границы — только затемнение серого: 16 + (200 − 16)·0.55.
+    assert oy[320, 350] == pytest.approx(16 + 184 * fr.BACKDROP_BRIGHTNESS, abs=1.5)
+    assert ou[160, 170] == pytest.approx(128, abs=1)
+    # У границы — плавный переход вместо ступеньки.
+    row = oy[320, 150:210]
+    assert np.all(np.diff(row) >= -0.5) and np.diff(row).max() < 10
+    # Вне вставки кадр не тронут.
+    assert np.array_equal(painter.paint(buf.copy(), 61), buf)
+
+
+def test_the_backdrop_clips_like_the_browser():
+    """Chromium переводит видео в RGB и обрезает темнее чёрного: тень камеры
+    с Y' = 8 под подложкой — чёрный (16), а не ещё темнее."""
+    plan = _plan()
+    plan.width, plan.height = 360, 640
+    plan.broll = [_card(0.0, 2.0, rect=PlanRect(x=40, y=100, width=280, height=400))]
+    painter = fr._Painter(plan, 60)
+    w, h = 360, 640
+    buf = np.concatenate([np.full(w * h, 8, np.uint8), np.full(w * h // 2, 128, np.uint8)])
+    oy = painter.paint(buf, 30)[: w * h]
+    assert oy.min() >= 16
+
+
+def test_an_opaque_layer_without_alpha_is_a_whole_frame(tmp_path):
+    """Полноэкранную вставку Chromium пишет PNG без альфа-канала. Раньше такой
+    слой считался пустым, и на кадрах вставки было голое видео."""
+    import cv2
+
+    plan = _plan()
+    plan.width, plan.height = 360, 640
+    painter = fr._Painter(plan, 60)
+    path = tmp_path / "element-5.png"
+    ok, png = cv2.imencode(".png", np.full((640, 360, 3), 255, np.uint8))
+    path.write_bytes(png.tobytes())
+    kind, (y, u, v) = painter.prepare("overlay", path)
+    assert kind == "under" and y.min() >= 234 and abs(int(u.mean()) - 128) <= 1
+
+
+def test_a_whole_browser_frame_already_has_the_backdrop():
+    plan = _plan()
+    plan.width, plan.height = 360, 640
+    plan.broll = [_card(0.0, 2.0)]
+    painter = fr._Painter(plan, 60)
+    whole = tuple(np.full(s, 90, np.uint8) for s in ((640, 360), (320, 180), (320, 180)))
+    out = painter.paint(np.zeros(360 * 640 * 3 // 2, np.uint8), 30, ("under", whole))
+    assert set(np.unique(out)) == {90}
+
+
+@pytest.mark.parametrize("blur,panel,pill,whole", [
+    (0, True, False, False),  # стекло без размытия — просто заливка
+    (12, True, False, True),
+    (12, False, True, True),  # плашка — то же стекло
+    (12, False, False, False),
+])
+def test_only_frosted_glass_needs_whole_frames(blur, panel, pill, whole):
+    from src.core.render_plan import PlanPill
+
+    plan = _plan()
+    plan.preset = {"panel": {"enabled": True, "blur": blur}}
+    block = _block(PlanRect(x=100, y=1300, width=400, height=200))
+    block.panel = panel
+    if pill:
+        block.pill = PlanPill(**{f: 0 for f in PlanPill.__slots__})
+    plan.blocks = [block]
+    work = fr.browser_work(plan, 120, all_captions=True)
+    assert bool(work.under) is whole
+    assert 10 in work.under or 10 in work.overlay
 
 
 def test_the_font_correction_matches_libass():

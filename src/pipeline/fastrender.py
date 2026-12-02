@@ -18,10 +18,13 @@
 из `render/src/visuals/motion.mjs`, константы сверяет тест). Субтитры —
 `subs_ass` с кеглем и местом блока из плана.
 
-Чего здесь НЕТ (план с ними уходит в Remotion, см. `supports`): графика
-(`meta.visuals`: стикеры, плашки, декор, сцены), b-roll, стеклянная панель
-субтитров, титр за головой. Субтитры проще, чем в браузере: нет пружин и
-появления блока, «пшик» слова — масштабом libass.
+Что браузер всё же снимает — на своих кадрах (см. `browser_work`): графику,
+вставки b-roll и сложные блоки субтитров — прозрачным слоем поверх кадра
+ffmpeg; окно сцены и стекло с размытием — целым кадром, им нужны пиксели
+видео. Размытую подложку карточки b-roll тоже рисует Python (`CardBackdrop`):
+целый кадр браузера ради одного `backdrop-filter` стоил дороже всего.
+Субтитры libass проще, чем в браузере: нет пружин и появления блока, «пшик»
+слова — масштабом libass.
 """
 
 from __future__ import annotations
@@ -92,6 +95,17 @@ class Motion:
 # только времени браузера, недостающий — обрезанной анимации.
 LEAD_FRAMES = 2
 TAIL_FRAMES = 18
+# Вставка b-roll ухода после конца не имеет: `Broll.tsx` после `endFrame` не
+# рисует ничего, и 18 кадров запаса были бы 18 пустыми кадрами браузера.
+BROLL_TAIL_FRAMES = 1
+
+# Подложка карточки b-roll — копия чисел `render/src/layers/Broll.tsx` (тест
+# читает их оттуда и сверяет).
+FADE_MS = 220
+ENTER_MS = 600
+BACKDROP_BLUR = 0.022
+BACKDROP_BRIGHTNESS = 0.55
+SOFT = (0.33, 0, 0.25, 1)
 # Если браузеру всё равно снимать большую часть кадров целиком, быстрый путь
 # не быстрее обычного рендера: такой ролик уходит в Remotion целиком.
 MAX_UNDER_SHARE = 0.6
@@ -139,11 +153,25 @@ def _span(start: float, end: float, fps: float, total: int, tail: int = TAIL_FRA
     return range(first, last + 1)
 
 
+def _frosted(plan: RenderPlan, b: Any) -> bool:
+    """Размывает ли блок видео под собой — условие `backdropFilter` в
+    `Captions.tsx`: стекло (`panel` или плашка `pill`) при включённой панели
+    темы и ненулевом `panel.blur`. Стекло без размытия (у большинства тем
+    `blur: 0`) — просто полупрозрачная заливка, ей хватает прозрачного слоя."""
+    panel = plan.preset.get("panel") or {}
+    if not panel.get("enabled", True) or not (panel.get("blur") or 0) > 0:
+        return False
+    return bool(b.panel or b.pill is not None)
+
+
 def browser_work(plan: RenderPlan, total: int, *, all_captions: bool = False) -> BrowserWork:
     """Какие кадры и какие слои снимет браузер.
 
     `all_captions` — все субтитры рисует браузер (режим `hybrid`): вид ровно
     прежний, libass не участвует, а ffmpeg остаётся видео, камера и переходы.
+
+    Вставки b-roll — прозрачным слоем: самой картинке видео под ней не нужно,
+    а размытую подложку карточки рисует Python (`CardBackdrop`).
     """
     fps = plan.fps
     blocks = tuple(
@@ -151,14 +179,15 @@ def browser_work(plan: RenderPlan, total: int, *, all_captions: bool = False) ->
     )
     visuals = plan.meta.get("visuals") or {}
     under: set[int] = set()
-    for item in plan.broll:
-        under.update(_span(item.start, item.end, fps, total))
     for scene in visuals.get("scenes") or []:
         under.update(_span(float(scene.get("start", 0)), float(scene.get("end", 0)), fps, total))
     for i in blocks:
-        if plan.blocks[i].panel:  # стекло размывает видео под собой
+        if _frosted(plan, plan.blocks[i]):
             under.update(_span(plan.blocks[i].start, plan.blocks[i].end, fps, total))
     overlay: set[int] = set()
+    for item in plan.broll:
+        if item.asset:  # без картинки `Broll.tsx` не рисует ничего
+            overlay.update(_span(item.start, item.end, fps, total, tail=BROLL_TAIL_FRAMES))
     for item in visuals.get("overlays") or []:
         out = int(item.get("out_frames") or 0)
         overlay.update(_span(float(item.get("start", 0)), float(item.get("end", 0)), fps, total,
@@ -174,7 +203,7 @@ def supports(plan: RenderPlan, *, all_captions: bool = False) -> tuple[bool, str
 
     Почти всё, чего не умеет ffmpeg, браузер дорисует на своих кадрах
     (`browser_work`). Невыгодно одно: когда браузеру всё равно снимать
-    целиком большую часть ролика (стеклянная панель у каждого блока, b-roll
+    целиком большую часть ролика (стекло с размытием у каждого блока, сцена
     на полролика) — тогда обычный рендер честнее и не медленнее.
     """
     total = max(1, _js_round(plan.duration * plan.fps))
@@ -192,6 +221,83 @@ def _js_round(x: float) -> int:
 def _ease_out(t: float) -> float:
     x = 1 - min(1.0, max(0.0, t))
     return 1 - x * x * x
+
+
+def bezier(x1: float, y1: float, x2: float, y2: float) -> Callable[[float], float]:
+    """`Easing.bezier` из Remotion (CSS `cubic-bezier`): t по x делением
+    пополам до 1e-9, расхождение с Newton-Raphson Remotion — в шестом знаке."""
+
+    def coord(t: float, p1: float, p2: float) -> float:
+        return ((1 - 3 * p2 + 3 * p1) * t + (3 * p2 - 6 * p1)) * t * t + 3 * p1 * t
+
+    def ease(x: float) -> float:
+        x = min(1.0, max(0.0, x))
+        if x in (0.0, 1.0):
+            return x
+        lo, hi = 0.0, 1.0
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if coord(mid, x1, x2) < x:
+                lo = mid
+            else:
+                hi = mid
+        return coord((lo + hi) / 2, y1, y2)
+
+    return ease
+
+
+_soft = bezier(*SOFT)
+
+
+def _anim_frames(ms: float, fps: float) -> int:
+    """`animFrames` из `style.ts`: не короче порога восприятия."""
+    return max(MIN_ANIM_FRAMES, _js_round(ms / 1000 * fps))
+
+
+def _rect_of(rect: Any) -> tuple[float, float] | None:
+    if rect is None:
+        return None
+    if isinstance(rect, dict):
+        return float(rect["width"]), float(rect["height"])
+    return float(rect.width), float(rect.height)
+
+
+@dataclass(frozen=True, slots=True)
+class CardBackdrop:
+    """Размытая и затемнённая подложка под карточкой b-roll — то, что в
+    браузере делает `backdropFilter` в `Broll.tsx`. Прозрачность —
+    `appear · leave` той же кривой `SOFT` по тем же кадрам."""
+
+    first: int  # `startFrame`
+    last: int  # `endFrame`
+    enter: int
+    fade: int
+
+    def opacity(self, frame: int) -> float:
+        if not self.first <= frame <= self.last:
+            return 0.0
+        appear = _soft((frame - self.first) / self.enter)
+        leave = 1 - _soft((frame - (self.last - self.fade)) / self.fade)
+        return appear * leave
+
+
+def card_backdrops(plan: RenderPlan) -> list[CardBackdrop]:
+    """Карточки плана (`isCard` из `Broll.tsx`): есть картинка, якорь `card`
+    и прямоугольник не во весь кадр — иначе это полноэкранная вставка."""
+    fps, w, h = plan.fps, plan.width, plan.height
+    animation = plan.preset.get("animation") or {}
+    enter_ms = animation.get("broll_in_ms")
+    enter = _anim_frames(enter_ms if isinstance(enter_ms, (int, float)) else ENTER_MS, fps)
+    fade = _anim_frames(FADE_MS, fps)
+    out = []
+    for item in plan.broll:
+        size = _rect_of(item.rect)
+        if not item.asset or item.anchor != "card" or size is None:
+            continue
+        if size[0] >= w - 1 and size[1] >= h - 1:
+            continue
+        out.append(CardBackdrop(_js_round(item.start * fps), _js_round(item.end * fps), enter, fade))
+    return out
 
 
 def cut_at(cuts: Any, frame: int, fps: float, width: int, height: int) -> tuple[float, float, float, float]:
@@ -278,6 +384,52 @@ class _Painter:
         self.w, self.h = plan.width, plan.height
         self.total = max(1, total)
         self.bar = _progress(plan)
+        self.cards = card_backdrops(plan)
+        # CSS `blur(Npx)` — гаусс с σ = N пикселей кадра.
+        self.sigma = float(_js_round(self.h * BACKDROP_BLUR))
+
+    def _soften(self, plane: np.ndarray, sigma: float) -> np.ndarray:
+        """Гаусс с большим σ: на уменьшенной плоскости, потом обратно. Так же
+        поступает и Skia в Chromium; усреднение при уменьшении добавляет к σ
+        меньше десятой доли пикселя, а время падает в десятки раз."""
+        cv2 = self.cv2
+        h, w = plane.shape[:2]
+        d = max(1, int(sigma // 8))
+        small = cv2.resize(plane, (max(1, w // d), max(1, h // d)), interpolation=cv2.INTER_AREA)
+        # Край — зеркалом, как у `backdrop-filter` в Chromium.
+        small = cv2.GaussianBlur(small, (0, 0), sigma / d, borderType=cv2.BORDER_REFLECT)
+        return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    def _backdrop(self, y, u, v, a: float):
+        """Подложка карточки: `blur(σ) brightness(0.55)` над кадром, с
+        прозрачностью `a`.
+
+        Считается в RGB, как в браузере: Chromium переводит видео в RGB и
+        обрезает всё, что темнее чёрного и ярче белого (у камер в тенях
+        Y' < 16 и цветность с выбросами). Без обрезки подложка выходила темнее
+        браузерной на 4-5 уровней и с зелёным отливом (замер 02.12.2026).
+        Обрезка — на половинном разрешении (там же, где цветность): после
+        гаусса с σ в 42 px разница с полным неразличима, а время вчетверо меньше.
+        """
+        cv2 = self.cv2
+        h2, w2 = u.shape
+        yy = (cv2.resize(y, (w2, h2), interpolation=cv2.INTER_AREA).astype(np.float32) - 16) / 219
+        cb = (u.astype(np.float32) - 128) / 224
+        cr = (v.astype(np.float32) - 128) / 224
+        r = np.clip(yy + 1.5748 * cr, 0, 1)
+        b = np.clip(yy + 1.8556 * cb, 0, 1)
+        g = np.clip((yy - 0.2126 * (yy + 1.5748 * cr) - 0.0722 * (yy + 1.8556 * cb)) / 0.7152, 0, 1)
+        rgb = self._soften(np.dstack([r, g, b]), self.sigma / 2) * BACKDROP_BRIGHTNESS
+        r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+        by = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        dy = 16 + 219 * cv2.resize(by, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
+        du = 128 + 224 * (b - by) / 1.8556
+        dv = 128 + 224 * (r - by) / 1.5748
+        out = []
+        for plane, dark in ((y, dy), (u, du), (v, dv)):
+            src = plane.astype(np.float32)
+            out.append(np.clip(src + (dark - src) * a + 0.5, 0, 255).astype(np.uint8))
+        return out
 
     def _rgb_to_yuv(self, rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """RGB браузера → Y'CbCr BT.709 ограниченного диапазона, как у видео.
@@ -306,6 +458,12 @@ class _Painter:
             return None
         return img
 
+    def _whole(self, bgr: np.ndarray):
+        y, u, v = self._rgb_to_yuv(bgr[..., 2::-1])
+        return "under", (np.clip(y + 0.5, 0, 255).astype(np.uint8),
+                         np.clip(self._half(u) + 0.5, 0, 255).astype(np.uint8),
+                         np.clip(self._half(v) + 0.5, 0, 255).astype(np.uint8))
+
     def prepare(self, kind: str, path: Path | None):
         """Кадр браузера → готовые к наложению плоскости. Идёт в потоке: cv2 и
         numpy отпускают GIL, и разбор PNG не тормозит основной цикл.
@@ -318,14 +476,18 @@ class _Painter:
             return None
         if kind == "under":
             img = self._read(path, self.cv2.IMREAD_COLOR)
-            if img is None:
-                return None
-            y, u, v = self._rgb_to_yuv(img[..., ::-1])
-            return "under", (np.clip(y + 0.5, 0, 255).astype(np.uint8),
-                             np.clip(self._half(u) + 0.5, 0, 255).astype(np.uint8),
-                             np.clip(self._half(v) + 0.5, 0, 255).astype(np.uint8))
+            return None if img is None else self._whole(img)
         img = self._read(path, self.cv2.IMREAD_UNCHANGED)
-        if img is None or img.ndim != 3 or img.shape[2] != 4:
+        if img is None:
+            return None
+        if img.ndim == 2:
+            img = self.cv2.cvtColor(img, self.cv2.COLOR_GRAY2BGR)
+        if img.shape[2] == 3:
+            # Слой закрыл кадр целиком (полноэкранная вставка): PNG такого
+            # кадра Chromium пишет БЕЗ альфа-канала. Это не пустой слой, а
+            # непрозрачный — кадр браузера целиком.
+            return self._whole(img)
+        if img.shape[2] != 4:
             return None
         alpha = img[..., 3]
         if not alpha.any():
@@ -380,6 +542,12 @@ class _Painter:
                 y = (y * (1 - a) + 235 * a).astype(np.uint8)
                 u = (u * (1 - a) + 128 * a).astype(np.uint8)
                 v = (v * (1 - a) + 128 * a).astype(np.uint8)
+            # Подложка карточки лежит над видео со вспышкой и под самой
+            # карточкой (слой браузера ниже): порядок слоёв `Reel.tsx`.
+            for card in self.cards:
+                a = card.opacity(frame)
+                if a > 0:
+                    y, u, v = self._backdrop(y, u, v, a)
         if kind == "overlay":
             y, u, v = self._blend(y, u, v, data)
         if self.bar:

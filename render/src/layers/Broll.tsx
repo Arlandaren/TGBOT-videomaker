@@ -129,7 +129,19 @@ const CARD_RISE = 0.02;
 const BACKDROP_BLUR = 0.022;
 const BACKDROP_BRIGHTNESS = 0.55;
 
-const Item: React.FC<{ item: PlanBroll; preset: Preset }> = ({ item, preset }) => {
+/**
+ * `backdrop={false}` — без размытой подложки карточки. Так вставку снимает
+ * быстрая сборка (`src/pipeline/fastrender.py`) на прозрачном фоне: подложке
+ * нужны пиксели видео, которых в этом проходе нет, поэтому её размывает и
+ * затемняет Python по тем же числам (`BACKDROP_BLUR`, `BACKDROP_BRIGHTNESS`) и
+ * той же кривой прозрачности (`appear · leave`). Меняя их здесь, меняй и там —
+ * совпадение сверяет `tests/test_fastrender.py`.
+ */
+const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = ({
+  item,
+  preset,
+  backdrop,
+}) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   if (!item.asset) return null;
@@ -285,7 +297,7 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset }> = ({ item, preset }) =
 
   return (
     <>
-      {isCard ? (
+      {isCard && backdrop ? (
         <div
           style={{
             position: "absolute",
@@ -454,11 +466,15 @@ const LightLeak: React.FC<{ item: PlanBroll; preset: Preset; seed: number }> = (
   );
 };
 
-export const Broll: React.FC<{ items: PlanBroll[]; preset: Preset }> = ({ items, preset }) => (
+export const Broll: React.FC<{ items: PlanBroll[]; preset: Preset; backdrop?: boolean }> = ({
+  items,
+  preset,
+  backdrop = true,
+}) => (
   <>
     {items.map((item, i) => (
       <React.Fragment key={`${item.start}-${i}`}>
-        <Item item={item} preset={preset} />
+        <Item item={item} preset={preset} backdrop={backdrop} />
         {/* Сид по номеру вставки: две вспышки в ролике не повторяют одна другую. */}
         <LightLeak item={item} preset={preset} seed={i} />
       </React.Fragment>

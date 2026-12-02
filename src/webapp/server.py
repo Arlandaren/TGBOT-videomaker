@@ -226,7 +226,7 @@ MAX_PARALLEL_FETCHES = 2
 MUSIC_CHECKS_KEY = web.AppKey("music_checks", dict)
 _fetch_gate = asyncio.Semaphore(MAX_PARALLEL_FETCHES)
 _MUSIC_STATUS = {"bad_link": 400, "no_audio": 422, "unavailable": 422,
-                 "instagram_down": 502, "too_big": 413, "unsupported": 422, "not_media": 422}
+                 "instagram_down": 503, "too_big": 413, "unsupported": 422, "not_media": 422}
 
 
 def _music_dir(cfg: Settings, music_id: str) -> Path:
@@ -337,7 +337,9 @@ async def music_check(request: web.Request) -> web.Response:
         _drop_older_tracks(cfg, user.id, keep=folder, started=started)
     except reel_audio.ReelAudioError as e:
         shutil.rmtree(folder, ignore_errors=True)
-        return await _fail(request, _MUSIC_STATUS.get(e.code, 502), f"music.{e.code}")
+        # Не 502: Cloudflare подменяет ответ 502 своей страницей, и приложение
+        # показывало «HTTP 502» вместо нашего текста.
+        return await _fail(request, _MUSIC_STATUS.get(e.code, 503), f"music.{e.code}")
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -795,8 +797,23 @@ async def upload_start(request: web.Request) -> web.Response:
     if size > cfg.webapp_max_upload_mb * 1024 * 1024:
         return await _fail(request, 413, "api.too_big", mb=cfg.webapp_max_upload_mb)
     open_uploads = _sweep_stale_uploads(cfg)
-    if sum(1 for _, meta in open_uploads if meta.get("user_id") == user.id) >= MAX_OPEN_UPLOADS:
-        return await _fail(request, 429, "api.too_many_uploads", n=MAX_OPEN_UPLOADS)
+    # Квота открытых приёмов на пользователя держится, но не отказом: заливка
+    # начинается при выборе файла, и брошенные приёмы (закрыл приложение,
+    # оборвалась сеть) копились до конца срока заявки — человек 45 минут
+    # получал «больше 6 файлов разом», выбрав один. Вместо отказа уходит его
+    # самый давно не тронутый приём: в ролик идёт не больше пяти кусков и
+    # верхнее видео, а клиент льёт файлы по одному, так что старейший — брошенный.
+    mine = [(f, m) for f, m in open_uploads if m.get("user_id") == user.id]
+    if len(mine) >= MAX_OPEN_UPLOADS:
+        def touched(folder: Path) -> float:
+            try:
+                return (folder / "data").stat().st_mtime
+            except OSError:
+                return 0.0
+
+        for folder, _meta in sorted(mine, key=lambda pair: touched(pair[0]))[: len(mine) - MAX_OPEN_UPLOADS + 1]:
+            shutil.rmtree(folder, ignore_errors=True)
+        open_uploads = [pair for pair in open_uploads if pair[0].exists()]
     # Отказ до первого байта, а не на середине: пользователь с гигабайтным
     # файлом иначе узнаёт о нехватке места через десять минут загрузки.
     #
@@ -871,6 +888,20 @@ async def upload_chunk(request: web.Request) -> web.Response:
     await asyncio.to_thread(append)
     await asyncio.to_thread(_renew_finished_uploads, request.app[CFG_KEY], meta["user_id"], folder)
     return web.json_response({"received": end})
+
+
+async def upload_cancel(request: web.Request) -> web.Response:
+    """Видео убрали из ролика до монтажа: приём стирается сразу.
+
+    Приложение начинает заливку, как только файл выбран, — убранный файл иначе
+    держал бы место и квоту открытых загрузок до конца срока заявки.
+    """
+    own = await _own_upload(request)
+    if isinstance(own, web.Response):
+        return own
+    folder, _meta = own
+    await asyncio.to_thread(shutil.rmtree, folder, True)
+    return web.json_response({"ok": True})
 
 
 async def upload_finish(request: web.Request) -> web.Response:
@@ -1984,6 +2015,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_get("/api/bootstrap", bootstrap)
     app.router.add_post("/api/uploads", upload_start)
     app.router.add_put("/api/uploads/{upload_id}", upload_chunk)
+    app.router.add_delete("/api/uploads/{upload_id}", upload_cancel)
     app.router.add_post("/api/uploads/{upload_id}/finish", upload_finish)
     app.router.add_post("/api/music", music_check)
     app.router.add_get("/api/jobs", jobs_list)

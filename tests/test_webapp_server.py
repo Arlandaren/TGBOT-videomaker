@@ -109,23 +109,49 @@ async def test_someone_elses_upload_is_invisible(client):
     assert r.status == 404
 
 
-async def test_a_user_cannot_keep_opening_uploads(client):
-    """Приём файла занимает диск до самого конца загрузки, а брошенную папку
-    убирает только почасовая уборка. При разрешённом гигабайте на файл десяток
-    брошенных приёмов съедает весь свободный диск сервера — вместе с местом под
-    Postgres, который на той же машине. Поэтому приёмов на пользователя
-    считанное число."""
+async def test_a_removed_video_frees_its_upload_at_once(client):
+    """Заливка начинается сразу при выборе файла: убранный из ролика файл не
+    должен держать квоту открытых приёмов до конца срока заявки."""
     from src.webapp.server import MAX_OPEN_UPLOADS
 
     ids = []
     for _ in range(MAX_OPEN_UPLOADS):
+        ids.append((await (await client.post("/api/uploads", json={"size": 1024}, headers=auth())).json())["upload_id"])
+    # Чужой приём не стереть.
+    assert (await client.delete(f"/api/uploads/{ids[0]}", headers=auth(43))).status == 404
+    assert (await client.delete(f"/api/uploads/{ids[0]}", headers=auth())).status == 200
+    assert (await client.put(f"/api/uploads/{ids[0]}?offset=0", data=b"x", headers=auth())).status == 404
+    assert (await client.post("/api/uploads", json={"size": 1024}, headers=auth())).status == 200
+
+
+async def test_a_user_cannot_keep_opening_uploads(client, tmp_path):
+    """Приём файла занимает диск до самого конца загрузки, а брошенную папку
+    убирает только почасовая уборка. При разрешённом гигабайте на файл десяток
+    брошенных приёмов съедает весь свободный диск сервера — вместе с местом под
+    Postgres, который на той же машине. Поэтому приёмов на пользователя
+    считанное число. Но сверх него — не отказ, а уход самого давнего: заливка
+    начинается при выборе файла, и брошенные приёмы иначе запирали человека на
+    весь срок заявки."""
+    import os
+
+    from src.core.config import UPLOAD_PREFIX
+    from src.webapp.server import MAX_OPEN_UPLOADS
+
+    ids = []
+    for n in range(MAX_OPEN_UPLOADS):
         r = await client.post("/api/uploads", json={"size": 1024}, headers=auth())
         assert r.status == 200
         ids.append((await r.json())["upload_id"])
+    # Первый — самый давно не тронутый (work_dir клиента — tmp_path).
+    for n, upload_id in enumerate(ids):
+        os.utime(tmp_path / f"{UPLOAD_PREFIX}{upload_id}" / "data", (time.time() - 600 + n, time.time() - 600 + n))
 
     r = await client.post("/api/uploads", json={"size": 1024}, headers=auth())
-    assert r.status == 429
-    # Чужие приёмы в счёт не идут: лимит на пользователя, а не на сервер.
+    assert r.status == 200
+    # Открытых по-прежнему не больше квоты: давний приём ушёл.
+    alive = [i for i in ids if (await client.put(f"/api/uploads/{i}?offset=0", data=b"", headers=auth())).status != 404]
+    assert alive == ids[1:]
+    # Чужие приёмы в счёт не идут и не вытесняются.
     assert (await client.post("/api/uploads", json={"size": 1024}, headers=auth(43))).status == 200
 
 
@@ -1333,7 +1359,7 @@ async def test_a_link_we_cannot_use_is_refused_without_downloading(client, reel_
 
 
 @pytest.mark.parametrize("code, status", [
-    ("no_audio", 422), ("unavailable", 422), ("instagram_down", 502), ("too_big", 413),
+    ("no_audio", 422), ("unavailable", 422), ("instagram_down", 503), ("too_big", 413),
 ])
 async def test_each_reel_failure_has_its_own_message(client, reel_fetch, code, status):
     from src.core.i18n import t

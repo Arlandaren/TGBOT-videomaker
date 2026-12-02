@@ -260,6 +260,9 @@ html.is-sub .topbar__logo { display: none; }
 .list-row__text b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-row__text .muted { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-row--card { padding: 14px 16px; min-height: 76px; }
+/* В профиле пояснения короткие, но на узком телефоне не влезали в строку и
+   обрывались многоточием посреди слова — здесь им можно в две строки. */
+[data-screen="profile"] .list-row__text .muted { white-space: normal; }
 /* «Последнее» — одна карточка, ролики в ней строками через линию. */
 #home-recent > .list-row { min-height: 84px; }
 #home-recent .thumb { width: 58px; height: 58px; border-radius: 14px; }
@@ -401,7 +404,10 @@ html.is-sub .topbar__logo { display: none; }
 :root[data-theme="light"] .invite-card__badge svg { color: #0f3d17; }
 .invite-card__coins {
   position: absolute; right: -6px; bottom: -16px;
-  width: 45%; max-width: 195px; height: auto; pointer-events: none;
+  /* Монеты живут в нижней полосе карточки и не поднимаются к подписи: на
+     широком телефоне 45% ширины давали картинку выше полосы, и монеты
+     ложились на слово «покупки». */
+  width: auto; max-width: 45%; max-height: 74px; height: auto; pointer-events: none;
   filter: drop-shadow(0 8px 14px rgb(30 140 60 / 25%));
 }
 .invite-card:active { transform: scale(0.99); }
@@ -587,6 +593,10 @@ html.is-sub .topbar__logo { display: none; }
 .clip__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .clip__text b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip__text span { font-size: 13px; }
+/* Ход фоновой загрузки — в строке видео: «2:50 · 511 МБ · загружено 40%». */
+.clip__up { font-style: normal; font-variant-numeric: tabular-nums; }
+.clip__up:not(:empty)::before { content: " · "; }
+.clip__up.is-done { color: #2db547; }
 .clip__remove {
   flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; background: none;
   color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
@@ -920,7 +930,11 @@ html.is-editor .screens { padding-left: 0; padding-right: 0; }
 .ed { display: flex; flex-direction: column; gap: 10px; }
 .ed__player {
   position: relative; align-self: center; overflow: hidden;
-  height: min(40vh, 340px); aspect-ratio: 9 / 16; border-radius: 18px; background: #000;
+  /* Высота — от окна: под плеером должны поместиться шкала, строка сцены и
+     карточка целиком. На низком телефоне иначе карточку приходилось листать,
+     и плеер уезжал за верх экрана вместе с превью правки. */
+  height: clamp(170px, calc(var(--view-h, 100dvh) - var(--top-h) - 425px), min(40vh, 340px));
+  aspect-ratio: 9 / 16; border-radius: 18px; background: #000;
 }
 .ed__player video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .ed__spin {
@@ -938,15 +952,17 @@ html.is-editor .screens { padding-left: 0; padding-right: 0; }
 }
 .ed__player.is-playing .ed__preview { display: none; }
 .ed__preview[data-position="top"] { justify-content: flex-start; }
-.ed__preview[data-position="center"] { justify-content: center; }
-.ed__preview[data-position="bottom"] { justify-content: flex-end; }
+/* `safe`: длинный текст, не влезающий в кадр, прижимается к верху, а не
+   уходит началом за рамку плеера. */
+.ed__preview[data-position="center"] { justify-content: safe center; }
+.ed__preview[data-position="bottom"] { justify-content: safe flex-end; }
 .ed__preview-tag {
   position: absolute; top: 8px; left: 50%; transform: translateX(-50%); white-space: nowrap;
   padding: 3px 9px; border-radius: 999px; background: var(--grad); color: #fff;
   font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
 }
 .ed__preview-text {
-  max-width: 100%; color: #fff; font-family: var(--display); font-weight: 800; line-height: 1.15;
+  max-width: 100%; min-height: 0; overflow: hidden; color: #fff; font-family: var(--display); font-weight: 800; line-height: 1.15;
   font-size: 16px; overflow-wrap: anywhere; text-shadow: 0 2px 8px rgb(0 0 0 / 60%);
 }
 .ed__preview[data-size="s"] .ed__preview-text { font-size: 12px; }
@@ -970,7 +986,13 @@ html.is-editor .screens { padding-left: 0; padding-right: 0; }
 .ed__play .i-pause, .ed:has(.ed__player.is-playing) .ed__play .i-play { display: none; }
 .ed:has(.ed__player.is-playing) .ed__play .i-pause { display: block; }
 /* Шкала: отрезок на сцену, текущая — светлее, бегунок — время плеера. */
-.ed__line { position: relative; flex: 1; height: 28px; cursor: pointer; }
+/* Жесты на шкале — наши: без `touch-action` браузер забирал горизонтальное
+   движение пальца себе (прокрутка, свайп Telegram), и бегунок не тянулся.
+   Зона касания выше видимой полоски — по ней легко попасть пальцем. */
+.ed__line { position: relative; flex: 1; height: 28px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.ed__line::before { content: ""; position: absolute; inset: -10px 0; }
+.ed-knob { transition: transform 0.12s; }
+.ed__line.is-dragging .ed-knob { transform: scale(1.35); }
 .ed-seg {
   position: absolute; top: 12px; height: 4px; border-radius: 2px; background: rgb(255 255 255 / 22%);
   box-shadow: inset -2px 0 0 var(--bg);
@@ -1012,7 +1034,7 @@ html.is-editor .screens { padding-left: 0; padding-right: 0; }
 .ed-text__value { flex: 1; min-width: 0; font-weight: 800; font-size: 17px; line-height: 1.25; overflow-wrap: anywhere; }
 .ed-text__value.is-empty { color: var(--muted); font-weight: 600; }
 .ed-text__pen { color: var(--muted); }
-.ed-accent { color: #2db547; }
+.ed-accent { color: var(--ed-accent, #2db547); }
 .ed-rows { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .ed-row { width: 100%; min-height: 50px; padding: 0 12px 0 14px; display: flex; align-items: center; gap: 10px; text-align: left; }
 .ed-row + .ed-row { border-top: 1px solid var(--line); }
@@ -1136,8 +1158,11 @@ button.history-row { min-height: 72px; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { transform: translateY(30px); opacity: 0; } }
 
+/* Сообщение — сверху, под шапкой, и сквозное для пальца: внизу оно ложилось
+   ровно на главные кнопки («Оплатить», «Смонтировать») и съедало нажатия. */
 .toast {
-  position: fixed; left: 50%; bottom: calc(104px + var(--safe-bottom)); transform: translateX(-50%);
+  position: fixed; left: 50%; top: calc(var(--top-h) + 8px + var(--safe-top, 0px)); transform: translateX(-50%);
+  pointer-events: none; width: max-content; text-align: center;
   z-index: 30; max-width: calc(100% - 36px); padding: 12px 16px; border-radius: 14px;
   background: var(--pill); color: var(--pill-text); font-size: 14px; box-shadow: 0 8px 30px rgb(0 0 0 / 25%);
 }
@@ -1153,7 +1178,7 @@ button.history-row { min-height: 72px; }
   .shell.is-collapsed { grid-template-columns: 84px minmax(0, 1fr); }
   .main { padding-bottom: 40px; }
   .tabbar { display: none; }
-  .toast { bottom: 28px; }
+  .toast { top: 24px; }
 
   .sidebar {
     position: sticky; top: 0; height: 100vh; overflow-y: auto;
@@ -1188,8 +1213,8 @@ button.history-row { min-height: 72px; }
     display: flex; flex-direction: column; gap: 12px; text-align: left;
     box-shadow: 0 10px 30px rgb(45 181 71 / 22%);
   }
-  .grad-card__value { display: flex; align-items: baseline; gap: 8px; font-size: 14px; font-weight: 600; }
-  .grad-card__value b { font-family: var(--display); font-size: 32px; letter-spacing: -0.03em; line-height: 1; }
+  .grad-card__value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 14px; font-weight: 600; min-width: 0; }
+  .grad-card__value b { font-family: var(--display); font-size: clamp(22px, 2.4vw, 32px); letter-spacing: -0.03em; line-height: 1; overflow-wrap: anywhere; }
   .grad-card__action { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 700; }
 
   .side-user {
@@ -1239,6 +1264,12 @@ button.history-row { min-height: 72px; }
   .design__stage { display: block; position: sticky; top: 96px; }
   .preview-wrap { --prev-h: min(calc(100vh - 140px), 560px); }
   .step[data-step="1"] { max-width: 640px; }
+  /* Колонка настроек длинная: кнопка «Смонтировать» прилипает к низу окна,
+     а не ждёт в самом конце прокрутки. */
+  .design__foot {
+    position: sticky; bottom: 0; z-index: 2; padding: 14px 0 16px;
+    background: linear-gradient(to bottom, transparent, var(--bg) 26%);
+  }
 }
 
 /* Шаг оформления во всё окно (телефон и узкий планшет). Высота шага — окно
@@ -1251,7 +1282,7 @@ button.history-row { min-height: 72px; }
 @media (max-width: 979.98px) {
   html.is-design .main { padding-bottom: 0; }
   html.is-design .design {
-    --avail: calc(var(--tg-viewport-stable-height, var(--app-h)) - var(--top-h) - var(--tabbar-h, 0px) - 4px);
+    --avail: calc(var(--view-h, var(--tg-viewport-stable-height, var(--app-h))) - var(--top-h) - 4px);
     height: var(--avail);
     display: flex; flex-direction: column; gap: 12px; padding-bottom: 12px;
   }

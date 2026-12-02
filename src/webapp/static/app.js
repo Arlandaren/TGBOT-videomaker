@@ -76,9 +76,11 @@ const I18N = {
     "split.bottom_title": "Снизу — вы в кадре", "split.bottom_sub": "звук и субтитры отсюда",
     "split.need_both": "добавьте оба видео", "split.top_role": "Сверху", "split.bottom_role": "Снизу",
     "edit.s1_lead_split": "Сверху — то, что показываете, снизу — вы в кадре. Соберём из двух видео ролик с субтитрами.",
-    "cta.topup": "Пополнить баланс", "cta.missing": "на ролик не хватает {n}",
+    "cta.topup": "Пополнить баланс", "cta.missing": "на ролик не хватает {n}", "clips.stashed": "Остальные видео ({n}) отложены — вернутся в «Одном видео»", "cta.one_in_flight": "Прошлый ролик ещё монтируется. Новый можно запустить, когда он будет готов — видео пока догрузится.",
+    "file.too_big": "Файл больше {mb} МБ — выберите видео поменьше", "cover.missing": "на обложку не хватает {n}",
     "cta.free": "бесплатно для владельца", "cta.ready": "готовый ролик придёт в чат", "cta.pick": "сначала выберите видео", "cta.charge": "спишется {c} из {n}",
-    "cta.uploading": "Загрузка {p}%", "cta.checking": "Проверяю видео…", "cta.keep_open": "не сворачивайте до 100% · свёрнутым грузит только чат",
+    "cta.uploading": "Загрузка {p}%", "cta.checking": "Проверяю видео…", "cta.keep_open": "не закрывайте приложение до 100%",
+    "up.progress": "загружено {p}%", "up.done": "загружено ✓", "up.retry": "загрузка прервалась — повторим",
     "chat.go": "Через чат с ботом — можно свернуть", "chat.title": "Отправьте видео в чат",
     "chat.text": "Настройки сохранены. Пришлите видео боту — Telegram загрузит его, даже если свернуть, и монтаж начнётся сам.",
     "chat.no_music": "Музыка по ссылке добавляется только при загрузке в приложении",
@@ -239,9 +241,11 @@ const I18N = {
     "split.bottom_title": "Bottom — you on camera", "split.bottom_sub": "sound and captions come from here",
     "split.need_both": "add both videos", "split.top_role": "Top", "split.bottom_role": "Bottom",
     "edit.s1_lead_split": "On top — what you show, below — you on camera. We'll turn the two videos into a reel with captions.",
-    "cta.topup": "Top up balance", "cta.missing": "{n} short of a reel",
+    "cta.topup": "Top up balance", "cta.missing": "{n} short of a reel", "clips.stashed": "The other videos ({n}) are set aside — they come back in “One video”", "cta.one_in_flight": "Your previous reel is still being edited. You can start a new one when it's done — the video keeps uploading meanwhile.",
+    "file.too_big": "The file is over {mb} MB — pick a smaller video", "cover.missing": "{n} short of a cover",
     "cta.free": "free for the owner", "cta.ready": "the finished reel arrives in the chat", "cta.pick": "pick a video first", "cta.charge": "uses {c} of your {n}",
-    "cta.uploading": "Uploading {p}%", "cta.checking": "Checking the video…", "cta.keep_open": "keep it open until 100% · only the chat uploads minimised",
+    "cta.uploading": "Uploading {p}%", "cta.checking": "Checking the video…", "cta.keep_open": "don't close the app until 100%",
+    "up.progress": "uploaded {p}%", "up.done": "uploaded ✓", "up.retry": "upload interrupted — we'll retry",
     "chat.go": "Via the bot chat — you can minimise", "chat.title": "Send the video to the chat",
     "chat.text": "Settings saved. Send the video to the bot — Telegram uploads it even when minimised, and editing starts by itself.",
     "chat.no_music": "Music from a link is added only when uploading in the app",
@@ -256,7 +260,7 @@ const I18N = {
     "jobs.all": "All",
     "jobs.empty": "No videos yet", "jobs.empty_hint": "Upload a video — the finished reel will arrive in the chat and show up here.",
     "jobs.empty_filter": "Nothing here yet",
-    "jobs.to_edit": "Go to editor", "jobs.reel": "Edit", "jobs.refunded": "The tokens went back to your balance.",
+    "jobs.to_edit": "Go to editor", "jobs.reel": "Reel", "jobs.refunded": "The tokens went back to your balance.",
     "jobs.keep": "kept until {d}", "jobs.purged_short": "removed from the server",
     "jobs.purged": "Removed from the server after the storage period. It's still in your chat.",
     "jobs.send": "Send to chat", "jobs.sent": "Sent to the chat.", "jobs.not_sent": "Couldn't send",
@@ -473,6 +477,11 @@ function toast(text) {
   node.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { node.hidden = true; }, 3200);
+}
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  $("#toast").hidden = true;
 }
 
 function popup(title, message) {
@@ -1105,11 +1114,20 @@ function renderLayout() {
   // Два файла в чат с ботом не отправить.
   $("#send-in-chat").hidden = split;
   renderSwitches();
-  // В «Двух видео» снизу одно видео: от списка остаётся первое.
-  if (split && state.clips.length > 1) state.clips.length = 1;
+  // В «Двух видео» снизу одно видео: остальные куски откладываются (а не
+  // теряются молча) и возвращаются в список, когда режим снова «Одно видео».
+  if (split && state.clips.length > 1) {
+    state.stashedClips = state.clips.slice(1);
+    state.clips.length = 1;
+    toast(tr("clips.stashed", { n: state.stashedClips.length }));
+  } else if (!split && state.stashedClips && state.stashedClips.length) {
+    if (state.clips.length) state.clips.push(...state.stashedClips.slice(0, maxClips() - state.clips.length));
+    state.stashedClips = [];
+  }
   renderClips();
   renderNext();
   renderCta();
+  syncUploads();
 }
 
 // Готово ли к монтажу: в «Двух видео» нужны оба файла.
@@ -1191,7 +1209,7 @@ function addClips(files) {
     }, (dataUrl) => { clip.thumb = dataUrl; renderClips(); });
   }
   if (first) setFile(state.clips[0].file);
-  else { renderClips(); renderCta(); }
+  else { renderClips(); renderCta(); syncUploads(); }
 }
 
 function removeClip(index) {
@@ -1200,7 +1218,7 @@ function removeClip(index) {
   // Убрали первый — его место занимает следующий, и поле «Двух видео» должно
   // показывать уже его.
   if (state.file !== head) setFile(head);
-  else { renderClips(); renderCta(); }
+  else { renderClips(); renderCta(); syncUploads(); }
 }
 
 // Список видео показан вместо поля выбора, как только выбрано хотя бы одно. В
@@ -1225,7 +1243,7 @@ function renderClips() {
       thumb,
       el("span", { class: "clip__text" }, [
         el("b", { text: clip.file.name || tr("edit.untitled") }),
-        el("span", { class: "muted", text: meta }),
+        el("span", { class: "muted" }, [meta, el("i", { class: "clip__up", "data-upload": String(i) })]),
       ]),
       el("button", {
         class: "clip__remove", type: "button", "aria-label": tr("edit.remove"),
@@ -1234,6 +1252,7 @@ function renderClips() {
     ]);
   }));
   $("#clips-add").hidden = n >= maxClips();
+  onUploadProgress();
 }
 
 // Длительность читаем браузером до загрузки: слишком длинное видео лучше
@@ -1302,6 +1321,7 @@ function setFile(file, which = "bottom") {
   thumb.classList.remove("has-image");
   renderNext();
   renderClips();
+  syncUploads();
   if (!file) {
     $(slot.input).value = "";
     renderCta();
@@ -1380,6 +1400,26 @@ function syncTabbarHeight() {
   put();
   if (window.ResizeObserver) new ResizeObserver(put).observe(bar);
   addEventListener("resize", put, { passive: true });
+  syncViewHeight();
+}
+
+// Высота окна для шага оформления — меряем сами. «Стабильная» высота Telegram
+// на Android застревала на половине экрана (приложение открылось шторкой, потом
+// развернулось), и шаг ужимался: настройки — полоска в палец, ниже пустота.
+// Пока открыта клавиатура (фокус в поле), высоту не трогаем: иначе шаг
+// сжимался бы под неё и прыгал.
+function syncViewHeight() {
+  const root = document.documentElement;
+  const put = () => {
+    const a = document.activeElement;
+    if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA") && root.style.getPropertyValue("--view-h")) return;
+    const h = Math.round(window.innerHeight);
+    if (h > 200) root.style.setProperty("--view-h", `${h}px`);
+  };
+  put();
+  addEventListener("resize", put, { passive: true });
+  addEventListener("focusout", () => setTimeout(put, 350));
+  if (tg && tg.onEvent) try { tg.onEvent("viewportChanged", put); } catch (_) { /* старый клиент */ }
 }
 
 function initEdit() {
@@ -1548,6 +1588,9 @@ function renderCta(progressText, share) {
   const sub = $("#cta-sub");
   $("#cta-fill").style.width = share ? `${Math.round(share * 100)}%` : "0";
   if (!u) return;
+  // Пока идёт загрузка или проверка, кнопку ведёт только она: опрос баланса
+  // (loadJobs → renderBalance) сбрасывал «Загрузка N%» в обычный вид.
+  if (!progressText && state.busy) return;
   $("#via-chat").hidden = Boolean(progressText) || !chatTakes();
   if (progressText) {
     title.textContent = progressText;
@@ -1569,6 +1612,11 @@ function renderCta(progressText, share) {
     sub.textContent = !ready()
       ? tr(state.layout === "split" ? "split.need_both" : "cta.pick")
       : (pays(u) ? tr("cta.charge", { c: tokensText(videoCost()), n: u.balance }) : tr(free));
+    // Видео ещё едет на сервер в фоне — пусть это будет видно и здесь.
+    const jobs = ready() ? wantedFiles().map((f) => uploads.get(f)).filter(Boolean) : [];
+    const share = jobs.length ? uploadShare() : 1;
+    if (jobs.some((j) => j.error)) sub.textContent = `${tr("up.retry")} · ${sub.textContent}`;
+    else if (share < 1) sub.textContent = `${tr("up.progress", { p: Math.floor(share * 100) })} · ${sub.textContent}`;
   }
 }
 
@@ -1577,6 +1625,14 @@ async function onCta() {
   const u = state.boot.user;
   if (pays(u) && u.balance < videoCost()) { go("tariffs"); return; }
   if (!ready()) { haptic("warning"); missingInput().click(); return; }
+  // Сервер ведёт один ролик на человека за раз: сказать сразу, а не после
+  // загрузки. Фоновая заливка при этом идёт дальше — нажать можно, когда
+  // прежний ролик будет готов.
+  if (!u.is_admin && state.jobs.some(isActive)) {
+    haptic("warning");
+    popup(tr("err.title"), tr("cta.one_in_flight"));
+    return;
+  }
 
   state.busy = true;
   guardClosing(true);
@@ -1587,6 +1643,7 @@ async function onCta() {
     const res = await uploadAndStart();
     const job = res.job;
     haptic("success");
+    state.stashedClips = [];
     setFile(null);
     setFile(null, "top");
     clearMusic();
@@ -1603,7 +1660,11 @@ async function onCta() {
   } catch (e) {
     haptic("error");
     if (e.status === 402) { await refreshBoot(); go("tariffs"); }
-    popup(tr("err.title"), e.message);
+    popup(tr("err.title"), e.message || tr("upload.lost"));
+    // Сервер стёр принятые файлы. Файл с изъяном (не видео, не та длина) —
+    // ждём, пока его заменят; в остальном (баланс, сеть, очередь) заливаем
+    // заново в фоне, чтобы следующее нажатие не ждало всей загрузки.
+    if (![400, 413, 415, 422].includes(e.status)) syncUploads();
   } finally {
     state.busy = false;
     guardClosing(false);
@@ -1665,9 +1726,10 @@ function guardClosing(on) {
 
 // Кусок — через XHR, а не fetch: у fetch нет прогресса отправки, и полоса
 // стояла на «0%», пока не уйдут целые 8 МБ (на мобильной сети — десятки секунд).
-function putChunk(path, blob, onSent) {
+function putChunk(path, blob, onSent, job) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
+    if (job) job.xhr = x;
     x.open("PUT", path);
     x.setRequestHeader("Authorization", `tma ${tg ? tg.initData : ""}`);
     x.upload.onprogress = (ev) => onSent(ev.loaded);
@@ -1685,38 +1747,173 @@ function putChunk(path, blob, onSent) {
   });
 }
 
-async function uploadOne(file, onBytes) {
-  const start = await api("/api/uploads", { method: "POST", body: { size: file.size, name: file.name } });
-  const id = start.upload_id;
+// Продолжает прерванное: у задания остаются номер приёма и принятые байты,
+// и повтор после обрыва идёт с того же места, а не новым приёмом с нуля.
+async function uploadOne(file, onBytes, job = {}) {
   const size = file.size;
-  let offset = start.received || 0;
   let failures = 0;
-  while (offset < size) {
-    const end = Math.min(size, offset + start.chunk_bytes);
-    onBytes(offset);
+  // Сбой сети (у ошибки нет статуса) и 5xx — повторяем; 4xx — отказ по делу.
+  const retry = async (e) => {
+    if (job.cancelled) throw CANCELLED;
+    if (e.status && e.status < 500) throw e;
+    // Приложение свернули: телефон останавливает сеть у фоновой страницы. Это
+    // не обрыв связи — ждём возвращения и продолжаем с принятого байта.
+    if (document.hidden) { await untilVisible(); failures = 0; return; }
+    failures += 1;
+    if (failures > 8) throw new Error(tr("upload.lost"));
+    await new Promise((r) => setTimeout(r, Math.min(8000, 1500 * failures)));
+  };
+  for (;;) {
+    if (job.cancelled) throw CANCELLED;
+    if (!job.id) {
+      try {
+        const start = await api("/api/uploads", { method: "POST", body: { size, name: file.name } });
+        job.id = start.upload_id;
+        job.chunk = start.chunk_bytes;
+        job.received = start.received || 0;
+        failures = 0;
+      } catch (e) { await retry(e); continue; }
+    }
+    if (job.received >= size) return job.id;
+    const at = job.received;
+    onBytes(at);
     try {
-      const at = offset;
-      const res = await putChunk(`/api/uploads/${id}?offset=${at}`, file.slice(at, end), (n) => onBytes(at + n));
-      offset = res.received;
+      const res = await putChunk(`/api/uploads/${job.id}?offset=${at}`, file.slice(at, Math.min(size, at + job.chunk)), (n) => onBytes(at + n), job);
+      job.received = res.received;
       failures = 0;
     } catch (e) {
+      if (job.cancelled) throw CANCELLED;
       // 409 — сервер принял больше или меньше, чем мы думаем: продолжаем с его числа.
-      if (e.status === 409 && e.data && typeof e.data.received === "number") { offset = e.data.received; continue; }
-      if (e.status && e.status < 500) throw e;
-      // Приложение свернули или ушли в другое: телефон останавливает сеть у
-      // фоновой страницы. Это не обрыв связи — ждём возвращения и продолжаем с
-      // того байта, который сервер принял последним (он скажет его сам, 409).
-      if (document.hidden) {
-        await untilVisible();
-        failures = 0;
-        continue;
-      }
-      failures += 1;
-      if (failures > 8) throw new Error(tr("upload.lost"));
-      await new Promise((r) => setTimeout(r, Math.min(8000, 1500 * failures)));
+      if (e.status === 409 && e.data && typeof e.data.received === "number") { job.received = e.data.received; continue; }
+      // Приём истёк или вытеснен новым — заводим новый.
+      if (e.status === 404) { job.id = null; job.received = 0; continue; }
+      await retry(e);
     }
   }
-  return id;
+}
+
+// Когда сеть вернётся (или через полминуты, если браузер не знает о сети), — ещё раз.
+function whenOnline(fn) {
+  if (navigator.onLine === false) addEventListener("online", () => setTimeout(fn, 800), { once: true });
+  else setTimeout(fn, 30000);
+}
+
+// ---- Фоновая загрузка. Видео начинает уходить на сервер, как только его
+// выбрали: пока человек выбирает стиль и цвет, байты уже едут, и к «Смонтировать»
+// ждать почти нечего (так делает и Brandly). Деньги списывает только `finish`,
+// так что ранняя загрузка ничего не стоит. Файлы идут по одному — первый
+// догружается раньше, чем если бы все делили канал.
+const CANCELLED = new Error("cancelled");
+const uploads = new Map(); // File → { sent, done, error, id, promise, xhr, cancelled }
+let uploadChain = Promise.resolve();
+const tooBigWarned = new WeakSet();
+
+// Какие файлы нужны ролику сейчас: нижнее и верхнее в «Двух видео», иначе все куски.
+function wantedFiles() {
+  return (state.layout === "split" ? [state.file, state.topFile] : state.clips.map((c) => c.file)).filter(Boolean);
+}
+
+function startUpload(file, job = { sent: 0, done: false, error: null, id: null, received: 0, xhr: null, cancelled: false }) {
+  uploads.set(file, job);
+  job.error = null;
+  job.promise = uploadChain = uploadChain.then(async () => {
+    if (job.cancelled) return;
+    try {
+      await uploadOne(file, (n) => { job.sent = n; onUploadProgress(); }, job);
+      job.sent = file.size;
+      job.done = true;
+    } catch (e) {
+      if (e === CANCELLED) return;
+      job.error = e;
+      // Сорвалась по сети — пробуем сами, когда сеть вернётся, с того же байта.
+      if (!e.status || e.status >= 500) whenOnline(() => { if (uploads.get(file) === job && job.error) startUpload(file, job); });
+    }
+    onUploadProgress();
+  });
+  guardClosing(true);
+}
+
+// Файл убрали из ролика: загрузка останавливается, а принятое сервер стирает
+// сразу — иначе брошенные заявки съедали бы квоту открытых загрузок.
+function cancelUpload(file) {
+  const job = uploads.get(file);
+  if (!job) return;
+  uploads.delete(file);
+  job.cancelled = true;
+  try { job.xhr && job.xhr.abort(); } catch (_) { /* уже завершён */ }
+  job.promise.then(() => {
+    if (job.id) api(`/api/uploads/${job.id}`, { method: "DELETE" }).catch(() => { /* уберёт уборщик */ });
+  });
+}
+
+// Привести загрузки к выбранным файлам. Зовётся после каждого изменения выбора.
+function syncUploads() {
+  const want = new Set(wantedFiles());
+  // Выбранное, но сейчас не нужное (верхнее видео в «Одном видео», куски,
+  // отложенные на время «Двух видео») не отменяем: вернутся — не грузить заново.
+  const keep = new Set([...want, state.topFile, ...(state.stashedClips || []).map((c) => c.file)]);
+  for (const file of [...uploads.keys()]) if (!keep.has(file)) cancelUpload(file);
+  const mb = (state.boot && state.boot.limits.max_upload_mb) || Infinity;
+  for (const file of want) {
+    if (uploads.has(file)) continue;
+    // Больше предела сервер не примет — сказать сразу, а не после «Смонтировать».
+    if (file.size > mb * 1024 * 1024) {
+      if (!tooBigWarned.has(file)) { tooBigWarned.add(file); toast(tr("file.too_big", { mb })); }
+      continue;
+    }
+    startUpload(file);
+  }
+  onUploadProgress();
+}
+
+// После `finish` (удачного или нет) сервер свои приёмы уже забрал или стёр.
+function forgetUploads() {
+  for (const job of uploads.values()) job.cancelled = true;
+  uploads.clear();
+}
+
+function uploadShare(files = wantedFiles()) {
+  const total = files.reduce((n, f) => n + f.size, 0);
+  if (!total) return 1;
+  const sent = files.reduce((n, f) => {
+    const job = uploads.get(f);
+    return n + (!job ? 0 : job.done ? f.size : job.sent);
+  }, 0);
+  return sent / total;
+}
+
+let progressFrame = 0;
+function onUploadProgress() {
+  if (progressFrame) return;
+  progressFrame = requestAnimationFrame(() => {
+    progressFrame = 0;
+    const busy = [...uploads.values()].some((j) => !j.done && !j.error);
+    if (!busy && !state.busy) guardClosing(false);
+    for (const row of $$("[data-upload]")) {
+      const clip = state.clips[Number(row.dataset.upload)];
+      const job = clip && uploads.get(clip.file);
+      row.textContent = !job ? "" : job.done ? tr("up.done") : job.error ? tr("up.retry")
+        : tr("up.progress", { p: Math.floor((job.sent / clip.file.size) * 100) });
+      row.classList.toggle("is-done", !!(job && job.done));
+    }
+    if (state.uploadView) state.uploadView();
+    else if (!state.busy) renderCta();
+  });
+}
+
+// Дождаться всех нужных файлов. Сорвавшуюся фоновую загрузку пробуем ещё раз:
+// между выбором и нажатием могла пропасть сеть.
+async function awaitUploads(files) {
+  const ids = [];
+  for (const f of files) {
+    let job = uploads.get(f);
+    if (!job) { startUpload(f); job = uploads.get(f); }
+    else if (job.error) startUpload(f, job); // тот же приём, с принятого байта
+    await job.promise;
+    if (job.error) throw job.error;
+    ids.push(job.id);
+  }
+  return ids;
 }
 
 // Нижнее видео, затем верхнее («Два видео»), и одна задача на оба. Полоса —
@@ -1724,17 +1921,17 @@ async function uploadOne(file, onBytes) {
 // началось заново».
 async function uploadAndStart() {
   const split = state.layout === "split";
-  const files = split ? [state.file, state.topFile] : state.clips.map((c) => c.file);
-  const total = files.reduce((n, f) => n + f.size, 0) || 1;
-  let before = 0;
-  const show = (sent) => {
-    const share = (before + sent) / total;
+  const files = wantedFiles();
+  state.uploadView = () => {
+    const share = uploadShare(files);
     renderCta(tr("cta.uploading", { p: Math.floor(share * 100) }), share);
   };
-  const ids = [];
-  for (const f of files) {
-    ids.push(await uploadOne(f, show));
-    before += f.size;
+  state.uploadView();
+  let ids;
+  try {
+    ids = await awaitUploads(files);
+  } finally {
+    state.uploadView = null;
   }
   renderCta(tr("cta.checking"), 1);
   const body = {
@@ -1749,7 +1946,13 @@ async function uploadAndStart() {
   // Трек уходит, только если уже проверен. Пока ссылка проверяется, ролик
   // собирается без музыки — ждать её кнопка не обязана.
   if (state.music.status === "ready" && state.music.id) body.music_id = state.music.id;
-  return api(`/api/uploads/${ids[0]}/finish`, { method: "POST", body });
+  try {
+    return await api(`/api/uploads/${ids[0]}/finish`, { method: "POST", body });
+  } finally {
+    // Удачный `finish` забрал приёмы себе, неудачный их стёр (или они
+    // недогружены — 409): в любом случае следующее нажатие заливает заново.
+    forgetUploads();
+  }
 }
 
 // ------------------------------------------------------------------ «Главная»
@@ -2140,6 +2343,7 @@ async function buyPayhot(tokens, method) {
   try {
     order = await api("/api/payhot/orders", { method: "POST", body: { tokens, method } });
   } catch (e) {
+    hideToast();
     popup(tr("err.title"), e.message);
     return;
   }
@@ -2307,6 +2511,8 @@ function edPatch(n, patch) {
     if (e.cut && !e.cut.length) delete e.cut;
     if (e.position === s.position) delete e.position;
     if (e.size === s.size) delete e.size;
+    // Своё фото поставили и убрали на сцене, где картинки не было, — правки нет.
+    if (e.media && e.media.op === "remove" && !s.media) delete e.media;
     const cut = new Set(e.cut || []);
     const base = s.words.filter((w) => !cut.has(w.idx)).map((w) => w.text).join(" ");
     if (e.text !== undefined && e.text.trim().replace(/\s+/g, " ") === base) delete e.text;
@@ -2343,11 +2549,11 @@ async function loadEditor() {
   renderEditor();
 }
 
-function edAttachVideo() {
+function edAttachVideo(at = 0.1) {
   const url = editor.data && editor.data.job.video_url;
   $("#ed-player").classList.add("is-loading");
-  // `#t=0.1` — плеер показывает кадр, а не чёрный прямоугольник, ещё до запуска.
-  $("#ed-video").src = url ? `${url}#t=0.1` : "";
+  // `#t=…` — плеер показывает кадр, а не чёрный прямоугольник, ещё до запуска.
+  $("#ed-video").src = url ? `${url}#t=${Math.max(0.1, at).toFixed(2)}` : "";
 }
 
 function edStop() {
@@ -2382,9 +2588,13 @@ function renderEditor() {
   }
   editor.current = Math.min(editor.current, d.scenes.length - 1);
   const box = $("#ed-cards");
-  const left = box.scrollLeft;
+  // Цвет выделенного слова на карточках — тот же, что в ролике.
+  box.style.setProperty("--ed-accent", edAccentColor());
   box.replaceChildren(...d.scenes.map((_, n) => edCard(n)));
-  jumpTo(box, left);
+  // Лента встаёт на текущую карточку, а не на прежнюю прокрутку: у скрытой
+  // ленты (экран тарифов) прокрутка обнуляется.
+  const card = box.children[editor.current];
+  jumpTo(box, card ? card.offsetLeft - (box.clientWidth - card.offsetWidth) / 2 : 0);
   renderEdLine();
   renderEdCount();
 }
@@ -2770,15 +2980,48 @@ function initEditor() {
     player.classList.toggle("is-muted", video.muted);
     haptic();
   });
-  $("#ed-line").addEventListener("click", (ev) => {
-    if (!editor.data) return;
-    const box = $("#ed-line").getBoundingClientRect();
+  // Шкала тянется пальцем, а не только тыкается: указатель захватывается, и
+  // движение за пределы полоски не теряется. Пока тянут, кадр и время идут за
+  // пальцем, а карточка встаёт на свою сцену, когда палец отпустили — лента,
+  // прокручиваясь на каждом шаге, дёргала бы весь экран.
+  const line = $("#ed-line");
+  let dragging = false;
+  let wasPlaying = false;
+  const seekTo = (ev, final) => {
+    const box = line.getBoundingClientRect();
     const share = Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width));
     const time = share * (editor.data.duration || video.duration || 0);
-    try { video.currentTime = time; } catch (_) { /* видео ещё не готово */ }
-    edSetCurrent(edSceneAt(time), { scroll: true });
-    syncEdClock();
+    try {
+      if (!final && video.fastSeek) video.fastSeek(time);
+      else video.currentTime = time;
+    } catch (_) { /* видео ещё не готово */ }
+    const knob = $("#ed-knob");
+    if (knob) knob.style.left = `${share * 100}%`;
+    const n = edSceneAt(time);
+    if (final || n !== editor.current) edSetCurrent(n, { scroll: final });
+    $("#ed-time").textContent = `${edTime(time)} / ${edTime(editor.data.duration || video.duration || 0)}`;
+  };
+  line.addEventListener("pointerdown", (ev) => {
+    if (!editor.data || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+    dragging = true;
+    wasPlaying = !video.paused;
+    if (wasPlaying) video.pause();
+    try { line.setPointerCapture(ev.pointerId); } catch (_) { /* старый WebView */ }
+    line.classList.add("is-dragging");
+    seekTo(ev, false);
+    ev.preventDefault();
   });
+  line.addEventListener("pointermove", (ev) => { if (dragging) seekTo(ev, false); });
+  const release = (ev) => {
+    if (!dragging) return;
+    dragging = false;
+    line.classList.remove("is-dragging");
+    if (ev.type !== "pointercancel") seekTo(ev, true);
+    if (wasPlaying) video.play().catch(() => { /* автозапуск запрещён */ });
+    haptic();
+  };
+  line.addEventListener("pointerup", release);
+  line.addEventListener("pointercancel", release);
   // Палец остановил ленту — текущей становится карточка по центру.
   let settle = null;
   cards.addEventListener("scroll", () => {
@@ -2894,7 +3137,7 @@ function renderCoverCta() {
   btn.classList.toggle("is-idle", !ready && !short);
   $("#cover-go-title").textContent = tr(short ? "cta.topup" : "cover.go");
   $("#cover-go-sub").textContent = short
-    ? tr("cta.missing", { n: tokensText(cost - u.balance) })
+    ? tr("cover.missing", { n: tokensText(cost - u.balance) })
     : (!cover.jobId ? tr("cover.need_reel")
       : (!ready ? tr("cover.need_photo")
         : (cost ? tr("cover.charge", { c: tokensText(cost), n: u.balance }) : tr("cover.free"))));
@@ -3192,9 +3435,11 @@ function renderProfile() {
 function renderBalance() {
   const u = state.boot.user;
   const n = u.balance;
-  for (const node of $$("[data-balance-value]")) node.textContent = u.is_admin ? "∞" : n;
+  // Разряды, как у цен: «999 954», а не «999954».
+  const shown = Number(n).toLocaleString(locale());
+  for (const node of $$("[data-balance-value]")) node.textContent = u.is_admin ? "∞" : shown;
   for (const node of $$("[data-balance-unit]")) node.textContent = u.is_admin ? tr("balance.unlimited") : tokensWord(n);
-  for (const node of $$("[data-balance-count]")) node.textContent = u.is_admin ? "∞" : n;
+  for (const node of $$("[data-balance-count]")) node.textContent = u.is_admin ? "∞" : shown;
   $("#balance-note").textContent = tr(
     u.is_admin ? "balance.note_admin" : "balance.note",
     { c: tokensText(videoCost()) },
@@ -3350,7 +3595,15 @@ function go(screen, { push = true, replace = false } = {}) {
   if (screen === "editor") {
     // Тот же ролик (вернулись из тарифов) — правки на месте; другой — грузим заново.
     if (!editor.data || editor.data.job.id !== editor.jobId) loadEditor();
-    else if (entered) { edAttachVideo(); renderEditor(); }
+    else if (entered) {
+      // Возврат из тарифов: та же сцена и тот же кадр. Лента была скрыта и
+      // забыла прокрутку, а её обработчик выбрал бы по нулевой прокрутке
+      // другую карточку — сцена «уезжала» на одну-две вперёд.
+      editor.quietUntil = Date.now() + 1200;
+      const scene = editor.data.scenes[editor.current];
+      edAttachVideo(scene ? scene.start + 0.02 : 0.1);
+      renderEditor();
+    }
   }
   if (screen === "edit" && state.step === 2) setStep(2);
 }
@@ -3468,10 +3721,17 @@ async function main() {
   for (const n of $$("[data-sheet-close]")) n.addEventListener("click", () => closeSheet());
   addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeSheet(); });
   $("#history-open").addEventListener("click", openHistory);
-  $("#pay").addEventListener("click", () => {
-    if (!state.pkg || !state.payMethod) return;
-    if (state.payMethod === "stars") buy(state.pkg);
-    else buyPayhot(state.pkg, state.payMethod);
+  // Пока заказ создаётся, кнопка заперта: двойное нажатие заводило два заказа.
+  $("#pay").addEventListener("click", async () => {
+    const btn = $("#pay");
+    if (!state.pkg || !state.payMethod || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      if (state.payMethod === "stars") await buy(state.pkg);
+      else await buyPayhot(state.pkg, state.payMethod);
+    } finally {
+      btn.disabled = false;
+    }
   });
   $("#invite-copy").addEventListener("click", async () => {
     const ok = await copyText(referralLink());

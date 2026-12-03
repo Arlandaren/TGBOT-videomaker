@@ -201,6 +201,32 @@ async def test_a_job_cut_short_by_a_restart_is_resumed_but_not_a_reaped_one(user
     assert await repo.mark_running(job.id, resume=True) is False
 
 
+async def test_a_finished_reel_is_recorded_only_while_the_job_is_running(user):
+    """Сторож и воркер пишут исход с одним условием — успевает ровно один.
+
+    Второй воркер стоит на другом сервере: при обрыве связи пульс не доходит,
+    сторож возвращает ролик на баланс, а монтаж тем временем доделывается.
+    """
+    job = await repo.create_job(1001, **job_args())
+    await repo.mark_running(job.id)
+    assert await repo.finish_if_running(job.id, result_key="results/a.mp4") is True
+    done = await repo.get_job(job.id)
+    assert done.status == JobStatus.DONE and done.result_key == "results/a.mp4"
+    # Ответ на запись потерялся в обрыве, воркер спросил ещё раз: это не отказ.
+    assert await repo.finish_if_running(job.id, result_key="results/a.mp4") is True
+    # А сторож такую задачу уже не снимет.
+    assert await repo.fail_if_still(job.id, "поздно", expect=JobStatus.RUNNING) is False
+
+    lost = await repo.create_job(1001, **job_args())
+    await repo.mark_running(lost.id)
+    await repo.fail_if_still(lost.id, "пульс пропал", code="worker_lost", expect=JobStatus.RUNNING)
+    await repo.refund_job(lost.id)
+    assert await repo.finish_if_running(lost.id, result_key="results/b.mp4") is False
+    fresh = await repo.get_job(lost.id)
+    assert fresh.status == JobStatus.FAILED and fresh.result_key is None
+    assert await balance_of() == 2 * COST, "за снятую задачу токен возвращён, за готовую — нет"
+
+
 async def test_the_verdict_only_lands_on_the_status_it_expected(user):
     job = await repo.create_job(1001, **job_args())
     await repo.mark_running(job.id)

@@ -339,10 +339,9 @@ async def fail_if_still(
     прогона. Без условия в WHERE сторож переписал бы DONE на FAILED и вернул
     ролик на баланс за видео, которое пользователь уже получил.
 
-    Обратную сторону гонки (сторож успел раньше, чем `mark_done`) условием не
-    закрыть, и закрывать её намеренно не стали: там DONE ложится поверх FAILED,
-    то есть пользователь получает и ролик, и возврат. Запрет писать DONE поверх
-    приговора стоил бы дороже — готовый ролик не дошёл бы до него вовсе.
+    Обратную сторону гонки (сторож успел раньше воркера) закрывает
+    `finish_if_running`: итог пишется с тем же условием, так что из двоих
+    успевает ровно один.
     """
     async with session() as s:
         got = (
@@ -359,6 +358,47 @@ async def fail_if_still(
             )
         ).scalar_one_or_none()
         return got is not None
+
+
+async def finish_if_running(job_id: uuid.UUID | str, **values: Any) -> bool:
+    """Записывает готовый ролик, но только если задача всё ещё в работе.
+
+    False — задачу уже сняли: сторож не дождался пульса, вернул ролик на
+    баланс, и пользователю сказано, что монтаж не получился. Писать DONE поверх
+    такого приговора значило бы отдать видео вдобавок к возврату. Раньше это
+    была гонка на доли секунды, со вторым воркером на другом сервере — минуты:
+    связь между серверами пропадает, пульс не доходит, а монтаж идёт.
+
+    Вызов можно повторять: воркер зовёт его снова, когда не дождался ответа
+    (связь оборвалась уже после записи). Тогда строки RUNNING нет, но в базе
+    лежит наш же итог — это тоже «записано».
+    """
+    jid = uuid.UUID(str(job_id))
+    async with session() as s:
+        got = (
+            await s.execute(
+                update(Job)
+                .where(Job.id == jid, Job.status == JobStatus.RUNNING)
+                .values(
+                    status=JobStatus.DONE,
+                    progress=1.0,
+                    finished_at=datetime.now(timezone.utc),
+                    **values,
+                )
+                .returning(Job.id)
+            )
+        ).scalar_one_or_none()
+        if got is not None:
+            return True
+        now = (
+            await s.execute(select(Job.status, Job.result_key).where(Job.id == jid))
+        ).one_or_none()
+        return (
+            now is not None
+            and now[0] == JobStatus.DONE
+            and values.get("result_key") is not None
+            and now[1] == values.get("result_key")
+        )
 
 
 async def mark_done(job_id: uuid.UUID | str, **values: Any) -> None:

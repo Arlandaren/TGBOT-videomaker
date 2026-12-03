@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import shutil
+import time
 import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,8 @@ from typing import Any, AsyncIterator
 
 from arq import cron, create_pool
 from arq.connections import RedisSettings
+from redis.exceptions import RedisError
+from sqlalchemy.exc import DBAPIError
 
 from src.core.config import CLAIMED_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, settings
 from src.core.logging import setup_logging
@@ -81,8 +84,51 @@ JOB_HEARTBEAT_EVERY = 30
 RESTART_GRACE = 10 * 60
 
 
+# Сколько секунд воркер терпит обрыв связи с главным сервером (очередь, база,
+# хранилище). Ноль — воркер стоит рядом с ними, и терпеть нечего. Второй воркер
+# (deploy/worker-node) ходит к ним через ssh-туннель на другой сервер, и связь
+# там пропадает на минуты. Без терпения ролик падал на первой же записи
+# прогресса, а если обрыв приходился на долгий рендер — сторож возвращал токен
+# за ролик, который воркер потом всё равно отдавал.
+#
+# Терпение работает с двух сторон сразу. Пульс второго воркера живёт столько же,
+# так что сторож не снимает задачу, пока обрыв короче. А в конце воркер столько
+# же (плюс обычный срок пульса) пытается донести готовый ролик. Цена: если
+# второй сервер умер по-настоящему, пользователь узнаёт об этом на столько же
+# позже.
+LINK_PATIENCE = float(os.environ.get("LINK_PATIENCE", "") or 0)
+LINK_RETRY_EVERY = 10
+# Запись прогресса не имеет права держать монтаж: при зависшем туннеле вызов
+# висит, пока ssh не заметит обрыв (до минуты).
+PUBLISH_TIMEOUT = 15
+# Ошибки, за которыми стоит связь, а не сам ролик.
+LINK_ERRORS = (OSError, asyncio.TimeoutError, DBAPIError, RedisError)
+
+
+def heartbeat_ttl() -> int:
+    return int(max(JOB_HEARTBEAT_TTL, LINK_PATIENCE))
+
+
 def heartbeat_key(job_id: str) -> str:
     return f"reelbot:alive:{job_id}"
+
+
+async def through_outage(what: str, call: Any) -> Any:
+    """Повторяет вызов к главному серверу, пока связь не вернётся.
+
+    `call` — функция без аргументов, дающая новую корутину на каждую попытку.
+    Без терпения (`LINK_PATIENCE` = 0) это один обычный вызов. «Файла нет» —
+    не обрыв, его повтор не вылечит.
+    """
+    deadline = time.monotonic() + (LINK_PATIENCE + JOB_HEARTBEAT_TTL if LINK_PATIENCE else 0)
+    while True:
+        try:
+            return await call()
+        except LINK_ERRORS as e:
+            if isinstance(e, FileNotFoundError) or time.monotonic() >= deadline:
+                raise
+            log.warning("%s: нет связи с главным сервером, жду (%s: %s)", what, type(e).__name__, e)
+            await asyncio.sleep(LINK_RETRY_EVERY)
 
 
 @asynccontextmanager
@@ -95,13 +141,16 @@ async def heartbeat(redis: Any, job_id: str) -> AsyncIterator[None]:
     минуты.
     """
     key = heartbeat_key(job_id)
-    await redis.set(key, "1", ex=JOB_HEARTBEAT_TTL)
+    ttl = heartbeat_ttl()
+    await redis.set(key, "1", ex=ttl)
 
     async def beat() -> None:
         while True:
             await asyncio.sleep(JOB_HEARTBEAT_EVERY)
             try:
-                await redis.set(key, "1", ex=JOB_HEARTBEAT_TTL)
+                # Со сроком: удар, повисший в зависшем туннеле, не должен
+                # задержать следующий.
+                await asyncio.wait_for(redis.set(key, "1", ex=ttl), JOB_HEARTBEAT_EVERY)
             except Exception as e:  # noqa: BLE001 — потеря удара не повод ронять монтаж
                 log.warning("пульс задачи %s не поставлен: %s", job_id, e)
 
@@ -318,12 +367,48 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
         # `stage` — русский заголовок для логов и старых читателей, `stage_key` —
         # то, по чему интерфейс покажет стадию на языке пользователя.
         key = key or STAGE_KEYS_BY_TITLE.get(stage)
-        await redis.set(
-            progress_key(str(job.id)),
-            json.dumps({"stage": stage, "stage_key": key, "progress": share}, ensure_ascii=False),
-            ex=PROGRESS_TTL,
-        )
-        await repo.update_job(job.id, stage=stage[:32], progress=share)
+
+        async def write() -> None:
+            await redis.set(
+                progress_key(str(job.id)),
+                json.dumps(
+                    {"stage": stage, "stage_key": key, "progress": share}, ensure_ascii=False
+                ),
+                ex=PROGRESS_TTL,
+            )
+            await repo.update_job(job.id, stage=stage[:32], progress=share)
+
+        # Прогресс — это полоса в чате, а не часть ролика: обрыв связи с
+        # очередью или базой не повод бросать монтаж на середине.
+        try:
+            await asyncio.wait_for(write(), PUBLISH_TIMEOUT)
+        except LINK_ERRORS as e:
+            log.warning(
+                "задача %s: прогресс «%s» не записан: %s: %s", job.id, stage, type(e).__name__, e
+            )
+
+    async def finish(result_key: str, **values: Any) -> bool:
+        """Записать итог и показать его наблюдателю. False — задачу уже сняли."""
+        if not await through_outage(
+            "запись итога",
+            lambda: repo.finish_if_running(job.id, result_key=result_key, stage="done", **values),
+        ):
+            # Сторож не дождался пульса: ролик возвращён на баланс, пользователю
+            # сказано про неудачу. Отдать видео теперь — подарить его.
+            log.warning(
+                "задача %s: готова, но её уже сняли и вернули ролик на баланс — результат не отдаю",
+                job.id,
+            )
+            with suppress(Exception):
+                await storage.delete(result_key)
+            return False
+        with suppress(Exception):  # итог уже в базе, наблюдатель сверится с ней
+            await redis.set(
+                progress_key(str(job.id)),
+                json.dumps({"stage": "done", "progress": 1.0, "result_key": result_key}),
+                ex=PROGRESS_TTL,
+            )
+        return True
 
     llm = LLMClient(usage_sink=_usage_sink(job.id))
 
@@ -335,12 +420,8 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
                 # Обложка — та же задача по жизненному циклу (полоса, возврат
                 # токенов, доставка в чат), но без монтажа.
                 result_key = await build_cover(job, work, publish)
-                await repo.mark_done(job.id, result_key=result_key, stage="done")
-                await redis.set(
-                    progress_key(str(job.id)),
-                    json.dumps({"stage": "done", "progress": 1.0, "result_key": result_key}),
-                    ex=PROGRESS_TTL,
-                )
+                if not await finish(result_key):
+                    return {"job_id": str(job.id), "skipped": "reaped"}
                 return {"job_id": str(job.id), "result_key": result_key, "kind": "cover"}
 
             # Файлы исходника — у самой задачи, а у версии из редактора — у
@@ -376,11 +457,13 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
 
             await publish("Загружаю результат", 0.99, "upload")
             result_key = storage.key_for(RESULTS, str(job.id), "result.mp4")
-            await storage.upload(result.output, result_key, content_type="video/mp4")
+            await through_outage(
+                "заливка результата",
+                lambda: storage.upload(result.output, result_key, content_type="video/mp4"),
+            )
 
-            await repo.mark_done(
-                job.id,
-                result_key=result_key,
+            if not await finish(
+                result_key,
                 result_duration=round(result.edl.out_duration, 2),
                 source_duration=result.info.duration,
                 edl=json.loads(result.edl.model_dump_json()),
@@ -391,48 +474,38 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
                 timings=result.timings,
                 edl_from_llm=result.edl_from_llm,
                 cost_usd=llm.total_cost(),
-                stage="done",
-            )
+            ):
+                return {"job_id": str(job.id), "skipped": "reaped"}
             if not edited:
                 # Версия — тот же ролик с правками, а не ещё один смонтированный.
-                await repo.bump_videos_done(job.user_id)
-            await redis.set(
-                progress_key(str(job.id)),
-                json.dumps({"stage": "done", "progress": 1.0, "result_key": result_key}),
-                ex=PROGRESS_TTL,
-            )
+                with suppress(Exception):  # счётчик не повод ронять отданный ролик
+                    await repo.bump_videos_done(job.user_id)
             return {"job_id": str(job.id), "result_key": result_key, **result.summary()}
 
     except JobError as e:
         # Понятная пользователю причина: показываем как есть.
         log.warning("задача %s отклонена: %s", job.id, e)
-        await repo.mark_failed(job.id, str(e), code=e.code)
-        await _refund(job.id)
-        await redis.set(
-            progress_key(str(job.id)),
-            json.dumps(
-                {"stage": "failed", "progress": 0.0, "error": str(e), "error_code": e.code},
-                ensure_ascii=False,
-            ),
-            ex=PROGRESS_TTL,
+        await _settle_failure(
+            redis,
+            job.id,
+            str(e),
+            e.code,
+            {"stage": "failed", "progress": 0.0, "error": str(e), "error_code": e.code},
         )
         raise
     except Exception as e:  # noqa: BLE001 — любая другая поломка тоже должна дойти до юзера
         log.exception("задача %s упала", job.id)
-        await repo.mark_failed(job.id, f"{type(e).__name__}: {e}", code="failed")
-        await _refund(job.id)
-        await redis.set(
-            progress_key(str(job.id)),
-            json.dumps(
-                {
-                    "stage": "failed",
-                    "progress": 0.0,
-                    "error": "Не получилось смонтировать этот ролик. Мы записали ошибку.",
-                    "error_code": "failed",
-                },
-                ensure_ascii=False,
-            ),
-            ex=PROGRESS_TTL,
+        await _settle_failure(
+            redis,
+            job.id,
+            f"{type(e).__name__}: {e}",
+            "failed",
+            {
+                "stage": "failed",
+                "progress": 0.0,
+                "error": "Не получилось смонтировать этот ролик. Мы записали ошибку.",
+                "error_code": "failed",
+            },
         )
         raise
     finally:
@@ -440,6 +513,29 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
             shutil.rmtree(work, ignore_errors=True)
         else:
             log.info("DEBUG=1: рабочая папка сохранена — %s", work)
+
+
+async def _settle_failure(
+    redis: Any, job_id: uuid.UUID, error: str, code: str, shown: dict[str, Any]
+) -> None:
+    """Ролик не получился: отметить, вернуть оплату, сказать наблюдателю.
+
+    Ничто здесь не имеет права заслонить исходную ошибку прогона. Если до базы
+    не достучаться и после ожидания, задача остаётся RUNNING без пульса — её
+    снимет и вернёт на баланс сторож.
+    """
+    try:
+        await through_outage(
+            "запись отказа", lambda: repo.mark_failed(job_id, error, code=code)
+        )
+    except Exception as e:  # noqa: BLE001
+        log.error("задача %s: отказ не записан, задачу снимет сторож: %s", job_id, e)
+        return
+    await _refund(job_id)
+    with suppress(Exception):
+        await redis.set(
+            progress_key(str(job_id)), json.dumps(shown, ensure_ascii=False), ex=PROGRESS_TTL
+        )
 
 
 async def _refund(job_id: uuid.UUID) -> None:

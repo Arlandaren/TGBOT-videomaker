@@ -877,6 +877,8 @@ STEADY_SIZE = "s"
 # блоков на живых листах; с порогом 1 с — 4 %). Паузы длиннее `cut_max_gap`
 # вырезаются из ролика вовсе.
 STEADY_GAP = 1.0
+# На сколько слов рез может уйти от ровного деления к границе фразы.
+STEADY_SHIFT = 2
 # Запятая и её родня: рез после них лучше, чем посреди оборота.
 STEADY_SOFT_MARKS = (",", ";", ":", "—", "–")
 
@@ -893,7 +895,7 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
 
     Пересборка идёт внутри связной речи (до паузы `STEADY_GAP`): кусок
     делится на равные блоки не длиннее `STEADY_MAX_WORDS`, а рез сдвигается на
-    слово, если рядом конец предложения, запятая или граница блока режиссёра.
+    слово-два, если рядом начало предложения, запятая или граница блока режиссёра.
 
     Позиция ставится ЯВНО (`bottom`, а не `auto`): явную позицию план не
     двигает ни ритмом, ни уклонением от картинки (`render_plan`), а человек в
@@ -914,7 +916,9 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
     def rank(run: list[tuple[CaptionWord, int]], c: int) -> int:
         """Насколько хорош рез перед словом `c`: 0 — после конца предложения."""
         before = by_idx[run[c - 1][0].word_idx].text.rstrip()
-        if SENTENCE_END.search(before):
+        # Whisper API отдаёт слова без знаков: конец предложения там виден
+        # только по заглавной букве следующего слова.
+        if SENTENCE_END.search(before) or by_idx[run[c][0].word_idx].text.lstrip()[:1].isupper():
             return 0
         if before.endswith(STEADY_SOFT_MARKS) or run[c - 1][1] != run[c][1]:
             return 1
@@ -927,7 +931,7 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
             ideal = round(k * n / parts)
             options = [
                 (rank(run, c), abs(c - ideal), c)
-                for c in (ideal, ideal - 1, ideal + 1)
+                for c in range(ideal - STEADY_SHIFT, ideal + STEADY_SHIFT + 1)
                 if cuts[-1] < c < n
                 and c - cuts[-1] <= STEADY_MAX_WORDS
                 and n - c <= (parts - k) * STEADY_MAX_WORDS

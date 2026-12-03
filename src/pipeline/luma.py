@@ -72,7 +72,7 @@ from src.core.geometry import Rect
 from src.core.preset import Preset
 from src.core.proc import ProcError, deadline
 from src.core.render_plan import build_plan
-from src.pipeline.probe import probe
+from src.pipeline.lazy import load_lazy, media_info
 
 log = logging.getLogger(__name__)
 
@@ -165,9 +165,14 @@ def _decode(path: Path, indices: list[int], width: int, height: int, cfg: Settin
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error"]
     if cfg.ffmpeg_threads > 0:
         cmd += ["-threads", str(cfg.ffmpeg_threads)]
+    # Ленивое видео (`pipeline/lazy.py`): кадры — с исходника, его же графом.
+    lazy = load_lazy(path)
+    if lazy is not None:
+        source = lazy.inputs(pick=expr)
+    else:
+        source = ["-i", str(path), "-vf", f"select='{expr}'"]
     cmd += [
-        "-i", str(path),
-        "-vf", f"select='{expr}'",
+        *source,
         "-vsync", "0",
         "-frames:v", str(len(indices)),
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
@@ -234,8 +239,8 @@ def measure_bg_luma(
         block.bg_luma = None
 
     try:
-        info = probe(path)
-    except (OSError, ValueError, ProcError) as e:
+        info = media_info(path)
+    except (OSError, ValueError, ProcError, RuntimeError) as e:
         log.warning("яркость фона не измерена: не читается видео %s (%s)", path, e)
         return report(0, 0)
 

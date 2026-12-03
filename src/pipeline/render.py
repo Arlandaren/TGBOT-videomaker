@@ -28,6 +28,7 @@ from src.core.config import Settings, settings as default_settings
 from src.core.proc import ProcError, arun, run
 from src.core.render_plan import PlanBehind, RenderPlan
 from src.pipeline import fit
+from src.pipeline.lazy import ensure_real, load_lazy
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +105,8 @@ def prepare_assets(
     cfg = cfg or default_settings
     assets_dir.mkdir(parents=True, exist_ok=True)
 
+    # Браузеру видео нужно файлом (`pipeline/lazy.py`).
+    ensure_real(plan.video)
     plan.video = _stage_asset(plan.video, assets_dir)
     if plan.audio:
         plan.audio = _stage_asset(plan.audio, assets_dir)
@@ -416,6 +419,23 @@ async def _arender_fast(
         cancel.set()
         raise
     except Exception:  # noqa: BLE001 — любой сбой быстрого пути лечится обычным
+        out.unlink(missing_ok=True)
+        if load_lazy(plan.video) is None:
+            log.exception("быстрая сборка упала — собираю ролик обычным рендером")
+            return None
+        # Видео читалось с исходника на лету (`pipeline/lazy.py`). Прежде чем
+        # отдавать ролик браузеру, быстрая сборка пробуется ещё раз — по файлу.
+        log.exception("быстрая сборка по исходнику упала — собираю видео файлом и повторяю")
+    try:
+        await asyncio.to_thread(ensure_real, plan.video)
+        return await asyncio.to_thread(
+            render_fast, plan, out, work_dir=work_dir, cfg=cfg, on_progress=progress,
+            all_captions=all_captions, crf=crf, cancel=cancel,
+        )
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
+    except Exception:  # noqa: BLE001
         log.exception("быстрая сборка упала — собираю ролик обычным рендером")
         out.unlink(missing_ok=True)
         return None
@@ -450,6 +470,7 @@ def render_ass(
             Path(out).unlink(missing_ok=True)
     else:
         log.info("быстрая сборка не выгодна (%s) — субтитры libass", why)
+    ensure_real(plan.video)
     ass_path = write_ass(plan, work_dir / "captions.ass")
     return burn(plan, ass_path, out, fonts_dir=cfg.fonts_dir)
 

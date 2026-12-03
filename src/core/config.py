@@ -415,10 +415,12 @@ class Settings(BaseSettings):
     render_mode: Literal["browser", "hybrid", "fast"] = "browser"
     # Пресет x264 быстрого рендера без браузера (`RENDER_BACKEND=ass`,
     # `src/pipeline/fastrender.py`). Там кодек — главная статья времени: кадр не
-    # ждёт браузера, и medium съедал бы половину выигрыша.
+    # ждёт браузера, и medium съедал бы половину выигрыша. superfast идёт с
+    # mbtree (`fastrender.X264_EXTRA`): размер и качество veryfast, время — вдвое
+    # меньше (замер 03.12.2026 там же).
     fast_x264_preset: Literal[
         "ultrafast", "superfast", "veryfast", "faster", "fast", "medium"
-    ] = "veryfast"
+    ] = "superfast"
     # Режим GL в Chromium рендера. Пусто — прежний "swangle" (программная
     # эмуляция WebGL). Замер на сервере без GPU, 3 потока: swangle 92 с,
     # angle 65 с, swiftshader 64 с; картинка та же (PSNR 52 дБ).

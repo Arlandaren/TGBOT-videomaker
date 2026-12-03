@@ -29,6 +29,7 @@ from src.core.edl import EDL, Cut
 from src.core.proc import INTERMEDIATE_PRESET, ffmpeg
 from src.pipeline.audio import loudnorm_filter, measure_loudness
 from src.pipeline.fps import target_fps
+from src.pipeline.lazy import lazy_enabled
 from src.pipeline.probe import MediaInfo, probe
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,8 @@ def defer_enabled() -> bool:
     смонтировать». Замеры и тесты этого не ловили. Пока причина не найдена и не
     закрыта тестом, ролики режутся по-старому, двумя пересжатиями.
     """
+    if lazy_enabled():  # ленивому кропу (`pipeline/lazy.py`) нужна именно такая нарезка
+        return True
     return os.environ.get("CUT_DEFER", "0").strip().lower() in ("1", "true", "yes", "on")
 
 

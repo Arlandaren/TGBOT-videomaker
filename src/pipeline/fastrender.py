@@ -756,6 +756,7 @@ class _BrowserFeed:
         self, plan: RenderPlan, work: BrowserWork, work_dir: Path, cfg: Settings,
         on_progress: Callable[[float], None] | None,
         skia_overlays: frozenset[int] = frozenset(),
+        stand_in: str | None = None,
     ) -> None:
         from src.pipeline import render as R
 
@@ -774,6 +775,11 @@ class _BrowserFeed:
         # исходном плане, и если быстрый путь упадёт, обычный рендер искал бы
         # маски по относительному пути — титр «за головой» рисовался бы поверх лица.
         own = copy.deepcopy(plan)
+        if stand_in is not None:
+            # Видео ленивое (`pipeline/lazy.py`), а браузер снимает одни
+            # прозрачные слои и видео не открывает: в план идёт файл нарезки —
+            # только чтобы было что положить в папку задачи.
+            own.video = stand_in
         # Стикеры, которые рисует Skia (`skia_layer`), браузеру не отдаются.
         # Метка — на самом элементе, а не номер: `stage_visual_assets` ниже
         # выбрасывает элементы без картинки, и номера после него съезжают.
@@ -892,6 +898,14 @@ class _BrowserFeed:
 
 # Сколько кадров браузера разбирать заранее: столько потоков и держит пул.
 PREFETCH = 6
+# Добавка к пресету x264. superfast сам по себе раздувает файл в полтора раза
+# (нет mbtree); с mbtree он даёт размер и качество veryfast за половину времени.
+# Замер 03.12.2026 на проде, 1331 кадр 1080×1920, crf 22: veryfast 105 с /
+# 26 МБ / SSIM 0.9887; superfast 49 с / 42 МБ / 0.9909; superfast + mbtree
+# 46 с / 26 МБ / 0.9884.
+X264_EXTRA = {"superfast": ["-x264-params", "rc-lookahead=10:mbtree=1"]}
+# На сколько кадров ленивое видео (`pipeline/lazy.py`) может оказаться короче плана.
+LAZY_SHORT_FRAMES = 3
 # Слой Skia: процессы (`skia_layer.LayerPool`; в потоках ему мешает GIL). Больше
 # четырёх не нужно — остальные ядра заняты декодером, кодером и докраской.
 # Меньше `SKIA_PROCESS_MIN` кадров слоя — считаем в этом же процессе: запуск
@@ -942,9 +956,13 @@ def render_fast(
         raise FastRenderError(f"кадр {w}x{h}: для yuv420p стороны должны быть чётными")
     total = max(1, _js_round(plan.duration * fps))
 
+    from src.pipeline.lazy import ensure_real, load_lazy
+
     video = _resolve(plan.video, work_dir)
     audio = _resolve(plan.audio, work_dir)
-    if not video or not Path(video).exists():
+    # Ленивое видео (`pipeline/lazy.py`): файла нет, кадры снимаются с исходника.
+    lazy = load_lazy(video)
+    if not video or (lazy is None and not Path(video).exists()):
         raise FastRenderError(f"нет видео плана: {plan.video}")
 
     # Обычные субтитры и стикеры рисует Skia (`skia_layer`): кадр браузера
@@ -957,6 +975,10 @@ def render_fast(
     if sk is None:
         skia_own = (frozenset(), frozenset())
     work = browser_work(plan, total, all_captions=all_captions, skia=skia_own)
+    if lazy is not None and work.under:
+        # Целые кадры браузер снимает вместе с видео — ему нужен файл.
+        ensure_real(video)
+        lazy = None
 
     # Блоки браузера и Skia libass не рисует: иначе они вышли бы дважды.
     own = set(work.blocks) | set(skia_own[0])
@@ -966,12 +988,17 @@ def render_fast(
     ass = write_ass(simple, work_dir / "captions.ass", em_scale=em, place=True)
 
     threads = ["-threads", str(cfg.ffmpeg_threads)] if cfg.ffmpeg_threads > 0 else []
+    # `cover`, как у <Video objectFit="cover">: файл другой пропорции не
+    # растягивается, а заполняет кадр с обрезкой краёв.
+    cover = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps}"
+    if lazy is None:
+        source = ["-i", video, "-map", "0:v:0", "-vf", cover]
+    elif (lazy.width, lazy.height, lazy.fps) == (w, h, fps):
+        source = lazy.inputs()
+    else:
+        source = lazy.inputs(cover, "[fit]")
     decode = [
-        "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *threads, "-i", video,
-        # `cover`, как у <Video objectFit="cover">: файл другой пропорции не
-        # растягивается, а заполняет кадр с обрезкой краёв.
-        "-map", "0:v:0",
-        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps}",
+        "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *threads, *source,
         "-frames:v", str(total),
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1",
     ]
@@ -981,12 +1008,13 @@ def render_fast(
         ["-maxrate", f"{cap.video_kbps}k", "-bufsize", f"{cap.video_kbps * 2}k"] if cap else []
     )
     audio_kbps = (cap.audio_kbps if cap and cap.audio_kbps else 192)
-    audio_in = ["-i", audio] if audio else ["-i", video]
+    audio_in = ["-i", audio] if audio else ["-i", lazy.audio if lazy is not None else video]
     encode = [
         "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *threads,
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", str(fps), "-i", "pipe:0",
         *audio_in, "-map", "0:v:0", "-map", "1:a:0?",
         "-vf", vf, "-c:v", "libx264", "-preset", cfg.fast_x264_preset,
+        *X264_EXTRA.get(cfg.fast_x264_preset, []),
         "-crf", str(cfg.render_crf if crf is None else crf),
         *rate, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", f"{audio_kbps}k",
         "-shortest", "-movflags", "+faststart", str(out),
@@ -995,7 +1023,11 @@ def render_fast(
     painter = _Painter(plan, total)
     size = w * h * 3 // 2
     started = time.monotonic()
-    feed = _BrowserFeed(plan, work, work_dir, cfg, None, skia_own[1]) if work.frames else None
+    feed_extra = {"stand_in": lazy.audio} if lazy is not None else {}
+    feed = (
+        _BrowserFeed(plan, work, work_dir, cfg, None, skia_own[1], **feed_extra)
+        if work.frames else None
+    )
     pool = ThreadPoolExecutor(max_workers=PREFETCH) if feed else None
     pending: dict[int, Future] = {}
     paint_pool = ThreadPoolExecutor(max_workers=PAINT_WORKERS)
@@ -1058,6 +1090,12 @@ def render_fast(
                 # держит его <Video> в браузере.
                 if frame == 0:
                     break
+                if lazy is not None and total - frame > LAZY_SHORT_FRAMES:
+                    # С исходника пришло заметно меньше, чем обещало описание:
+                    # это оборванный ffmpeg, а не округление — застывший хвост
+                    # ролика хуже повтора сборки по файлу (`render._arender_fast`).
+                    raise FastRenderError(
+                        f"кадры с исходника оборвались на {frame} из {total}")
                 # Свежая копия нетронутых байт: удержанный кадр рисуется с чистого
                 # листа, а не поверх отрисовки прошлого кадра.
                 buf = np.frombuffer(last_raw, dtype=np.uint8).copy()

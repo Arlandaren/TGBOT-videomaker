@@ -11,6 +11,7 @@ import json
 import logging
 import shutil
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -31,6 +32,7 @@ from src.pipeline.crop import autocrop, framing_spans
 from src.pipeline.fps import to_output_fps
 from src.pipeline.cut import apply_cuts
 from src.pipeline.director import clean_transcript, direct, make_metadata, voice_clip
+from src.pipeline.lazy import load_lazy, media_info
 from src.pipeline.luma import measure_bg_luma
 from src.pipeline.music import music_spec, pick_music
 from src.pipeline.probe import MediaInfo, is_playable, probe
@@ -226,6 +228,7 @@ async def process_video(
     # Рабочую папку удаляет вызывающий (воркер) — здесь только помечаем режим.
     keep = cfg.debug if keep_work is None else keep_work
     dressing: asyncio.Task[tuple[dict[str, Any] | None, int]] | None = None
+    sound: asyncio.Task[None] | None = None
 
     def mark(stage: str, t0: float) -> None:
         timings[stage] = round(time.perf_counter() - t0, 2)
@@ -423,6 +426,44 @@ async def process_video(
             raise JobError("Нарезка оборвалась — файл повреждён. Пришлите видео ещё раз.", "cut_broken")
         mark("cut", t)
 
+        audio_path: str | None = None
+        audio_report: dict[str, Any] | None = None
+
+        async def audio_post() -> None:
+            nonlocal audio_path, audio_report
+            if not cfg.audio_post_enabled:
+                return
+            # Звуковым эффектам нужны вставки и переходы — лист после `dress`.
+            # Срок идёт от её конца: ожидание — не работа этого этапа.
+            with suppress(Exception):
+                await asyncio.shield(dressing)
+            t = time.perf_counter()
+            try:
+                track = await asyncio.to_thread(
+                    build_audio,
+                    edl, cut_path, work / "audio.wav", preset=style,
+                    apply_cuts=cut_pauses, sfx=options.sfx, cfg=cfg,
+                    music_file=Path(music_file) if music_file is not None else None,
+                )
+                if track is not None:
+                    audio_path = str(track.path)
+                    audio_report = {
+                        "music": track.music,
+                        "sfx": track.sfx,
+                        "lufs_in": track.lufs_in,
+                        "target_lufs": track.target_lufs,
+                    }
+            except Exception as e:  # noqa: BLE001 — без звукового поста ролик всё равно едет
+                log.warning("звуковой пост пропущен: %s", e)
+            mark("audio", t)
+
+        # Звук считается по `cut.mp4` и листу, кадрированное видео ему не нужно:
+        # он идёт РАЗОМ с кропом, а не после него (замер 03.12.2026, прод, ролик
+        # 44 с: звук 33 с — рендер ждал его целиком). «Два видео» дописывают в
+        # лист момент раскрытия — там звук стартует после кропа, как раньше.
+        if top_seconds is None and edl.split_until is None:
+            sound = asyncio.create_task(audio_post())
+
         await _notify(progress, "crop")
         t = time.perf_counter()
         staged = cut_path
@@ -456,18 +497,22 @@ async def process_video(
                 # конфига и снимает весь ролик одной крупностью.
                 preset=style, framing=framing_spans(edl, applied_cuts=cut_pauses),
                 cfg=cfg, track_out=work / "track.json",
+                # Файл не пишется: рендер снимет кадры с исходника (`pipeline/lazy.py`).
+                lazy=True,
             )
-        if not await asyncio.to_thread(is_playable, staged):
+        lazy_video = await asyncio.to_thread(load_lazy, staged)
+        if lazy_video is None and not await asyncio.to_thread(is_playable, staged):
             raise JobError("Кадрирование оборвалось — файл повреждён. Пришлите видео ещё раз.", "crop_broken")
         mark("crop", t)
 
         # Частота готового ролика (`pipeline/fps.py`): дальше её берут замеры,
         # план и рендер. Прогресс — та же стадия «кадрирование».
         t = time.perf_counter()
-        staged = await asyncio.to_thread(
-            to_output_fps, staged, work / "smooth.mp4",
-            info=await asyncio.to_thread(probe, staged), work_dir=work, cfg=cfg,
-        )
+        if lazy_video is None:  # ленивое видео уже в выходной частоте (`crop.autocrop`)
+            staged = await asyncio.to_thread(
+                to_output_fps, staged, work / "smooth.mp4",
+                info=await asyncio.to_thread(probe, staged), work_dir=work, cfg=cfg,
+            )
         mark("fps", t)
 
         # Дальше всё читает лист целиком: заголовок, вставки, графику.
@@ -485,32 +530,6 @@ async def process_video(
         # замер пишет в лист только `bg_luma` субтитров, а звук и маска его не
         # читают. Это три разных ffmpeg/onnx на одном кадрированном видео —
         # раньше они ждали друг друга (на ролике 2:30 звук и замер — по 22 с).
-        audio_path: str | None = None
-        audio_report: dict[str, Any] | None = None
-
-        async def audio_post() -> None:
-            nonlocal audio_path, audio_report
-            if not cfg.audio_post_enabled:
-                return
-            t = time.perf_counter()
-            try:
-                track = await asyncio.to_thread(
-                    build_audio,
-                    edl, cut_path, work / "audio.wav", preset=style,
-                    apply_cuts=cut_pauses, sfx=options.sfx, cfg=cfg,
-                    music_file=Path(music_file) if music_file is not None else None,
-                )
-                if track is not None:
-                    audio_path = str(track.path)
-                    audio_report = {
-                        "music": track.music,
-                        "sfx": track.sfx,
-                        "lufs_in": track.lufs_in,
-                        "target_lufs": track.target_lufs,
-                    }
-            except Exception as e:  # noqa: BLE001 — без звукового поста ролик всё равно едет
-                log.warning("звуковой пост пропущен: %s", e)
-            mark("audio", t)
 
         async def luma() -> None:
             t = time.perf_counter()
@@ -528,12 +547,14 @@ async def process_video(
             mark("matte", t)
             return found
 
-        _, _, behind = await asyncio.gather(audio_post(), luma(), matte())
+        _, _, behind = await asyncio.gather(sound or audio_post(), luma(), matte())
 
         # ---------------------------------------------------------- рендер
         await _notify(progress, "render")
         t = time.perf_counter()
-        staged_info = await asyncio.to_thread(probe, staged)
+        # Маска могла собрать ленивое видео файлом (`lazy.ensure_real`) — смотрим заново.
+        still_lazy = await asyncio.to_thread(load_lazy, staged) is not None
+        staged_info = await asyncio.to_thread(media_info if still_lazy else probe, staged)
         plan = filmed_plan(
             edl,
             str(staged),
@@ -611,6 +632,8 @@ async def process_video(
         # ждёт GPT: зря тратить деньги и держать соединения незачем.
         if dressing is not None and not dressing.done():
             dressing.cancel()
+        if sound is not None and not sound.done():
+            sound.cancel()
 
 
 async def process_from_edl(
@@ -718,15 +741,18 @@ async def process_from_edl(
             out_width=cfg.render_width, out_height=cfg.render_height,
             preset=style, framing=framing_spans(edl, applied_cuts=cut_pauses),
             cfg=cfg, track_out=work / "track.json",
+            lazy=True,  # как в `process_video`: кадры снимет рендер
         )
-    if not is_playable(staged):
+    lazy_video = load_lazy(staged)
+    if lazy_video is None and not is_playable(staged):
         raise JobError("Кадрирование оборвалось — файл повреждён.", "crop_broken")
     mark("crop", t)
 
     t = time.perf_counter()
-    staged = to_output_fps(
-        staged, work / "smooth.mp4", info=probe(staged), work_dir=work, cfg=cfg
-    )
+    if lazy_video is None:
+        staged = to_output_fps(
+            staged, work / "smooth.mp4", info=probe(staged), work_dir=work, cfg=cfg
+        )
     mark("fps", t)
 
     t = time.perf_counter()
@@ -741,7 +767,7 @@ async def process_from_edl(
     mark("matte", t)
 
     t = time.perf_counter()
-    staged_info = probe(staged)
+    staged_info = media_info(staged) if load_lazy(staged) is not None else probe(staged)
     plan = filmed_plan(
         edl,
         str(staged),

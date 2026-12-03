@@ -95,6 +95,7 @@ from src.core.preset import Crop, Grade, Preset, load_preset
 from src.core.proc import INTERMEDIATE_PRESET, STAGED_GOP, deadline, ffmpeg
 from src.pipeline.cut import DeferredCut, load_deferred
 from src.pipeline.fps import target_fps
+from src.pipeline.lazy import LazyVideo, lazy_enabled, lazy_path, write_lazy
 from src.core.track import (
     MISSING_CONF,
     REF_HEIGHT,
@@ -1459,8 +1460,13 @@ def autocrop(
     cfg: Settings | None = None,
     work_dir: str | Path | None = None,
     track_out: str | Path | None = None,
+    lazy: bool = False,
 ) -> Path:
     """Горизонтальное (или любое) видео → вертикальное 9:16 с лицом в кадре.
+
+    `lazy` — вызывающий умеет читать видео без файла (`pipeline/lazy.py`): при
+    отложенной нарезке и включённом режиме вместо `dst` пишется его описание,
+    а кадры снимет рендер. Возвращается тот же путь `dst`.
 
     `framing` — интервалы крупности в выходном времени, см. `framing_spans`.
     Не передали — весь ролик снимается одной крупностью `wide`.
@@ -1579,6 +1585,16 @@ def autocrop(
         out_w, out_h, grade or "выкл", track.detector, len(track),
     )
 
+    if deferred is not None and lazy and lazy_enabled() and target_fps(info.fps, cfg) == deferred.fps:
+        # Частота уже выходная (иначе её доводит `fps.to_output_fps` — файлу).
+        write_lazy(dst, LazyVideo(
+            src=deferred.src, cut=deferred.graph(video="[vcut]"), crop=vf,
+            fps=deferred.fps, width=out_w, height=out_h, frames=deferred.frames,
+            audio=str(src),
+        ))
+        log.info("автокроп: файл не пишется — кадры снимет рендер (%d кадров)", deferred.frames)
+        return dst
+    lazy_path(dst).unlink(missing_ok=True)  # описание от прошлого вызова в ту же папку
     if deferred is None:
         args = ["-i", str(src), "-filter_complex", vf, "-map", "[vout]"]
         if info.has_audio:

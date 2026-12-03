@@ -385,6 +385,10 @@ def _measure(
     if runner is None and not model_ok():
         return skip("нет файла модели")
 
+    # Маске нужны кадры файлом: ленивое видео (`pipeline/lazy.py`) собирается.
+    from src.pipeline.lazy import ensure_real
+
+    ensure_real(video)
     info = probe(video)
     width, height = info.width, info.height
     fps = int(round(info.fps)) if info.fps and info.fps > 0 else cfg.render_fps

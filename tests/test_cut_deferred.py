@@ -20,6 +20,21 @@ from src.pipeline.cut import DeferredCut, apply_cuts, deferred_path, load_deferr
 from src.pipeline.probe import probe
 
 
+@pytest.fixture(autouse=True)
+def _deferred_on(monkeypatch):
+    """Режим выключен по умолчанию (`cut.defer_enabled`); здесь проверяется он сам."""
+    monkeypatch.setenv("CUT_DEFER", "1")
+
+
+def test_the_deferred_cut_is_off_unless_asked_for(tmp_path, monkeypatch):
+    """03.12.2026 режим уронил живой ролик на проде: пока не починен — выключен."""
+    monkeypatch.delenv("CUT_DEFER", raising=False)
+    src = clip(tmp_path)
+    cut = apply_cuts(edl_of(*CUTS), src, tmp_path / "cut.mp4", defer_video=True)
+    assert load_deferred(cut) is None
+    assert (probe(cut).width, probe(cut).height) == (320, 180)
+
+
 def clip(tmp_path: Path, *, size: str = "320x180", rate: int = 30, seconds: int = 4) -> Path:
     src = tmp_path / "clip.mp4"
     subprocess.run(

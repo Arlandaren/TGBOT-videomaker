@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -35,6 +36,18 @@ log = logging.getLogger(__name__)
 
 # Сколько кадров в секунду смотрит детектор лица (`crop.autocrop`, sample_fps).
 ANALYSIS_SAMPLE_FPS = 6.0
+
+
+def defer_enabled() -> bool:
+    """Отложенная нарезка включается руками: `CUT_DEFER=1` в окружении.
+
+    ⚠ ВЫКЛЮЧЕНА по умолчанию с 03.12.2026: первый же живой ролик на проде упал
+    в проходе кропа — `Assertion best_input >= 0 failed at ffmpeg_filter.c:1923`
+    на последних кадрах (ffmpeg, код −6), пользователь получил «не получилось
+    смонтировать». Замеры и тесты этого не ловили. Пока причина не найдена и не
+    закрыта тестом, ролики режутся по-старому, двумя пересжатиями.
+    """
+    return os.environ.get("CUT_DEFER", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,7 +225,7 @@ def apply_cuts(
     dropped = sum(c.duration for c in edl.cuts if not c.kept)
     # Без звука у `cut.mp4` не осталось бы дорожки, по которой меряется длина
     # нарезки, — такой ролик режется по-старому.
-    if defer_video and info.has_audio and info.width > 0 and info.height > 0:
+    if defer_video and defer_enabled() and info.has_audio and info.width > 0 and info.height > 0:
         log.info(
             "нарезка (картинку снимет кроп): %d кусков, вырезано %.1f с из %.1f с",
             len(segments), dropped, info.duration,

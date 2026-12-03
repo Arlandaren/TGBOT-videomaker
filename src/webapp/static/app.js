@@ -738,6 +738,7 @@ const preview = {
     const motion = p.motion || {};
     box.style.setProperty("--cap-in", `${motion.word_in_ms || 0}ms`);
     box.style.setProperty("--cap-rise", `${motion.word_rise_em || 0}em`);
+    box.style.setProperty("--cap-blur", `${motion.word_blur_em || 0}em`);
 
     let i = 0;
     const word = (w, size, color, family) => {

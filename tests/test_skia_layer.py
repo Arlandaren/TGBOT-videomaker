@@ -309,6 +309,7 @@ def test_skia_shapes_words_exactly_as_python_measured_them():
 def test_a_frame_comes_out_as_even_edged_premultiplied_tiles(tmp_path):
     preset = _preset()
     block = _block([["Каждый", "человек"]], preset=preset)
+    block.end += 1.0  # хвост после последнего слова: уход не наступает на проявление
     sticker = {"kind": "sticker", "emoji": "🔥", "start": 0.4, "end": 3.0, "in_frames": 9,
                "out_frames": 9, "rect": {"x": 150, "y": 200, "width": 120, "height": 120},
                "rotate": -6, "anim": "pop", "seed": 1, "float_px": 10, "glyph_size": 100}
@@ -317,7 +318,7 @@ def test_a_frame_comes_out_as_even_edged_premultiplied_tiles(tmp_path):
     assert layer is not None
     frames = layer.frames()
     assert set(range(15, 34)) <= frames
-    tiles = layer.render(27)  # оба слова прозвучали, блок ещё не уходит
+    tiles = layer.render(40)  # оба слова прозвучали и проявились, блок ещё не уходит
     assert len(tiles) == 2, "стикер наверху и субтитр внизу — две плитки"
     for x0, y0, tile in tiles:
         assert x0 % 2 == 0 and y0 % 2 == 0
@@ -333,6 +334,67 @@ def test_a_frame_comes_out_as_even_edged_premultiplied_tiles(tmp_path):
     # Второе слово ещё не прозвучало (ghost_opacity 0): в кадре его нет.
     (_gx, _gy, early), = [t for t in layer.render(20) if t[1] > 1000]
     assert early[3].sum() < bt[3].sum()
+
+
+def _caption_tile(layer, frame):
+    tiles = [t for t in layer.render(frame) if t[1] > 1000]
+    return tiles[0] if tiles else None
+
+
+@needs_skia
+def test_a_word_comes_in_out_of_focus_and_lands_sharp(tmp_path):
+    """`word_blur_px`: первые кадры слово размыто (пятно шире и бледнее), к
+    концу `word_in_ms` — тот же растр, что без размытия."""
+    sharp, soft = _preset(), _preset()
+    sharp["animation"] = {**sharp["animation"], "word_blur_px": 0, "block_out_sweep": 0}
+    soft["animation"] = {**soft["animation"], "word_blur_px": 12, "block_out_sweep": 0}
+    layers = []
+    for preset in (sharp, soft):
+        block = _block([["Привет"]], start=0.5, preset=preset)
+        block.end += 1.0
+        layers.append(SL.make_layer(_plan([block], preset=preset), tmp_path, settings, 180,
+                                    frozenset({0}), frozenset()))
+    plain, blurred = layers
+    start = SL._js_round(0.5 * 30)
+    (_x, _y, a), (_x2, _y2, b) = _caption_tile(plain, start + 2), _caption_tile(blurred, start + 2)
+    assert b.shape[2] > a.shape[2], "размытое слово занимает больше места"
+    assert b[3].max() < a[3].max(), "и нигде не плотнее резкого"
+    assert b[3].sum() == pytest.approx(a[3].sum(), rel=0.05), "размытие не меняет количество краски"
+    done = start + SL.fade_frames(soft["animation"]["word_in_ms"], 30) + 1
+    (ax, ay, a), (bx, by, b) = _caption_tile(plain, done), _caption_tile(blurred, done)
+    assert (ax, ay) == (bx, by) and np.array_equal(a, b)
+
+
+@needs_skia
+def test_a_block_is_wiped_out_left_to_right(tmp_path):
+    """`block_out_sweep`: блок стоит на месте, первое слово гаснет раньше
+    последнего, к концу окна ухода не остаётся ничего."""
+    preset = _preset()
+    preset["animation"] = {**preset["animation"], "block_gap_ms": 60, "block_out_ms": 300,
+                           "block_out_sweep": 0.7, "word_blur_px": 0}
+    block = _block([["раз", "два", "три"]], start=0.5, step=0.2, preset=preset)
+    block.end += 1.0
+    layer = SL.make_layer(_plan([block], preset=preset), tmp_path, settings, 180,
+                          frozenset({0}), frozenset())
+    lay = layer._layout(0)
+    end = SL._js_round(block.end * 30)
+    out = SL.fade_frames(300, 30)
+    out_start = end - SL.fade_frames(60, 30) - out
+
+    def ink(frame):
+        tile = _caption_tile(layer, frame)
+        if tile is None:
+            return [0.0] * len(lay.words)
+        x0, _y0, planes = tile
+        cols = planes[3].sum(axis=0)
+        return [float(cols[max(0, int(w.x - x0)):int(w.x + w.width - x0)].sum()) for w in lay.words]
+
+    full = ink(out_start)
+    assert all(v > 0 for v in full)
+    mid = ink(out_start + out // 2)
+    assert mid[0] < 0.05 * full[0], "первое слово уже стёрто"
+    assert mid[2] == pytest.approx(full[2], rel=0.02), "последнее ещё стоит целиком и на месте"
+    assert _caption_tile(layer, out_start + out) is None
 
 
 @needs_skia

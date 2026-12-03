@@ -88,7 +88,7 @@
     "pop_scale": 1.0,
     "pop_ms": 180,
     "block_in_ms": 160,
-    "block_out_ms": 110,
+    "block_out_ms": 280,
     "block_gap_ms": 60,
     "block_in_zoom": 0.02,
     "block_shift_px": 16,
@@ -97,8 +97,10 @@
     "accent_scale": 2.4,
     "shout_scale": 2.6,
     "shout_rotate": 0.0,
-    "word_in_ms": 160,
+    "word_in_ms": 200,
     "word_rise_px": 12,
+    "word_blur_px": 12,
+    "block_out_sweep": 0.7,
     "broll_overshoot": 0.03
   },
   "grade": {

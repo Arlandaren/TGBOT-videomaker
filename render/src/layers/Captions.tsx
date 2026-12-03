@@ -493,10 +493,30 @@ const softShadow = (preset: Preset): string => {
   ].join(", ");
 };
 
-const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string }> = ({
+// Печать числа (`number_type_ms`): пределы длительности и уход курсора, мс.
+// Те же числа — в `skia_layer.py` (`TYPE_MIN_MS`, `TYPE_MAX_MS`, `TYPE_CURSOR_OUT_MS`).
+const TYPE_MIN_MS = 240;
+const TYPE_MAX_MS = 900;
+const TYPE_CURSOR_OUT_MS = 140;
+
+/** Рамка-курсор печати: размеры в пикселях от кегля слова, все целые. */
+const typeCursor = (size: number) => {
+  const width = Math.round(size * 0.5);
+  const stroke = Math.max(2, Math.round(size * 0.05));
+  return {
+    width,
+    height: 2 * Math.round(size * 0.43),
+    stroke,
+    arm: Math.max(stroke + 1, Math.round(width * 0.3)),
+    gap: Math.round(size * 0.08),
+  };
+};
+
+const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string; gone?: number }> = ({
   word,
   preset,
   neutral,
+  gone = 0,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -584,9 +604,34 @@ const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string }> = ({
   // Порог `MIN_ANIM_FRAMES` здесь не применяется, и это `fadeFrames`, а не
   // `animFrames`: восемь кадров — закон про ДВИЖЕНИЕ, а проявление эталона
   // втрое короче (см. комментарий у самого `fadeFrames`).
+  // Число ПЕЧАТАЕТСЯ (`number_type_ms`): открывается слева направо за
+  // рамкой-курсором из четырёх уголков, как «12 000 000 ₽» в образце «монтаж
+  // за 2000». Числом считается слово с двумя цифрами и больше. Такое слово не
+  // проявляется и не выезжает — его показывает сама печать.
+  const typeMs = animNum(a, "number_type_ms", 0);
+  const typed = typeMs > 0 && (word.text.match(/[0-9]/g) ?? []).length >= 2;
+  const typeFrames = typed
+    ? fadeFrames(Math.max(TYPE_MIN_MS, Math.min(TYPE_MAX_MS, typeMs * Array.from(word.text).length)), fps)
+    : 0;
+  const typedShare =
+    !typed || state === "ghost" ? 0 : Math.min(1, (framesSinceStart + 1) / typeFrames);
+  const cursorAlpha =
+    typed && state !== "ghost"
+      ? Math.min(1, (framesSinceStart + 1) / 2) *
+        (1 -
+          interpolate(
+            framesSinceStart,
+            [typeFrames, typeFrames + fadeFrames(TYPE_CURSOR_OUT_MS, fps)],
+            [0, 1],
+            { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+          )) *
+        (1 - gone)
+      : 0;
+
   const reveal = animNum(a, "word_in_ms", 0);
-  const revealed =
-    reveal > 0 && state !== "ghost"
+  const revealed = typed
+    ? 1
+    : reveal > 0 && state !== "ghost"
       ? interpolate(framesSinceStart, [0, fadeFrames(reveal, fps)], [0, 1], {
           extrapolateLeft: "clamp",
           extrapolateRight: "clamp",
@@ -595,7 +640,18 @@ const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string }> = ({
   // Ведём от ghost к цели, а не от нуля: у темы с видимым ghost (bold, 0.22)
   // слово уже стоит в кадре, и падать до нуля ему незачем — это читалось бы
   // как моргание, а не как проявление.
-  const opacity = preset.colors.ghost_opacity + (target - preset.colors.ghost_opacity) * revealed;
+  // `gone` — уход блока стиранием (`block_out_sweep`): доля, на которую это
+  // слово уже стёрто. Ноль всё время, пока блок стоит.
+  const opacity =
+    (preset.colors.ghost_opacity + (target - preset.colors.ghost_opacity) * revealed) * (1 - gone);
+
+  // Слово проявляется ИЗ РАСФОКУСА (`word_blur_px`) и в него же уходит при
+  // стирании. Образец — «монтаж за 2000»: строка не включается, а наводится на
+  // резкость. Только фильтр: метрику слова он не трогает, раскладка та же.
+  // Призрак (слово ещё не прозвучало) стоит резким — у тем с видимым призраком
+  // поле не включают.
+  const blurPx = motionPx(a, "word_blur_px", 0);
+  const blur = blurPx * Math.min(1, (state === "ghost" ? 0 : 1 - revealed) + gone);
 
   // Выезд слова снизу — только трансформом. Кегль и трекинг трогать нельзя:
   // ширины строк посчитал Python и сверяет с Chromium с точностью 2 px.
@@ -614,6 +670,73 @@ const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string }> = ({
         Math.sin(Math.PI * 2 * 3 * shakeT)
       : 0;
 
+  if (typed) {
+    // Печать: текст обрезан справа по доле `typedShare`, курсор стоит сразу за
+    // открытой частью. Обрезка — на внутреннем боксе, курсор — рядом с ним:
+    // иначе он обрезался бы вместе с текстом. Внешний бокс той же ширины, что
+    // у обычного слова: раскладку мерил Python.
+    const s = wordSize(word, preset);
+    const cur = typeCursor(s);
+    const corner = (h: "left" | "right", v: "top" | "bottom"): React.CSSProperties => ({
+      position: "absolute",
+      [h]: 0,
+      [v]: 0,
+      width: cur.arm,
+      height: cur.arm,
+      boxSizing: "border-box",
+      [`border${h === "left" ? "Left" : "Right"}`]: `${cur.stroke}px solid ${neutral}`,
+      [`border${v === "top" ? "Top" : "Bottom"}`]: `${cur.stroke}px solid ${neutral}`,
+    });
+    return (
+      <span
+        style={{
+          display: "inline-block",
+          position: "relative",
+          fontSize: s,
+          ...accentFontStyle(word, preset),
+          color,
+          transform: `translate(${shake.toFixed(2)}px, 0px) scale(${scale}) rotate(${rotate}deg)`,
+          transformOrigin: "center bottom",
+          willChange: "transform, opacity",
+        }}
+      >
+        <span
+          style={{
+            display: "inline-block",
+            opacity,
+            textShadow: softShadow(preset),
+            filter: blur > 0.01 ? `blur(${blur.toFixed(2)}px)` : undefined,
+            clipPath:
+              typedShare < 1
+                ? `inset(-100% ${((1 - typedShare) * 100).toFixed(3)}% -100% -100%)`
+                : undefined,
+          }}
+        >
+          {word.text}
+          {word.emoji ? <span style={{ textShadow: "none" }}> {word.emoji}</span> : null}
+        </span>
+        {cursorAlpha > 0 ? (
+          <span
+            style={{
+              position: "absolute",
+              left: `calc(${(typedShare * 100).toFixed(3)}% + ${cur.gap}px)`,
+              top: "50%",
+              marginTop: -cur.height / 2,
+              width: cur.width,
+              height: cur.height,
+              opacity: cursorAlpha,
+            }}
+          >
+            <span style={corner("left", "top")} />
+            <span style={corner("right", "top")} />
+            <span style={corner("left", "bottom")} />
+            <span style={corner("right", "bottom")} />
+          </span>
+        ) : null}
+      </span>
+    );
+  }
+
   return (
     <span
       style={{
@@ -626,6 +749,7 @@ const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string }> = ({
         transformOrigin: "center bottom",
         willChange: "transform, opacity",
         textShadow: softShadow(preset),
+        filter: blur > 0.01 ? `blur(${blur.toFixed(2)}px)` : undefined,
       }}
     >
       {word.text}
@@ -723,8 +847,33 @@ const Block: React.FC<{ block: PlanBlock; preset: Preset }> = ({ block, preset }
         });
   const disappear =
     outFrames === 0 ? 1 : leavesEarly ? 1 - fall : Math.pow(1 - easeOut(fall), falloff);
-  const presence = Math.min(appear, disappear);
+  // Уход стиранием (`block_out_sweep`): блок не гаснет целиком и никуда не
+  // едет, а стирается слева направо — слова по очереди уходят в расфокус, как
+  // в образце «монтаж за 2000». Только у темы с паузой между блоками: при
+  // нахлёсте уходящий блок обязан освободить место приходящему, и стоять на
+  // нём он не может. Стекло, плашка списка, титр и блок за головой уходят
+  // по-старому: у них есть подложка или маска, которые по словам не стереть.
+  const sweepShare = Math.max(0, Math.min(0.9, animNum(a, "block_out_sweep", 0)));
+  const plainBlock =
+    !(preset.panel.enabled && (block as PlanBlock).panel === true) &&
+    !(block as PlanBlock).pill &&
+    !(block as PlanBlock).title_card &&
+    !(block as PlanBlock).behind;
+  const sweeps = leavesEarly && sweepShare > 0 && outFrames > 0 && plainBlock;
+  const presence = sweeps ? (fall >= 1 ? 0 : appear) : Math.min(appear, disappear);
   if (presence <= 0) return null;
+  const wordCount = block.lines.reduce((n, line) => n + line.length, 0);
+  /** Насколько стёрто слово с порядковым номером `k` (в порядке чтения). */
+  const goneOf = (k: number): number => {
+    if (!sweeps) return 0;
+    const delay = wordCount > 1 ? (sweepShare * k) / (wordCount - 1) : 0;
+    return Math.max(0, Math.min(1, (fall - delay) / (1 - sweepShare)));
+  };
+  const lineOffsets: number[] = [];
+  block.lines.reduce((n, line) => {
+    lineOffsets.push(n);
+    return n + line.length;
+  }, 0);
 
   const p = preset.panel;
   const shift = motionPx(a, "block_shift_px", Math.round(preset.font.size * 0.28));
@@ -750,8 +899,8 @@ const Block: React.FC<{ block: PlanBlock; preset: Preset }> = ({ block, preset }
         block.rect ? block.rect.height : 0,
       );
   const leaveDir = block.position === "top" ? -1 : 1;
-  const offsetY = (1 - appear) * shift + (1 - disappear) * leave * leaveDir;
-  const leaveScale = animNum(a, "block_leave_scale", 0.9);
+  const offsetY = (1 - appear) * shift + (sweeps ? 0 : (1 - disappear) * leave * leaveDir);
+  const leaveScale = sweeps ? 1 : animNum(a, "block_leave_scale", 0.9);
   // Наезд на входе был константой в компоненте — теперь число темы (С4): у
   // эталона ширина слова с первого же видимого кадра финальная, масштабной
   // анимации нет вовсе.
@@ -783,7 +932,7 @@ const Block: React.FC<{ block: PlanBlock; preset: Preset }> = ({ block, preset }
   const glassFill = {
     backgroundColor: glass ? rgba(p.glass_color, p.glass_opacity) : "transparent",
     backgroundImage: p.enabled
-      ? `linear-gradient(${rgba(p.color, look.panelOpacity)}, ${rgba(p.color, look.panelOpacity)})`
+      ? `linear-gradient(${rgba(p.color, look.panelOpacity * (sweeps ? 1 - fall : 1))}, ${rgba(p.color, look.panelOpacity * (sweeps ? 1 - fall : 1))})`
       : undefined,
     backdropFilter: glass && p.blur > 0 ? `blur(${p.blur}px) saturate(1.4)` : undefined,
     WebkitBackdropFilter: glass && p.blur > 0 ? `blur(${p.blur}px) saturate(1.4)` : undefined,
@@ -914,7 +1063,12 @@ const Block: React.FC<{ block: PlanBlock; preset: Preset }> = ({ block, preset }
           {line.map((word, wi) => (
             <React.Fragment key={word.word_idx}>
               {wi > 0 ? <span style={gapStyle(line, preset)}>{" "}</span> : null}
-              <Word word={word} preset={preset} neutral={look.text} />
+              <Word
+                word={word}
+                preset={preset}
+                neutral={look.text}
+                gone={goneOf(lineOffsets[li] + wi)}
+              />
             </React.Fragment>
           ))}
         </div>

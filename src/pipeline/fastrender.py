@@ -214,6 +214,8 @@ def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int,
     Burns) и графика (`Overlays.tsx`) — тоже целиком: их анимации здесь не
     разбираются, и это сознательный запас.
     """
+    from src.pipeline import skia_layer as SL  # только формулы: Skia тут не нужна
+
     fps = plan.fps
     a = plan.preset.get("animation") or {}
 
@@ -255,7 +257,12 @@ def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int,
         span(e + tail, e + tail)  # конец окна видимости блока
         for w in b.words:
             ws, we = _js_round(w.start * fps), _js_round(w.end * fps)
-            span(ws, ws + (shout_window if w.emphasis == "shout" else word_window))
+            window = shout_window if w.emphasis == "shout" else word_window
+            if SL.is_typed(a, w.text):
+                # Печать числа и уход рамки-курсора (`number_type_ms`).
+                window = max(window, SL.type_frames(a, w.text, fps)
+                             + _fade_frames(SL.TYPE_CURSOR_OUT_MS, fps))
+            span(ws, ws + window)
             span(we, we + 1)  # «звучит» → «прозвучало»
 
     visuals = plan.meta.get("visuals") or {}

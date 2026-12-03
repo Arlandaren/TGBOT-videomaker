@@ -1052,6 +1052,63 @@ def word_sprite(fonts: _Fonts, preset: dict[str, Any], box: _WordBox, color: str
     return Sprite(_to_u8(out), -reach, -reach, 1.0)
 
 
+def blur_sprite(sprite: Sprite, radius: float) -> Sprite:
+    """Спрайт в расфокусе, как CSS `filter: blur(radius)` на слове: гаусс с
+    σ = radius по готовому растру вместе с тенью. Поле вокруг — три сигмы.
+    Y'CbCrA с умноженной альфой линейны, поэтому размывать можно прямо их."""
+    import cv2
+
+    sigma = radius * sprite.density
+    pad = max(1, math.ceil(sigma * 3))
+    wide = cv2.copyMakeBorder(sprite.pixels, pad, pad, pad, pad, cv2.BORDER_CONSTANT,
+                              value=(0, 0, 0, 0))
+    soft = cv2.GaussianBlur(wide, (0, 0), sigma, borderType=cv2.BORDER_CONSTANT)
+    return Sprite(np.ascontiguousarray(soft), sprite.ox - pad / sprite.density,
+                  sprite.oy - pad / sprite.density, sprite.density)
+
+
+BLUR_STEP = 0.5  # шаг радиуса расфокуса, px: у каждого шага свой спрайт в кеше
+
+# Печать числа (`number_type_ms`, см. `Word` в `Captions.tsx`), мс.
+TYPE_MIN_MS = 240
+TYPE_MAX_MS = 900
+TYPE_CURSOR_OUT_MS = 140
+
+
+def is_typed(a: dict[str, Any], text: str) -> bool:
+    """Слово, которое печатается: тема просит и в слове две цифры и больше."""
+    return anim_num(a, "number_type_ms", 0) > 0 and sum(c in "0123456789" for c in text) >= 2
+
+
+def type_frames(a: dict[str, Any], text: str, fps: float) -> int:
+    ms = anim_num(a, "number_type_ms", 0) * len(text)
+    return fade_frames(max(TYPE_MIN_MS, min(TYPE_MAX_MS, ms)), fps)
+
+
+def type_cursor(size: float) -> dict[str, int]:
+    """`typeCursor` из `Captions.tsx`: размеры рамки-курсора от кегля слова."""
+    width = _js_round(size * 0.5)
+    stroke = max(2, _js_round(size * 0.05))
+    return {"width": width, "height": 2 * _js_round(size * 0.43), "stroke": stroke,
+            "arm": max(stroke + 1, _js_round(width * 0.3)), "gap": _js_round(size * 0.08)}
+
+
+def cursor_sprite(size: float, color: str) -> Sprite:
+    """Рамка-курсор: четыре уголка цветом текста, без тени."""
+    c = type_cursor(size)
+    w, h, t, arm = c["width"], c["height"], c["stroke"], c["arm"]
+    mask = np.zeros((h, w), dtype=np.float32)
+    for ys in (slice(0, arm), slice(h - arm, h)):
+        for xs in (slice(0, arm), slice(w - arm, w)):
+            horizontal = slice(0, t) if ys.start == 0 else slice(h - t, h)
+            vertical = slice(0, t) if xs.start == 0 else slice(w - t, w)
+            mask[horizontal, xs] = 1
+            mask[ys, vertical] = 1
+    r, g, b = _channels(color)
+    out = np.empty((h, w, 4), dtype=np.float32)
+    out[..., 0], out[..., 1], out[..., 2], out[..., 3] = mask * r, mask * g, mask * b, mask
+    return Sprite(_to_u8(out), 0.0, 0.0, 1.0)
+
 STICKER_DENSITY = 1.5  # `Overlays.tsx`: плотность канвы стикера
 
 
@@ -1630,7 +1687,11 @@ class SkiaLayer:
             disappear = 1 - fall
         else:
             disappear = (1 - ease_out(fall)) ** falloff
-        presence = min(appear, disappear)
+        # Уход стиранием (`block_out_sweep`, см. `Captions.tsx`): блок стоит, слова
+        # по очереди уходят в расфокус. Только с паузой между блоками.
+        share = min(0.9, max(0.0, anim_num(a, "block_out_sweep", 0)))
+        sweeps = leaves_early and share > 0 and out_frames > 0
+        presence = (0.0 if fall >= 1 else appear) if sweeps else min(appear, disappear)
         if presence <= 0:
             return
         fs = float(preset["font"]["size"])
@@ -1638,8 +1699,8 @@ class SkiaLayer:
         leave_px = anim_num(a, "block_leave_px", _js_round(fs * 0.73))
         leave = leave_px if leaves_early else max(leave_px, lay.height)
         direction = -1 if lay.block.position == "top" else 1
-        offset_y = (1 - appear) * shift + (1 - disappear) * leave * direction
-        leave_scale = anim_num(a, "block_leave_scale", 0.9)
+        offset_y = (1 - appear) * shift + (0.0 if sweeps else (1 - disappear) * leave * direction)
+        leave_scale = 1.0 if sweeps else anim_num(a, "block_leave_scale", 0.9)
         in_zoom = anim_num(a, "block_in_zoom", 0.035)
         zoom = (1 - in_zoom + appear * in_zoom) * (leave_scale + (1 - leave_scale) * disappear)
 
@@ -1662,12 +1723,17 @@ class SkiaLayer:
                 lay.width, lay.height, float(panel.get("radius") or 0), panel["color"],
                 lay.panel_opacity))
             if sprite is not None:
-                ops.append(_Op(sprite, bm @ _t(lay.x, lay.y), 1.0, group))
+                ops.append(_Op(sprite, bm @ _t(lay.x, lay.y), (1 - fall) if sweeps else 1.0, group))
+        count = len(lay.words)
         for wi, box in enumerate(lay.words):
-            self._word_op(lay, wi, box, frame, bm, a, group, ops)
+            gone = 0.0
+            if sweeps:
+                delay = share * wi / (count - 1) if count > 1 else 0.0
+                gone = _clamp01((fall - delay) / (1 - share))
+            self._word_op(lay, wi, box, frame, bm, a, group, ops, gone)
 
     def _word_op(self, lay: _BlockLayout, wi: int, box: _WordBox, frame: int, bm: np.ndarray,
-                 a: dict[str, Any], group: int, ops: list[_Op]) -> None:
+                 a: dict[str, Any], group: int, ops: list[_Op], gone: float = 0.0) -> None:
         fps = self.fps
         w = box.word
         ws = _js_round(w.start * fps)
@@ -1693,10 +1759,15 @@ class SkiaLayer:
         target = 1.0 if state == "active" else (
             float(colors["past_opacity"]) if state == "past" else ghost)
         reveal = anim_num(a, "word_in_ms", 0)
-        revealed = _ramp(since, 0, fade_frames(reveal, fps)) if reveal > 0 and spoken else 1.0
-        opacity = ghost + (target - ghost) * revealed
+        typed = is_typed(a, w.text)
+        if typed:
+            revealed = 1.0  # число показывает сама печать: ни проявления, ни подъёма
+        else:
+            revealed = _ramp(since, 0, fade_frames(reveal, fps)) if reveal > 0 and spoken else 1.0
+        opacity = (ghost + (target - ghost) * revealed) * (1 - gone)
         if opacity <= 0:
             return
+        blur = anim_num(a, "word_blur_px", 0) * min(1.0, ((1 - revealed) if spoken else 0.0) + gone)
         rise = anim_num(a, "word_rise_px", 0) * (1 - revealed)
         shake = 0.0
         shake_t = since / max(MIN_ANIM_FRAMES, _js_round(0.36 * fps))
@@ -1707,10 +1778,37 @@ class SkiaLayer:
                               lambda: word_sprite(self.fonts, lay.preset, box, color))
         if sprite is None:
             return
+        if blur > 0.01:
+            step = max(1, _js_round(blur / BLUR_STEP))
+            base = sprite
+            sprite = self._sprite(("w", lay.index, wi, color, step),
+                                  lambda: blur_sprite(base, step * BLUR_STEP))
         # translate(shake, rise) scale(s) rotate(r) от середины низа бокса слова.
         ox, oy = box.x + box.width / 2, box.top + box.height
-        m = (bm @ _t(ox + shake, oy + rise) @ _s(scale) @ _r(rotate)
-             @ _t(box.x - ox, box.top - oy))
+        own = bm @ _t(ox + shake, oy + rise) @ _s(scale) @ _r(rotate)
+        m = own @ _t(box.x - ox, box.top - oy)
+        if typed and spoken:
+            span = type_frames(a, w.text, fps)
+            share = min(1.0, (since + 1) / span)
+            if share < 1:
+                # `clip-path: inset(... (1 - share) ...)` — правый край по боксу слова.
+                cut = _js_round((share * box.width - sprite.ox) * sprite.density)
+                if cut <= 0:
+                    return
+                sprite = Sprite(np.ascontiguousarray(sprite.pixels[:, :cut]), sprite.ox, sprite.oy,
+                                sprite.density)
+            ops.append(_Op(sprite, m, opacity, group))
+            cursor = (min(1.0, (since + 1) / 2)
+                      * (1 - _ramp(since, span, span + fade_frames(TYPE_CURSOR_OUT_MS, fps)))
+                      * (1 - gone))
+            if cursor > 0:
+                c = type_cursor(box.size)
+                mark = self._sprite(("w", lay.index, wi, lay.neutral, "cursor"),
+                                    lambda: cursor_sprite(box.size, lay.neutral))
+                at = _t(share * box.width + c["gap"] - box.width / 2,
+                        -box.height / 2 - c["height"] / 2)
+                ops.append(_Op(mark, own @ at, cursor, group))
+            return
         ops.append(_Op(sprite, m, opacity, group))
 
 

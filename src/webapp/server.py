@@ -568,6 +568,7 @@ async def bootstrap(request: web.Request) -> web.Response:
             "motion": {
                 "word_in_ms": p.animation.word_in_ms,
                 "word_rise_em": round(p.animation.word_rise_px / max(1, p.font.size), 3),
+                "word_blur_em": round(p.animation.word_blur_px / max(1, p.font.size), 3),
             },
         }
         for name, p in loaded

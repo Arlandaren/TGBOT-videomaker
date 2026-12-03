@@ -675,9 +675,11 @@ html.is-sub .topbar__logo { display: none; }
 .cap-word {
   opacity: 0;
   transform: translateY(var(--cap-rise, 0px));
-  transition: opacity var(--cap-in, 130ms) linear, transform var(--cap-in, 130ms) ease-out;
+  filter: blur(var(--cap-blur, 0px));
+  transition: opacity var(--cap-in, 130ms) linear, transform var(--cap-in, 130ms) ease-out,
+    filter var(--cap-in, 130ms) linear;
 }
-.cap-word.on { opacity: 1; transform: translateY(0); }
+.cap-word.on { opacity: 1; transform: translateY(0); filter: blur(0); }
 
 .preview__tag {
   position: absolute; left: 12px; bottom: 12px; z-index: 2;

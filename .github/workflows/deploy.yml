@@ -148,7 +148,29 @@ jobs:
             IdentitiesOnly yes
             StrictHostKeyChecking yes
             ServerAliveInterval 30
+          # Второй воркер (deploy/README.md): тот же ключ, другой сервер.
+          Host orange
+            HostName 77.216.6.4
+            User developer
+            IdentityFile ~/.ssh/deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+            ConnectTimeout 30
           EOF
 
       - name: Выкладка
         run: deploy/update.sh
+
+      # Второй воркер — на чужом сервере, который перезагружают без спроса.
+      # Его недоступность не должна валить выкладку: главный сервер уже
+      # обновлён и работает один. Отставший воркер задач не возьмёт — перед
+      # стартом он сверяет свой коммит с главным (deploy/worker-node/precheck.sh),
+      # а уже запущенный на старом коде здесь останавливается.
+      - name: Выкладка на второй воркер
+        continue-on-error: true
+        run: |
+          DEPLOY_ROLE=worker DEPLOY_HOST=orange deploy/update.sh && exit 0
+          echo "::warning::второй воркер не обновлён — останавливаю его, ролики монтирует главный сервер"
+          ssh orange 'systemctl --user stop reelbot-worker' || echo "::warning::второй воркер недоступен"
+          exit 1

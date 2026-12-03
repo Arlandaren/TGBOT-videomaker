@@ -9,6 +9,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import mimetypes
+import os
+import subprocess
+import tempfile
+import time
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -210,9 +214,109 @@ class LocalStorage(Storage):
         return self.root.is_dir()
 
 
+class RemoteStorage(LocalStorage):
+    """Хранилище второго воркера: настоящие файлы лежат на главном сервере.
+
+    Бот, Mini App и первый воркер живут на главном сервере и держат файлы в
+    папке (`LocalStorage`). Воркер на другой машине этой папки не видит, поэтому
+    ходит за файлами по rsync поверх ssh: исходник скачивает перед монтажом,
+    готовый ролик отдаёт обратно. Своя папка (`storage_dir`) у него — только
+    копия уже перевезённого: повторная сборка того же исходника (другая тема,
+    версия из редактора) второй раз 200 МБ через океан не качает — rsync
+    сверяет размер и время и выходит.
+
+    Адрес — `STORAGE_REMOTE` в окружении службы: то, к чему дописывается ключ.
+    `reelbot-main:` — когда ключ ssh на главном сервере заперт в папку
+    хранилища через `rrsync` (так стоит в проде, `deploy/README.md`), или
+    `хост:/путь/к/storage/` без запора.
+
+    Только rsync, без `ssh хост команда`: запертый ключ команд не выполняет.
+    rsync пишет во временный файл и переименовывает, так что читатель на
+    главном сервере недописанный ролик не увидит — как и у `LocalStorage`.
+    """
+
+    TRIES = 4
+    # rsync: 23 — часть файлов не передана (в нашем случае одного файла — «нет
+    # такого»), 12/30/35/255 — обрыв связи, их и повторяем.
+    MISSING = 23
+
+    def __init__(self, cfg: Settings | None = None, remote: str | None = None) -> None:
+        super().__init__(cfg)
+        remote = (remote if remote is not None else os.environ.get("STORAGE_REMOTE", "")).strip()
+        if not remote:
+            raise ValueError("RemoteStorage без адреса: задайте STORAGE_REMOTE")
+        self.remote = remote if remote.endswith((":", "/")) else remote + "/"
+
+    # ------------------------------------------------------------------ rsync
+    def _rsync(self, *args: str, cwd: Path | None = None) -> int:
+        """Код выхода rsync; обрыв связи повторяется, остальное возвращается."""
+        cmd = ["rsync", "--timeout=120", "--partial-dir=.rsync-partial", *args]
+        code, err = 0, ""
+        for attempt in range(1, self.TRIES + 1):
+            done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace")
+            code, err = done.returncode, done.stderr.strip()
+            if code in (0, self.MISSING, 24):
+                return code
+            # `rrsync` на той стороне про отсутствующий файл говорит сам и рвёт
+            # соединение (код 12, как при обрыве связи) — это не сеть.
+            if "No such file or directory" in err:
+                return self.MISSING
+            log.warning("rsync, попытка %d из %d: код %d: %s", attempt, self.TRIES, code, err[-300:])
+            if attempt < self.TRIES:
+                time.sleep(3 * attempt)
+        raise OSError(f"хранилище главного сервера недоступно: rsync код {code}: {err[-300:]}")
+
+    def ensure_bucket(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def upload_sync(self, path: str | Path, key: str, *, content_type: str | None = None) -> str:
+        super().upload_sync(path, key, content_type=content_type)
+        # `-R` с точкой в пути: на той стороне создаются папки ключа
+        # (`results/2026/12/03/<задача>/`), а не только сам файл.
+        code = self._rsync("-tR", f"./{key}", self.remote, cwd=self.root)
+        if code != 0:
+            raise OSError(f"файл {key} не доехал до главного сервера: rsync код {code}")
+        return key
+
+    def download_sync(self, key: str, path: str | Path) -> Path:
+        cached = self._path(key)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        code = self._rsync("-t", self.remote + key, str(cached))
+        if code != 0:
+            raise FileNotFoundError(f"в хранилище нет {key}")
+        return super().download_sync(key, path)
+
+    def exists_sync(self, key: str) -> bool:
+        self._path(key)  # ключ с «../» отсекается до сети
+        return self._rsync("--list-only", self.remote + key) == 0
+
+    def delete_sync(self, key: str) -> None:
+        super().delete_sync(key)
+        # Удаление одного файла средствами rsync: пустая папка-источник, из
+        # правил — только это имя; всё остальное в папке фильтр защищает.
+        folder, _, name = key.rpartition("/")
+        with tempfile.TemporaryDirectory() as empty:
+            self._rsync(
+                "-r", "--delete", f"--include=/{name}", "--exclude=*",
+                empty + "/", self.remote + (folder + "/" if folder else ""),
+            )
+
+    # `delete_older_than_sync` унаследован и чистит только здешнюю копию:
+    # сроки хранения на главном сервере держит его собственный уборщик.
+
+    async def healthy(self) -> bool:
+        return self.root.is_dir()
+
+
 def make_storage(cfg: Settings | None = None) -> Storage:
     cfg = cfg or default_settings
-    return LocalStorage(cfg) if cfg.storage_backend == "local" else Storage(cfg)
+    if cfg.storage_backend != "local":
+        return Storage(cfg)
+    # Адрес главного сервера — в окружении службы, а не в `.env`: `.env` у
+    # второго воркера — копия главного, а отличия лежат в его службе.
+    if os.environ.get("STORAGE_REMOTE", "").strip():
+        return RemoteStorage(cfg)
+    return LocalStorage(cfg)
 
 
 storage = make_storage()

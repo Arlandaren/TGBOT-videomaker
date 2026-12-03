@@ -1,0 +1,25 @@
+[Unit]
+Description=ReelBot — второй воркер монтажа (очередь и файлы — на главном сервере)
+After=reelbot-link.service
+Wants=reelbot-link.service
+
+[Service]
+WorkingDirectory=%h/reelbot
+Environment=PATH=%h/reelbot-runtime/bin:%h/reelbot-runtime/venv/bin:%h/.nvm/versions/node/v20.20.2/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LD_LIBRARY_PATH=%h/reelbot-runtime/sys/usr/lib/x86_64-linux-gnu
+Environment=HF_HOME=%h/reelbot-runtime/hf
+Environment=PYTHONUNBUFFERED=1
+# Файлы лежат на главном сервере: исходник и готовый ролик ездят rsync'ом
+# (src/storage/s3.py, RemoteStorage). Ключ ssh там заперт в папку хранилища.
+Environment=STORAGE_REMOTE=reelbot-main:
+# Не стартует, пока нет связи или код здесь не тот же, что на главном сервере.
+ExecStartPre=%h/reelbot/deploy/worker-node/precheck.sh
+ExecStart=%h/reelbot-runtime/venv/bin/python -m arq src.worker.tasks.WorkerSettings
+Restart=always
+RestartSec=15
+CPUQuota=300%
+MemoryMax=4G
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

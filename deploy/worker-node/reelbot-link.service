@@ -1,0 +1,21 @@
+[Unit]
+Description=ReelBot — связь второго воркера с главным сервером (Redis и Postgres через ssh)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Очередь и база главного сервера слушают только 127.0.0.1. Туннель кладёт их
+# на те же порты здесь, поэтому `.env` у второго воркера — копия главного.
+# `reelbot-main` — запись в ~/.ssh/config этого сервера (deploy/README.md).
+# ControlPath=none: туннель не делит соединение с rsync хранилища — иначе
+# перезапуск туннеля рвал бы идущую перекачку ролика.
+ExecStart=/usr/bin/ssh -N \
+  -o ControlMaster=no -o ControlPath=none \
+  -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+  -L 127.0.0.1:6390:127.0.0.1:6390 -L 127.0.0.1:5439:127.0.0.1:5439 reelbot-main
+Restart=always
+RestartSec=5
+MemoryMax=64M
+
+[Install]
+WantedBy=default.target

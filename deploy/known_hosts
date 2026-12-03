@@ -1,3 +1,5 @@
 # Ключ хоста сервера: CI сверяет его, а не верит первому ответу (ssh-keyscan в
 # пайплайне подставил бы любой хост, который ответит по этому адресу).
 77.216.149.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJRD+i/HX5f8hwu2/SfMgU1Nb9B80F1WyvkJL/SgFVQ4
+# Второй воркер (deploy/README.md, «Второй воркер»).
+77.216.6.4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPoAZ2K8kVFSU0PZFGFvWAkbgrbLYzANBLjcjX+LDplI

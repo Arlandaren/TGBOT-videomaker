@@ -649,12 +649,12 @@ def test_a_long_block_called_a_poster_is_quieted_without_a_retry():
     (`BLOCK_POSTER_MAX_WORDS`), и ретрай к ней ничего не добавит. Акцент при
     этом снимается вместе с регистром.
     """
-    ws = mk([(f"сл{i}", i * 0.4, i * 0.4 + 0.3) for i in range(7)])
+    ws = mk([(f"сл{i}", i * 0.4, i * 0.4 + 0.3) for i in range(8)])
     plan = {
         "hook_end_word": None,
         "drop_words": [],
         "blocks": [
-            {"words": list(range(7)), "register": "poster", "accent_word": 2,
+            {"words": list(range(8)), "register": "poster", "accent_word": 2,
              "accent": "accent", "position": "top", "follow_face": False},
         ],
     }
@@ -690,16 +690,16 @@ def test_a_plan_without_the_register_field_falls_back_to_length():
     Схема `direct` поле требует, но план может приехать и мимо неё (ручная
     правка, чужой инструмент). Терять из-за этого раскадровку нельзя.
     """
-    ws = mk([(f"сл{i}", i * 0.4, i * 0.4 + 0.3) for i in range(9)])
+    ws = mk([(f"сл{i}", i * 0.4, i * 0.4 + 0.3) for i in range(11)])
     plan = {
         "hook_end_word": None,
         "drop_words": [],
         "blocks": [
             {"words": [0, 1, 2]},
-            {"words": list(range(3, 9)), "position": "top"},
+            {"words": list(range(3, 11)), "position": "top"},
         ],
     }
-    edl = edl_from_plan(ws, 4.5, plan, cfg=cfg())
+    edl = edl_from_plan(ws, 5.5, plan, cfg=cfg())
     assert validate_edl(edl) == []
     assert [b.quiet for b in edl.captions] == [None, True]
     # Короткий блок остался плакатом и золото получил (С3), длинный — тихий.

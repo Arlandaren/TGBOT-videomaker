@@ -863,23 +863,32 @@ def settle_lists(captions: list[CaptionBlock], by_idx: dict[int, Word]) -> None:
 
 # --------------------------------------------------------------------------- спокойные субтитры
 
-# Сколько секунд речи должно набраться в блоке, чтобы его успели прочитать.
-# Замер по восьми живым роликам (03.12.2026): половина блоков стояла на экране
-# меньше секунды, четверть — меньше 0.7 с (до 0.2 с), и субтитры «мелькали».
-# Блок короче этого порога склеивается с соседом по фразе.
-STEADY_MIN_SECONDS = 1.3
-# Потолок длины склеенного блока в знаках: две строки плаката.
-STEADY_MAX_CHARS = 36
+# Сколько слов в блоке. Просьба пользователя (03.12.2026, вторая правка в тот
+# же день): «сделай 6-7 слов в блоке и уменьши кегль». До неё блоки были по 3-5
+# слов и стояли на экране около секунды — субтитры «мелькали».
+STEADY_MAX_WORDS = BLOCK_POSTER_MAX_WORDS
+# Потолок длины блока в знаках: длиннее — строка ужимается до нечитаемой.
+STEADY_MAX_CHARS = 48
+# Кегль блока — «мелкий» размер сцены из редактора (`render_plan.BLOCK_SIZE_SCALE`,
+# 0.8 от кегля темы). Человек в редакторе может вернуть сцене обычный.
+STEADY_SIZE = "s"
+# Запятая и её родня: рез после них лучше, чем посреди оборота.
+STEADY_SOFT_MARKS = (",", ";", ":", "—", "–")
 
 
 def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
     """Субтитры стоят на одном месте и не мелькают. Правит лист на месте.
 
     Просьба пользователя (03.12.2026): субтитры слишком быстро появляются и
-    пропадают и постоянно меняют положение — оставить стандартно, снизу.
-    Поэтому у листа, который отдаёт режиссёр (`direct`), все блоки — плакаты
-    внизу кадра: тихий регистр наверху, привязка к голове и стопка плашек
-    списка разжалованы в обычные блоки, а короткие блоки склеены с соседями.
+    пропадают и постоянно меняют положение — оставить стандартно, снизу, по
+    6-7 слов в блоке и кеглем поменьше. Поэтому у листа, который отдаёт
+    режиссёр (`direct`), все блоки — плакаты внизу кадра: тихий регистр
+    наверху, привязка к голове и стопка плашек списка разжалованы в обычные
+    блоки, а слова пересобраны в блоки подлиннее.
+
+    Пересборка идёт внутри связной речи (до паузы `sub_gap_split`): кусок
+    делится на равные блоки не длиннее `STEADY_MAX_WORDS`, а рез сдвигается на
+    слово, если рядом конец предложения, запятая или граница блока режиссёра.
 
     Позиция ставится ЯВНО (`bottom`, а не `auto`): явную позицию план не
     двигает ни ритмом, ни уклонением от картинки (`render_plan`), а человек в
@@ -887,83 +896,91 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
     """
     cfg = cfg or default_settings
     by_idx = {w.idx: w for w in edl.words}
+    flat = [(cw.model_copy(), bi) for bi, b in enumerate(edl.captions) for cw in b.words]
 
-    def plain(words: list[CaptionWord], src: CaptionBlock) -> CaptionBlock:
-        block = CaptionBlock(
-            words=words,
-            position="bottom",
-            quiet=False,
-            layout=src.layout,
-            panel=src.panel and not src.quiet_register() and not src.item,
-            size=src.size,
-        )
-        block.emoji = src.emoji if block.panel else None
-        return block
+    runs: list[list[tuple[CaptionWord, int]]] = []
+    for item in flat:
+        word = by_idx[item[0].word_idx]
+        if runs and word.start - by_idx[runs[-1][-1][0].word_idx].end <= cfg.sub_gap_split:
+            runs[-1].append(item)
+        else:
+            runs.append([item])
 
-    def crown(block: CaptionBlock) -> None:
-        """Ровно одно главное слово: сильнейшее из названных, иначе `lead_word`."""
-        named = [cw for cw in block.words if cw.emphasis != Emphasis.NONE]
-        keep = next((cw for cw in named if cw.emphasis == Emphasis.SHOUT), None) or (
-            named[0] if named else None
-        )
-        lead = keep.word_idx if keep else lead_word([cw.word_idx for cw in block.words], by_idx)
-        for cw in block.words:
-            if cw.word_idx != lead:
-                cw.emphasis = Emphasis.NONE
-            elif cw.emphasis == Emphasis.NONE:
-                cw.emphasis = Emphasis.ACCENT
+    def rank(run: list[tuple[CaptionWord, int]], c: int) -> int:
+        """Насколько хорош рез перед словом `c`: 0 — после конца предложения."""
+        before = by_idx[run[c - 1][0].word_idx].text.rstrip()
+        if SENTENCE_END.search(before):
+            return 0
+        if before.endswith(STEADY_SOFT_MARKS) or run[c - 1][1] != run[c][1]:
+            return 1
+        return 2
+
+    def chunks(run: list[tuple[CaptionWord, int]], parts: int) -> list[list[tuple[CaptionWord, int]]]:
+        n = len(run)
+        cuts = [0]
+        for k in range(1, parts):
+            ideal = round(k * n / parts)
+            options = [
+                (rank(run, c), abs(c - ideal), c)
+                for c in (ideal, ideal - 1, ideal + 1)
+                if cuts[-1] < c < n
+                and c - cuts[-1] <= STEADY_MAX_WORDS
+                and n - c <= (parts - k) * STEADY_MAX_WORDS
+            ]
+            cuts.append(min(options)[2] if options else max(cuts[-1] + 1, min(ideal, n - 1)))
+        cuts.append(n)
+        return [run[a:b] for a, b in zip(cuts, cuts[1:]) if b > a]
+
+    def chars(chunk: list[tuple[CaptionWord, int]]) -> int:
+        return sum(len(by_idx[cw.word_idx].text) + 1 for cw, _ in chunk) - 1
 
     out: list[CaptionBlock] = []
-    for src in edl.captions:
-        words = [cw.model_copy() for cw in src.words]
-        if len(words) <= BLOCK_POSTER_MAX_WORDS:
-            out.append(plain(words, src))
-            continue
-        # Длинный (тихий) блок кеглем плаката в кадр не встаёт — режем поровну.
-        parts = math.ceil(len(words) / max(1, min(cfg.sub_max_words, BLOCK_POSTER_MAX_WORDS)))
-        size = math.ceil(len(words) / parts)
-        out.extend(plain(words[k : k + size], src) for k in range(0, len(words), size))
+    panelled: set[int] = set()
+    for run in runs:
+        parts = math.ceil(len(run) / STEADY_MAX_WORDS)
+        split = chunks(run, parts)
+        while parts < len(run) and any(
+            chars(c) > STEADY_MAX_CHARS or len(c) > STEADY_MAX_WORDS for c in split
+        ):
+            parts += 1
+            split = chunks(run, parts)
+        for chunk in split:
+            owners = [bi for _, bi in chunk]
+            src_i = max(dict.fromkeys(owners), key=owners.count)
+            src = edl.captions[src_i]
+            # Стекло остаётся у одного блока на каждый блок режиссёра: потолок
+            # `PANEL_MAX` уже выдержан, и размножать плашку нельзя.
+            glass = (
+                src.panel and not src.quiet_register() and not src.item and src_i not in panelled
+            )
+            if glass:
+                panelled.add(src_i)
+            block = CaptionBlock(
+                words=[cw for cw, _ in chunk],
+                position="bottom",
+                quiet=False,
+                layout=src.layout,
+                panel=glass,
+                emoji=src.emoji if glass else None,
+                size=STEADY_SIZE,
+            )
+            # Ровно одно главное слово: сильнейшее из названных, иначе `lead_word`.
+            named = [cw for cw in block.words if cw.emphasis != Emphasis.NONE]
+            keep = next((cw for cw in named if cw.emphasis == Emphasis.SHOUT), None) or (
+                named[0] if named else None
+            )
+            lead = (
+                keep.word_idx
+                if keep
+                else lead_word([cw.word_idx for cw in block.words], by_idx)
+            )
+            for cw in block.words:
+                if cw.word_idx != lead:
+                    cw.emphasis = Emphasis.NONE
+                elif cw.emphasis == Emphasis.NONE:
+                    cw.emphasis = Emphasis.ACCENT
+            out.append(block)
 
-    def first(b: CaptionBlock) -> Word:
-        return by_idx[b.words[0].word_idx]
-
-    def last(b: CaptionBlock) -> Word:
-        return by_idx[b.words[-1].word_idx]
-
-    def chars(*blocks: CaptionBlock) -> int:
-        return sum(len(by_idx[cw.word_idx].text) + 1 for b in blocks for cw in b.words) - 1
-
-    i = 0
-    while i < len(out):
-        block = out[i]
-        if last(block).end - first(block).start >= STEADY_MIN_SECONDS:
-            i += 1
-            continue
-        options: list[tuple[bool, float, int]] = []
-        for j in (i - 1, i + 1):
-            if not 0 <= j < len(out):
-                continue
-            a, b = (out[j], block) if j < i else (block, out[j])
-            gap = first(b).start - last(a).end
-            if (
-                gap > cfg.sub_gap_split
-                or len(a.words) + len(b.words) > BLOCK_POSTER_MAX_WORDS
-                or chars(a, b) > STEADY_MAX_CHARS
-            ):
-                continue
-            # Через конец предложения клеим в последнюю очередь.
-            options.append((bool(SENTENCE_END.search(last(a).text)), gap, j))
-        if not options:
-            i += 1
-            continue
-        j = min(options)[2]
-        lo, hi = min(i, j), max(i, j)
-        base = out[lo] if len(out[lo].words) >= len(out[hi].words) else out[hi]
-        out[lo : hi + 1] = [plain(out[lo].words + out[hi].words, base)]
-        i = lo  # склеенный блок может всё ещё быть коротким
-
-    for block in out:
-        crown(block)
     edl.captions = out
     return edl
 

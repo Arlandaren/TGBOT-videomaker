@@ -256,6 +256,34 @@ async def test_a_quiet_block_comes_out_as_bottom_posters():
     assert edl.captions[0].words[1].emphasis.value == "shout"
 
 
+def test_steady_captions_regroup_speech_into_long_small_blocks():
+    """Связная речь пересобирается в блоки по 6-7 слов мелким размером сцены.
+
+    Вторая просьба пользователя 03.12.2026: «сделай 6-7 слов в блоке и уменьши
+    кегль». Рез встаёт у конца предложения, если тот в слове от ровного деления.
+    """
+    from src.core.edl import EDL, CaptionBlock, CaptionWord, Cut
+    from src.pipeline.director import steady_captions
+
+    texts = [f"сл{i}" for i in range(12)]
+    texts[6] = "сл6."  # ровное деление — после шестого слова, точка — после седьмого
+    ws = [Word(idx=i, text=t, start=i * 0.4, end=i * 0.4 + 0.3) for i, t in enumerate(texts)]
+    edl = EDL(
+        source_duration=5.0, words=ws,
+        cuts=[Cut(src_in=0.0, src_out=5.0, reason="keep")],
+        captions=[
+            CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(k, k + 3)])
+            for k in range(0, 12, 3)
+        ],
+    )
+    steady_captions(edl, cfg=cfg())
+    assert validate_edl(edl) == []
+    assert [len(b.words) for b in edl.captions] == [7, 5]
+    assert [cw.word_idx for b in edl.captions for cw in b.words] == list(range(12))
+    assert all(b.size == "s" and b.position == "bottom" for b in edl.captions)
+    assert all(sum(cw.emphasis.value != "none" for cw in b.words) == 1 for b in edl.captions)
+
+
 def test_steady_captions_do_not_glue_across_a_pause():
     """Через паузу блоки не клеятся: там блок и так достаивает свой хвост."""
     from src.core.edl import EDL, CaptionBlock, CaptionWord, Cut

@@ -178,13 +178,13 @@ def test_a_quiet_block_is_long_top_and_without_gold():
 
 
 def test_a_long_block_outside_the_top_is_refused():
-    """Шесть слов кеглем плаката — это строка, уехавшая за кадр.
+    """Восемь слов кеглем плаката — это строка, уехавшая за кадр.
 
     Длинный блок существует ровно под тихий регистр, а тихий висит наверху.
     Ошибка приезжает модели текстом на ретрае: это не перебор с приёмом, а
     непонятый регистр, и выбирать регистр за неё мы не будем.
     """
-    edl = base_edl(words=words(7), captions=blocks([list(range(7))]))
+    edl = base_edl(words=words(8), captions=blocks([list(range(8))]))
     errors = validate_edl(edl)
     assert any("тихого блока" in e and "top" in e for e in errors), errors
 
@@ -192,7 +192,7 @@ def test_a_long_block_outside_the_top_is_refused():
 def test_gold_in_a_long_block_is_refused():
     """В тихом блоке выделенного слова нет: мелкое золото — пятно, не иерархия."""
     edl = base_edl(
-        words=words(7), captions=blocks([list(range(7))], accents={3: Emphasis.ACCENT})
+        words=words(8), captions=blocks([list(range(8))], accents={3: Emphasis.ACCENT})
     )
     edl.captions[0].position = "top"
     errors = validate_edl(edl)

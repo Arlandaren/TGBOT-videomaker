@@ -140,9 +140,9 @@ def test_a_quiet_block_moved_down_becomes_a_poster():
 
 
 def test_a_long_quiet_block_stays_at_the_top():
-    ws = words(9)
-    long_quiet = CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(6)], position="top", quiet=True)
-    edl = base_edl(words=ws, captions=[long_quiet, *blocks([[6, 7, 8]])])
+    ws = words(11)
+    long_quiet = CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(8)], position="top", quiet=True)
+    edl = base_edl(words=ws, captions=[long_quiet, *blocks([[8, 9, 10]])])
     assert scenes_of(edl, apply_cuts=True)[0]["movable"] is False
     new, _ = apply_edits(edl, {"scenes": {"0": {"position": "center"}}}, apply_cuts=True)
     assert new.captions[0].position == "top" and new.captions[0].quiet is True

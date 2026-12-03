@@ -12,7 +12,9 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=%h/reelbot-runtime/venv/bin/python -m arq src.worker.tasks.WorkerSettings
 Restart=always
 RestartSec=5
-CPUQuota=300%
+# 03.12.2026: было 300% — монтажу доставалась половина сервера, хотя рендер
+# настроен на все 6 потоков. Одно ядро — боту, базе и туннелю.
+CPUQuota=500%
 MemoryMax=4G
 TimeoutStopSec=30
 

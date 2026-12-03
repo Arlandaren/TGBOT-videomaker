@@ -17,7 +17,8 @@ ExecStartPre=/usr/bin/env bash %h/reelbot/deploy/worker-node/precheck.sh
 ExecStart=%h/reelbot-runtime/venv/bin/python -m arq src.worker.tasks.WorkerSettings
 Restart=always
 RestartSec=15
-CPUQuota=300%
+# 03.12.2026: было 300%. На этом сервере кроме монтажа ничего нет — все 6 ядер ему.
+CPUQuota=600%
 MemoryMax=4G
 TimeoutStopSec=30
 

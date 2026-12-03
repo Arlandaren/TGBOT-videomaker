@@ -525,6 +525,23 @@ def _accent_font(preset: dict[str, Any]) -> Any:
     return preset.get("accent_font")
 
 
+# Вторые шрифты, которые Skia набирает так же, как браузер: в них НЕТ
+# контекстных замен (`calt`), а только их браузеру и приходится выключать
+# (`ACCENT_FONT_FEATURES` в `Captions.tsx`) — отсюда выключить их нечем. Список
+# сверен с таблицей GSUB каждого файла (`tests/test_skia_layer.py`).
+SKIA_ACCENT_FONTS = frozenset({"Oswald-SemiBold.ttf"})
+
+
+def _accent_drawn(preset: dict[str, Any]) -> bool:
+    """Второй шрифт темы есть, и Skia умеет им рисовать."""
+    accent = _accent_font(preset)
+    return isinstance(accent, dict) and accent.get("file") in SKIA_ACCENT_FONTS
+
+
+def _accented(w: PlanWord) -> bool:
+    return w.emphasis in ("accent", "shout")
+
+
 def owns_block(plan: RenderPlan, b: PlanBlock) -> bool:
     """Блок, который Skia рисует так же, как браузер."""
     if b.rect is None or not b.lines:
@@ -533,11 +550,12 @@ def owns_block(plan: RenderPlan, b: PlanBlock) -> bool:
         return False
     if b.panel:
         return False
-    if _accent_font(plan.preset) and any(
-        w.emphasis in ("accent", "shout") for line in b.lines for w in line
+    if _accent_font(plan.preset) and not _accent_drawn(plan.preset) and any(
+        _accented(w) for line in b.lines for w in line
     ):
         # Выделенное слово второго шрифта набрано с `font-feature-settings:
-        # "calt" 0`, а управлять функциями шрифта отсюда нечем.
+        # "calt" 0`, а управлять функциями шрифта отсюда нечем. Шрифты без
+        # контекстных замен (`SKIA_ACCENT_FONTS`) рисуются как у браузера.
         return False
     return True
 
@@ -760,6 +778,10 @@ def layout_block(plan: RenderPlan, index: int) -> _BlockLayout:
     pad_x = float(panel.get("padding_x") or 0.0) + bw if enabled else 0.0
     pad_y = float(panel.get("padding_y") or 0.0) + bw if enabled else 0.0
     half = (metrics.ascender + metrics.descender) / (2 * metrics.units_per_em)
+    # Второй шрифт темы: у выделенного слова свои ширины и своя базовая линия.
+    # Регистр блока без него (тихий, плашка) приходит с `accent_font: None`.
+    own = G.load_metrics(_accent_font(preset)["file"]) if _accent_drawn(preset) else None
+    own_half = (own.ascender + own.descender) / (2 * own.units_per_em) if own else half
     rect = b.rect
     assert rect is not None
     content_w = rect.width - 2 * pad_x
@@ -771,22 +793,32 @@ def layout_block(plan: RenderPlan, index: int) -> _BlockLayout:
     for li, line in enumerate(l for l in b.lines if l):
         sizes = [_word_size(w, preset) for w in line]
         texts = [f"{w.text} {w.emoji}" if w.emoji else w.text for w in line]
+        faces = [own if own is not None and _accented(w) else None for w in line]
         widths = [
-            G.measure_word(t, s, metrics=metrics, letter_spacing=ls, spacing_size=fs,
+            G.measure_word(t, s, metrics=f or metrics, letter_spacing=ls, spacing_size=fs,
                            word_spacing=ws)
-            for t, s in zip(texts, sizes)
+            for t, s, f in zip(texts, sizes, faces)
         ]
         space = G.space_width(G.line_size(sizes), metrics=metrics, letter_spacing=ls,
                               word_spacing=ws)
         line_w = sum(widths) + space * (len(line) - 1)
-        line_h = G.line_box_height(sizes, ns, metrics=metrics)
-        rise = G.line_rise(sizes, ns, metrics=metrics)  # от верха строки до базовой линии
+        if any(faces):
+            # Строка двух шрифтов: подъём над базовой линией берёт то слово, у
+            # которого он выше, — тем же правилом, что `G.line_box_height`.
+            line_h = G.line_box_height(sizes, ns, metrics=metrics, fonts=faces)
+            rise = max(
+                [fs * (lh / 2 + half)]
+                + [s * (lh / 2 + (own_half if f else half)) for s, f in zip(sizes, faces)]
+            )
+        else:
+            line_h = G.line_box_height(sizes, ns, metrics=metrics)
+            rise = G.line_rise(sizes, ns, metrics=metrics)  # от верха строки до базовой линии
         if li:
             y += gap
         x = rect.x + pad_x + (0.0 if align_left else (content_w - line_w) / 2)
         base = y + rise
-        for w, s, width in zip(line, sizes, widths):
-            word_rise = s * (lh / 2 + half)
+        for w, s, width, f in zip(line, sizes, widths, faces):
+            word_rise = s * (lh / 2 + (own_half if f else half))
             words.append(_WordBox(w, x, base - word_rise, width, s * lh, s, word_rise))
             x += width + space
         y += line_h
@@ -838,7 +870,8 @@ def _shadows(preset: dict[str, Any]) -> list[tuple[float, float, float, float]]:
 class _Fonts:
     """Шрифт субтитра и цветной шрифт эмодзи в одной коллекции SkParagraph."""
 
-    def __init__(self, caption_file: Path, emoji_file: Path) -> None:
+    def __init__(self, caption_file: Path, emoji_file: Path,
+                 accent_file: Path | None = None) -> None:
         self.caption = skia.Typeface.MakeFromData(skia.Data.MakeFromFileName(str(caption_file)))
         if self.caption is None:
             raise RuntimeError(f"шрифт {caption_file} не читается")
@@ -846,8 +879,16 @@ class _Fonts:
             skia.Typeface.MakeFromData(skia.Data.MakeFromFileName(str(emoji_file)))
             if Path(emoji_file).exists() else None
         )
+        # Второй шрифт темы — выделенному слову. Не прочитался — слово выйдет
+        # шрифтом строки, как у браузера без `accentFontUrl`.
+        self.accent = (
+            skia.Typeface.MakeFromData(skia.Data.MakeFromFileName(str(accent_file)))
+            if accent_file is not None and Path(accent_file).exists() else None
+        )
         provider = _tl.TypefaceFontProvider()
         provider.registerTypeface(self.caption, "ReelbotCaption")
+        if self.accent is not None:
+            provider.registerTypeface(self.accent, "ReelbotAccent")
         if self.emoji is not None:
             provider.registerTypeface(self.emoji, "ReelbotEmoji")
         self.collection = _tl.FontCollection()
@@ -860,11 +901,14 @@ class _Fonts:
     def paragraph(self, text: str, size: float, *, paint: Any, letter_px: float = 0.0,
                   word_px: float = 0.0,
                   families: tuple[str, ...] = ("ReelbotCaption", "ReelbotEmoji"),
-                  line_height: float | None = None) -> Any:
+                  line_height: float | None = None, accent: bool = False) -> Any:
+        own = self.accent if accent else None
+        if own is not None:
+            families = ("ReelbotAccent", *(f for f in families if f != "ReelbotCaption"))
         ts = _tl.TextStyle()
         ts.setFontFamilies(list(families))
         ts.setFontSize(size)
-        ts.setFontStyle(self.caption.fontStyle())
+        ts.setFontStyle((own or self.caption).fontStyle())
         ts.setLetterSpacing(letter_px)
         ts.setWordSpacing(word_px)
         ts.setForegroundPaint(paint)
@@ -982,8 +1026,9 @@ def word_sprite(fonts: _Fonts, preset: dict[str, Any], box: _WordBox, color: str
     with fonts.lock:
         fill = skia.Paint(AntiAlias=True)
         fill.setColor4f(_color4(color))
+        accent = _accent_drawn(preset) and _accented(box.word)
         full = fonts.paragraph(f"{text} {box.word.emoji}" if box.word.emoji else text, box.size,
-                               paint=fill, letter_px=letter_px, word_px=word_px)
+                               paint=fill, letter_px=letter_px, word_px=word_px, accent=accent)
         top = reach + box.baseline - full.AlphabeticBaseline
         surface, canvas = _new_surface(w, h, 1.0)
         full.paint(canvas, reach, top)
@@ -993,7 +1038,7 @@ def word_sprite(fonts: _Fonts, preset: dict[str, Any], box: _WordBox, color: str
             # Тень по силуэту ТЕКСТА: у эмодзи её нет (`textShadow: none`).
             shape = fonts.paragraph(text, box.size, paint=skia.Paint(AntiAlias=True,
                                                                      Color=skia.ColorWHITE),
-                                    letter_px=letter_px, word_px=word_px)
+                                    letter_px=letter_px, word_px=word_px, accent=accent)
             mask_surface, mask_canvas = _new_surface(w, h, 1.0)
             shape.paint(mask_canvas, reach, top)
             mask = _premul(_pixels(mask_surface))[..., 3]
@@ -1320,7 +1365,11 @@ class SkiaLayer:
         self.w, self.h = plan.width, plan.height
         self.total = total
         self.assets_dir = Path(assets_dir)
-        self.fonts = _Fonts(fonts_dir / plan.preset["font"]["file"], emoji_font)
+        accent = _accent_font(plan.preset)
+        self.fonts = _Fonts(
+            fonts_dir / plan.preset["font"]["file"], emoji_font,
+            fonts_dir / accent["file"] if _accent_drawn(plan.preset) else None,
+        )
         self.block_ids = sorted(blocks)
         self.stickers = stickers
         self._layouts: dict[int, _BlockLayout] = {}

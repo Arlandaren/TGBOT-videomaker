@@ -525,3 +525,91 @@ def test_a_chip_frame_is_drawn_with_its_box_and_text(tmp_path):
     assert x0 <= 300 and y0 <= 600
     assert x0 + t.shape[2] >= 540 and y0 + t.shape[1] >= 690
     assert float(t[3].max()) > 0.99, "заливка плашки непрозрачна"
+
+
+# ------------------------------------------------------------------ второй шрифт темы
+
+
+def _spotlight() -> tuple[dict, PlanBlock]:
+    """Блок Spotlight: мелкая строка, выделенное слово вторым шрифтом, мелкая строка."""
+    from src.core import geometry as G
+    from src.core.preset import load_preset
+
+    preset = load_preset("spotlight").model_dump()
+    fs = float(preset["font"]["size"])
+    big = fs * preset["animation"]["accent_scale"] * preset["accent_font"]["scale"]
+    rows = [[("Дай", "none", fs), ("мне", "none", fs)], [("ответ", "accent", big)],
+            [("милашка", "none", fs)]]
+    lines, idx = [], 0
+    for row in rows:
+        line = []
+        for text, emphasis, size in row:
+            line.append(PlanWord(text=text, start=0.5 + idx * 0.3, end=0.7 + idx * 0.3,
+                                 emphasis=emphasis, emoji=None, word_idx=idx, size=size))
+            idx += 1
+        lines.append(line)
+    block = PlanBlock(start=0.5, end=2.0, position="bottom", lines=lines)
+    r = G.caption_rect(block, SL._ns(preset), (1080, 1920))
+    block.rect = PlanRect(x=r.x, y=r.y, width=r.width, height=r.height)
+    return preset, block
+
+
+def test_a_two_font_block_is_drawn_by_skia_when_its_font_has_no_calt():
+    """Быстрая сборка отдавала такие блоки libass, и строки Spotlight разъезжались
+    на 60 px. Шрифт без контекстных замен Skia набирает как браузер; рукописный
+    (Caveat, `calt`) остаётся браузеру."""
+    from src.core.preset import load_preset
+
+    preset, block = _spotlight()
+    assert SL.owns_block(_plan([block], preset=preset), block)
+    cursive = load_preset("cursive").model_dump()
+    assert cursive["accent_font"]["file"] not in SL.SKIA_ACCENT_FONTS
+    assert not SL.owns_block(_plan([block], preset=cursive), block)
+
+
+def test_fonts_skia_draws_as_the_second_one_have_no_contextual_alternates():
+    ttlib = pytest.importorskip("fontTools.ttLib")
+    for name in SL.SKIA_ACCENT_FONTS:
+        font = ttlib.TTFont(settings.fonts_dir / name)
+        tags = {r.FeatureTag for r in font["GSUB"].table.FeatureList.FeatureRecord} if "GSUB" in font else set()
+        assert "calt" not in tags, name
+
+
+def test_a_two_font_block_fills_exactly_the_rect_python_measured():
+    from src.core import geometry as G
+
+    preset, block = _spotlight()
+    lay = SL.layout_block(_plan([block], preset=preset), 0)
+    by = {w.word.text: w for w in lay.words}
+    lh = preset["caption"]["line_height"]
+    fs = preset["font"]["size"]
+    # Выделенное слово — самая широкая строка: ровно во всю ширину блока.
+    assert by["ответ"].x == pytest.approx(block.rect.x, abs=0.6)
+    assert by["ответ"].width == pytest.approx(block.rect.width, abs=0.6)
+    # Строки стоят вплотную: низ последней — низ прямоугольника блока.
+    assert by["Дай"].top == pytest.approx(block.rect.y, abs=0.6)
+    assert by["милашка"].top + fs * lh == pytest.approx(block.rect.y + block.rect.height, abs=0.6)
+    # Базовая линия слова — по метрикам ЕГО шрифта, а не шрифта строки.
+    own = G.load_metrics(preset["accent_font"]["file"])
+    half = (own.ascender + own.descender) / (2 * own.units_per_em)
+    assert by["ответ"].baseline == pytest.approx(by["ответ"].size * (lh / 2 + half), abs=0.01)
+    # Между базовой линией мелкой строки и верхом строчных букв слова — не дыра.
+    gap = (by["ответ"].top + by["ответ"].baseline) - (by["Дай"].top + by["Дай"].baseline)
+    assert gap < by["ответ"].size
+
+
+@needs_skia
+def test_skia_shapes_the_accent_word_with_the_second_font():
+    from src.core import geometry as G
+
+    preset, block = _spotlight()
+    accent = preset["accent_font"]
+    fonts = SL._Fonts(settings.fonts_dir / preset["font"]["file"], settings.emoji_font,
+                      settings.fonts_dir / accent["file"])
+    own = G.load_metrics(accent["file"])
+    for text, size in (("ответ", 160.0), ("милашка", 160.0), ("ЛЮБОВЬ", 179.2)):
+        p = fonts.paragraph(text, size, paint=SL.skia.Paint(), accent=True)
+        want = G.measure_word(text, size, metrics=own, spacing_size=preset["font"]["size"])
+        assert p.MaxIntrinsicWidth == pytest.approx(want, abs=0.5), text
+    plain = fonts.paragraph("ответ", 160.0, paint=SL.skia.Paint())
+    assert plain.MaxIntrinsicWidth != pytest.approx(want, abs=0.5)

@@ -2226,3 +2226,19 @@ def test_a_block_stays_after_its_last_word_and_the_next_one_waits():
     # Первый блок ролика и выключенное удержание — как раньше.
     assert held_start(2.0, 4.0, None, conf) == 2.0
     assert held_start(2.0, 4.0, 2.0, conf.model_copy(update={"sub_hold": 0.0})) == 2.0
+
+
+# ------------------------------------------------------------------ тема Spotlight
+
+
+def test_spotlight_sets_the_accent_word_alone_and_in_capitals():
+    """Образец: тонкая строка, красное слово ПРОПИСНЫМИ на своей строке, тонкая
+    строка. Остальные слова и остальные темы регистр не меняют."""
+    edl = sample_edl(captions=[CaptionBlock(words=[
+        CaptionWord(word_idx=0), CaptionWord(word_idx=1, emphasis=Emphasis.ACCENT),
+        CaptionWord(word_idx=2),
+    ])])
+    spot = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=load_preset("spotlight"))
+    assert [[w.text for w in line] for line in spot.blocks[0].lines] == [["сл0"], ["СЛ1"], ["сл2"]]
+    other = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=load_preset("slant"))
+    assert "сл1" in [w.text for w in other.blocks[0].words]

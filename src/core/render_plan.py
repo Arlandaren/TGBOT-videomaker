@@ -476,6 +476,11 @@ class _Ruler:
 # как сказка». Список по имени темы, а не поле пресета, временно: `preset.py` в
 # этот день правила соседняя сессия; место этому — `Caption`.
 ACCENT_OWN_LINE = frozenset({"spotlight"})
+# Темы, где выделенное слово набрано ЗАГЛАВНЫМИ, а строка вокруг — как сказано:
+# у образца Spotlight красное слово — плакатные прописные между двумя тонкими
+# строчными строками. У второго шрифта своего регистра нет (`AccentFont`), а
+# `font.uppercase` поднял бы всю надпись.
+ACCENT_UPPERCASE = frozenset({"spotlight"})
 
 
 def _greedy(words: Sequence[PlanWord], ruler: _Ruler) -> list[list[PlanWord]]:
@@ -1185,7 +1190,11 @@ def build_plan(
             window = tl.word_window(w)
             if window is None:
                 continue
-            text = display_text(w.text, uppercase=ps.font.uppercase)
+            loud = str(getattr(cw.emphasis, "value", cw.emphasis)) in ("accent", "shout")
+            text = display_text(
+                w.text,
+                uppercase=ps.font.uppercase or (loud and ps.name in ACCENT_UPPERCASE),
+            )
             out.append(
                 PlanWord(
                     text=text,

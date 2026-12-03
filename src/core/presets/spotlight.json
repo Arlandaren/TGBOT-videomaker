@@ -6,7 +6,7 @@
     "family": "Jost Light",
     "file": "Jost-Light.ttf",
     "weight": 300,
-    "size": 64,
+    "size": 60,
     "uppercase": false,
     "letter_spacing": 0.0
   },
@@ -74,8 +74,8 @@
     "block_shift_px": 12,
     "block_leave_px": 28,
     "block_leave_scale": 0.98,
-    "accent_scale": 2.5,
-    "shout_scale": 2.8,
+    "accent_scale": 2.1,
+    "shout_scale": 2.3,
     "shout_rotate": 0.0,
     "word_in_ms": 260,
     "word_rise_px": 18

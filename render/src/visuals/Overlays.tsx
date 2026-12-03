@@ -342,7 +342,7 @@ const Chip: React.FC<{ overlay: PlanOverlay; preset: Preset }> = ({ overlay, pre
 const STICKER_DENSITY = 1.5;
 
 /**
- * Вырезанный стикер: PNG с запечённой белой обводкой и мягкой тенью под ним.
+ * Вырезанный стикер: PNG по контуру рисунка (обводки нет) и мягкая тень под ним.
  *
  * Тень обязана повторять ФОРМУ выреза, а `box-shadow` знает только
  * прямоугольник. Фильтр (`drop-shadow`) считал бы размытие на каждом кадре,
@@ -380,24 +380,9 @@ const StickerImage: React.FC<{ src: string; width: number; height: number }> = (
   return <div ref={host} style={{ position: "absolute", inset: -pad }} />;
 };
 
-/** Сплошная обводка глифа: кольцо из теней без размытия, плюс кольцо поменьше. */
-const outlineShadow = (radius: number, color: string): string[] => {
-  const out: string[] = [];
-  for (const [r, count] of [
-    [radius, 20],
-    [radius * 0.5, 10],
-  ]) {
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2;
-      out.push(`${(Math.cos(a) * r).toFixed(2)}px ${(Math.sin(a) * r).toFixed(2)}px 0 ${color}`);
-    }
-  }
-  return out;
-};
-
 /**
- * Стикер-глиф: эмодзи цветным шрифтом, когда картинки в наборе нет. Белая
- * обводка и тень — `text-shadow`: у цветного глифа тень рисуется по его
+ * Стикер-глиф: эмодзи цветным шрифтом, когда картинки в наборе нет. Мягкая
+ * тень — `text-shadow`: у цветного глифа тень рисуется по его
  * силуэту, так что получается тот же «вырезанный» вид, что у картинки.
  */
 const StickerGlyph: React.FC<{ overlay: PlanOverlay }> = ({ overlay }) => {
@@ -407,9 +392,8 @@ const StickerGlyph: React.FC<{ overlay: PlanOverlay }> = ({ overlay }) => {
       : Math.min(overlay.rect.width, overlay.rect.height) * 0.8;
   const edge = size * 0.055;
   const shadow = [
-    ...outlineShadow(edge, "#FFFFFF"),
-    // Тень лежит ПОД обводкой (в списке она последняя) и шире её, иначе из-под
-    // белой каймы её не видно.
+    // Белой обводки нет (просьба владельца 04.12.2026): глиф лежит на видео сам,
+    // под ним только мягкая тень. Сдвиги теней прежние.
     `0 ${(edge + size * 0.035).toFixed(1)}px ${(size * 0.07).toFixed(1)}px rgba(0, 0, 0, 0.34)`,
     `0 ${(edge + size * 0.09).toFixed(1)}px ${(size * 0.2).toFixed(1)}px rgba(0, 0, 0, 0.30)`,
   ].join(", ");

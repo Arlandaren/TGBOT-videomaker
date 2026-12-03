@@ -100,7 +100,7 @@ def test_a_described_sticker_survives_the_rules():
 # ------------------------------------------------------------------ рисование
 
 
-async def test_a_described_sticker_is_drawn_outlined_and_cached(tmp_path, wire):
+async def test_a_described_sticker_is_drawn_cut_out_and_cached(tmp_path, wire):
     settings = cfg(tmp_path)
     sheet = Visuals(overlays=[wish(10, "red sports car")])
     got = await draw_stickers(sheet, settings)
@@ -114,9 +114,9 @@ async def test_a_described_sticker_is_drawn_outlined_and_cached(tmp_path, wire):
     asset = Path(got.overlays[0].asset)
     assert asset.is_file() and asset.parent == tmp_path / "sticker-cache"
     img = Image.open(asset)
-    assert img.mode == "RGBA" and max(img.size) == SIZE, "обведён тем же кодом, что набор"
-    # Обводка белая: край непрозрачной области — белый.
-    assert img.getpixel((img.width // 2, 8))[:3] == (255, 255, 255)
+    assert img.mode == "RGBA" and max(img.size) == SIZE, "собран тем же кодом, что набор"
+    # Белой обводки нет: у верхнего края файла уже сам рисунок, а не белое кольцо.
+    assert img.getpixel((img.width // 2, 8))[:3] != (255, 255, 255)
 
     # Второй ролик с тем же предметом: запроса нет, файл тот же.
     again = await draw_stickers(Visuals(overlays=[wish(4, "Red Sports Car")]), settings)

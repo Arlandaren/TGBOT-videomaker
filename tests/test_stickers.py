@@ -126,7 +126,7 @@ def test_no_stray_pictures_outside_the_index():
 
 
 @pytest.mark.parametrize("key,entry", with_files(), ids=[key for key, _ in with_files()])
-def test_sticker_file_is_a_cut_out_with_a_white_outline(key: str, entry: dict):
+def test_sticker_file_is_a_clean_cut_out_without_an_outline(key: str, entry: dict):
     name = entry["file"]
     assert name == f"{key}.png" and Path(name).name == name, "файл лежит рядом с индексом"
     assert (STICKERS_DIR / name).is_file()
@@ -143,20 +143,11 @@ def test_sticker_file_is_a_cut_out_with_a_white_outline(key: str, entry: dict):
     assert corners == [0, 0, 0, 0]
     assert (alpha == 255).any(), "в файле нет ни одного непрозрачного пикселя"
 
-    # Обводка: всё видимое у самой границы с прозрачностью — белое, и среди
-    # этого есть сплошные пиксели (а не одна полупрозрачная дымка).
-    edge = near_clear(alpha, 3)
-    assert (alpha[edge] == 255).any(), "у края нет сплошной обводки"
-    assert int(rgba[..., :3][edge].min()) >= NEAR_WHITE, "край стикера не белый"
-
-    # И она не волосок: белое держится вглубь на заметную долю размера.
-    deep = near_clear(alpha, round(MAX_SIDE * 0.02))
-    assert int(rgba[..., :3][deep].min()) >= NEAR_WHITE, "обводка тоньше 2 % размера"
-
-    # Полупрозрачное бывает только на сглаженном крае. Дымка в середине значит,
-    # что сквозь стикер просвечивает ролик.
-    soft = (alpha > 0) & (alpha < 255)
-    assert not (soft & ~edge).any(), "полупрозрачные пиксели внутри стикера"
+    # Белой обводки нет (просьба владельца 04.12.2026): рисунок доходит до
+    # самого края файла, а у обведённого вокруг него шло белое кольцо в 5 %.
+    solid = np.nonzero(alpha > 127)
+    reach = max(np.ptp(solid[0]), np.ptp(solid[1])) + 1
+    assert reach >= max(width, height) - 12, "вокруг рисунка осталось поле под обводку"
 
     # Под нулевой альфой — белый: иначе при масштабировании в браузере цвет
     # прозрачных соседей подмешается в край серой каймой.
@@ -234,8 +225,18 @@ def test_wide_picture_keeps_its_proportions(small):
     assert (out.height - 2 * pad) / (out.width - 2 * pad) == pytest.approx(0.25, abs=0.01)
 
 
-def test_holes_in_the_backing_are_filled_white(small):
-    """Подложка наклейки цельная: сквозь дыру в ней был бы виден ролик."""
+def test_holes_stay_see_through_without_the_backing(small):
+    """Подложки нет — сквозь кольцо виден ролик. С обводкой дыру заливало белым."""
+    out = np.asarray(ms.build_sticker(disk(radius=110, hole=80)))
+    centre = out[out.shape[0] // 2, out.shape[1] // 2]
+    assert centre[3] == 0
+
+
+def test_holes_in_the_backing_are_filled_white(small, monkeypatch):
+    """С обводкой подложка наклейки цельная: дыра в ней залита белым."""
+    from src.core import sticker_art
+
+    monkeypatch.setattr(sticker_art, "OUTLINE_FRAC", 0.05)
     out = np.asarray(ms.build_sticker(disk(radius=110, hole=80)))
     centre = out[out.shape[0] // 2, out.shape[1] // 2]
     assert centre.tolist() == [255, 255, 255, 255]

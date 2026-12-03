@@ -1114,7 +1114,7 @@ STICKER_DENSITY = 1.5  # `Overlays.tsx`: плотность канвы стик�
 
 def sticker_sprite(fonts: _Fonts, o: dict[str, Any], assets_dir: Path) -> Sprite | None:
     """Стикер: `StickerImage` (картинка с тенью канвы) или `StickerGlyph`
-    (эмодзи с белой обводкой из теней и двумя мягкими тенями)."""
+    (эмодзи с двумя мягкими тенями, без обводки)."""
     w, h = _rect_size(o)
     if w <= 0 or h <= 0:
         return None
@@ -1164,11 +1164,8 @@ def sticker_sprite(fonts: _Fonts, o: dict[str, Any], assets_dir: Path) -> Sprite
                   (0.0, 0.0, 0.0), 0.30)
     _over(out, _shadow(alpha, 0, round(edge + size * 0.035, 1), round(size * 0.07, 1), d,
                        (0.0, 0.0, 0.0), 0.34))
-    for radius, count in ((edge * 0.5, 10), (edge, 20)):
-        for i in reversed(range(count)):
-            a = i / count * TAU
-            _over(out, _shadow(alpha, round(math.cos(a) * radius, 2),
-                               round(math.sin(a) * radius, 2), 0, d, (1.0, 1.0, 1.0), 1.0))
+    # Белого кольца-обводки нет (просьба владельца 04.12.2026) — как и в
+    # `StickerGlyph`; сдвиги теней оставлены прежними.
     return Sprite(_to_u8(_over(out, body)), -reach, -reach, d)
 
 

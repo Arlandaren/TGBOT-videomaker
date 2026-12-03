@@ -1158,12 +1158,15 @@ def _sticker_quality(cfg: Any) -> str:
 
 def sticker_cache_path(subject: str, cfg: Any) -> Path:
     """Файл стикера в кеше: одно и то же описание второй раз не оплачивается."""
+    from src.core import sticker_art
     from src.llm import images
 
     key = hashlib.sha1(
         "|".join(
             (subject.strip().lower(), images.image_model(cfg), _sticker_quality(cfg),
-             STICKER_IMAGE_SIZE, STICKER_IMAGE_PROMPT)
+             STICKER_IMAGE_SIZE, STICKER_IMAGE_PROMPT,
+             # Обводка запекается в файл: сменилась — старый файл не годится.
+             f"outline={sticker_art.OUTLINE_FRAC}")
         ).encode("utf-8")
     ).hexdigest()[:20]
     return Path(cfg.work_dir) / "sticker-cache" / f"{key}.png"

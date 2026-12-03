@@ -19,7 +19,10 @@ from PIL import Image
 
 # ---- геометрия стикера. Меняется здесь, а не в рендерере.
 SIZE = 512  # длинная сторона файла вместе с обводкой, px
-OUTLINE_FRAC = 0.05  # ширина обводки в долях длинной стороны
+# Ширина обводки в долях длинной стороны. Ноль — обводки нет: владелец
+# 04.12.2026 попросил стикеры «без белой обводки» (в образце предмет вырезан
+# по контуру и лежит на видео сам, наклейкой он не выглядит). Было 0.05.
+OUTLINE_FRAC = 0.0
 # Прозрачное поле вокруг обводки: без него сглаженный край упирается в границу
 # файла и при повороте стикера в кадре виден срез.
 MARGIN = 2
@@ -207,6 +210,16 @@ def build_sticker(source: Image.Image) -> Image.Image:
     crop = source.crop(lay.box)
     # RGBA Pillow масштабирует в предумноженной альфе: тёмной каймы на краю нет.
     art = np.asarray(crop.resize(lay.art, Image.Resampling.LANCZOS), dtype=np.float32)
+
+    if lay.outline <= 0:
+        # Без обводки стикер — сам рисунок со своей прозрачностью: подложки нет,
+        # дыры (кольцо, ручка чашки) остаются сквозными, край — как у исходника.
+        clean = np.zeros((lay.size[1], lay.size[0], 4), dtype=np.uint8)
+        clean[lay.pad : lay.pad + lay.art[1], lay.pad : lay.pad + lay.art[0]] = np.clip(
+            np.rint(art), 0, 255
+        ).astype(np.uint8)
+        clean[clean[..., 3] == 0, :3] = 255  # как у обведённого: PNG жмётся лучше
+        return Image.fromarray(clean)
 
     alpha = outline_alpha(crop.getchannel("A"), lay)
 

@@ -861,6 +861,113 @@ def settle_lists(captions: list[CaptionBlock], by_idx: dict[int, Word]) -> None:
         log.info("списки: %d пунктов стали обычными блоками (осталось списков: %d)", dropped, kept)
 
 
+# --------------------------------------------------------------------------- спокойные субтитры
+
+# Сколько секунд речи должно набраться в блоке, чтобы его успели прочитать.
+# Замер по восьми живым роликам (03.12.2026): половина блоков стояла на экране
+# меньше секунды, четверть — меньше 0.7 с (до 0.2 с), и субтитры «мелькали».
+# Блок короче этого порога склеивается с соседом по фразе.
+STEADY_MIN_SECONDS = 1.3
+# Потолок длины склеенного блока в знаках: две строки плаката.
+STEADY_MAX_CHARS = 36
+
+
+def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
+    """Субтитры стоят на одном месте и не мелькают. Правит лист на месте.
+
+    Просьба пользователя (03.12.2026): субтитры слишком быстро появляются и
+    пропадают и постоянно меняют положение — оставить стандартно, снизу.
+    Поэтому у листа, который отдаёт режиссёр (`direct`), все блоки — плакаты
+    внизу кадра: тихий регистр наверху, привязка к голове и стопка плашек
+    списка разжалованы в обычные блоки, а короткие блоки склеены с соседями.
+
+    Позиция ставится ЯВНО (`bottom`, а не `auto`): явную позицию план не
+    двигает ни ритмом, ни уклонением от картинки (`render_plan`), а человек в
+    редакторе по-прежнему волен переставить любой блок.
+    """
+    cfg = cfg or default_settings
+    by_idx = {w.idx: w for w in edl.words}
+
+    def plain(words: list[CaptionWord], src: CaptionBlock) -> CaptionBlock:
+        block = CaptionBlock(
+            words=words,
+            position="bottom",
+            quiet=False,
+            layout=src.layout,
+            panel=src.panel and not src.quiet_register() and not src.item,
+            size=src.size,
+        )
+        block.emoji = src.emoji if block.panel else None
+        return block
+
+    def crown(block: CaptionBlock) -> None:
+        """Ровно одно главное слово: сильнейшее из названных, иначе `lead_word`."""
+        named = [cw for cw in block.words if cw.emphasis != Emphasis.NONE]
+        keep = next((cw for cw in named if cw.emphasis == Emphasis.SHOUT), None) or (
+            named[0] if named else None
+        )
+        lead = keep.word_idx if keep else lead_word([cw.word_idx for cw in block.words], by_idx)
+        for cw in block.words:
+            if cw.word_idx != lead:
+                cw.emphasis = Emphasis.NONE
+            elif cw.emphasis == Emphasis.NONE:
+                cw.emphasis = Emphasis.ACCENT
+
+    out: list[CaptionBlock] = []
+    for src in edl.captions:
+        words = [cw.model_copy() for cw in src.words]
+        if len(words) <= BLOCK_POSTER_MAX_WORDS:
+            out.append(plain(words, src))
+            continue
+        # Длинный (тихий) блок кеглем плаката в кадр не встаёт — режем поровну.
+        parts = math.ceil(len(words) / max(1, min(cfg.sub_max_words, BLOCK_POSTER_MAX_WORDS)))
+        size = math.ceil(len(words) / parts)
+        out.extend(plain(words[k : k + size], src) for k in range(0, len(words), size))
+
+    def first(b: CaptionBlock) -> Word:
+        return by_idx[b.words[0].word_idx]
+
+    def last(b: CaptionBlock) -> Word:
+        return by_idx[b.words[-1].word_idx]
+
+    def chars(*blocks: CaptionBlock) -> int:
+        return sum(len(by_idx[cw.word_idx].text) + 1 for b in blocks for cw in b.words) - 1
+
+    i = 0
+    while i < len(out):
+        block = out[i]
+        if last(block).end - first(block).start >= STEADY_MIN_SECONDS:
+            i += 1
+            continue
+        options: list[tuple[bool, float, int]] = []
+        for j in (i - 1, i + 1):
+            if not 0 <= j < len(out):
+                continue
+            a, b = (out[j], block) if j < i else (block, out[j])
+            gap = first(b).start - last(a).end
+            if (
+                gap > cfg.sub_gap_split
+                or len(a.words) + len(b.words) > BLOCK_POSTER_MAX_WORDS
+                or chars(a, b) > STEADY_MAX_CHARS
+            ):
+                continue
+            # Через конец предложения клеим в последнюю очередь.
+            options.append((bool(SENTENCE_END.search(last(a).text)), gap, j))
+        if not options:
+            i += 1
+            continue
+        j = min(options)[2]
+        lo, hi = min(i, j), max(i, j)
+        base = out[lo] if len(out[lo].words) >= len(out[hi].words) else out[hi]
+        out[lo : hi + 1] = [plain(out[lo].words + out[hi].words, base)]
+        i = lo  # склеенный блок может всё ещё быть коротким
+
+    for block in out:
+        crown(block)
+    edl.captions = out
+    return edl
+
+
 # --------------------------------------------------------------------------- вход
 
 
@@ -1050,7 +1157,7 @@ async def direct(
 
     if llm is None or not llm.ready:
         log.info("режиссёр: LLM недоступна, детерминированный монтаж")
-        edl = deterministic_edl(words, source_duration, preset=preset, cfg=cfg)
+        edl = steady_captions(deterministic_edl(words, source_duration, preset=preset, cfg=cfg), cfg=cfg)
         _assert_or_die(edl)
         return edl
 
@@ -1107,7 +1214,9 @@ async def direct(
             )
             if report is not None:
                 report["from_llm"] = True
-            return edl
+            # Валидируется лист модели как есть (ошибки уходят ей на ретрай), а
+            # уже принятый приводится к спокойным субтитрам.
+            return steady_captions(edl, cfg=cfg)
 
         log.warning("режиссёр: EDL не прошёл валидацию (попытка %d): %s", attempt, "; ".join(errors))
         if attempt == 2:
@@ -1115,7 +1224,7 @@ async def direct(
         correction = "\n".join(f"- {e}" for e in errors[:10])
 
     log.info("режиссёр: фолбэк на детерминированный EDL")
-    edl = deterministic_edl(words, source_duration, preset=preset, cfg=cfg)
+    edl = steady_captions(deterministic_edl(words, source_duration, preset=preset, cfg=cfg), cfg=cfg)
     _assert_or_die(edl)
     return edl
 

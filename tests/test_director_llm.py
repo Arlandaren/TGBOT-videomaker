@@ -222,13 +222,13 @@ async def test_a_long_block_in_the_poster_position_costs_a_retry():
     assert "тихого блока" in llm.fake.calls[1]["user"]
 
 
-async def test_a_quiet_block_keeps_its_silence():
-    """Тихий блок доезжает до EDL без золота, и `lead_word` в него не лезет.
+async def test_a_quiet_block_comes_out_as_bottom_posters():
+    """Тихий блок наверху в лист больше не доезжает: субтитры стоят внизу.
 
-    С3 поднимает слово в блоке, где режиссёр никого не выделил, — иначе блок
-    выходит стеной ровного крупного текста. К тихому регистру это не относится:
-    в эталоне у него нет ни одного золотого слова (§1.4.1), а выделение в мелком
-    кегле у левого края — не иерархия, а пятно.
+    Просьба пользователя (03.12.2026): субтитры не меняют место и не мелькают.
+    Лист модели проверяется как есть, а принятый приводится `steady_captions`:
+    длинный тихий блок режется на плакаты, короткие блоки клеятся к соседям, и
+    у каждого блока ровно одно главное слово.
     """
     ws = words(10)
     plan = {
@@ -236,7 +236,7 @@ async def test_a_quiet_block_keeps_its_silence():
         "drop_words": [],
         "blocks": [
             {"words": [0, 1], "register": "poster",
-             "accent_word": 1, "accent": "shout", "position": "auto", "follow_face": False},
+             "accent_word": 1, "accent": "shout", "position": "auto", "follow_face": True},
             {"words": [2, 3, 4, 5, 6, 7], "register": "quiet",
              "accent_word": None, "accent": None, "position": "top", "follow_face": False},
             {"words": [8, 9], "register": "poster",
@@ -245,11 +245,40 @@ async def test_a_quiet_block_keeps_its_silence():
     }
     edl = await direct(ws, 5.0, llm=client_with(plan), language="ru", cfg=cfg())
     assert validate_edl(edl) == []
-    quiet = edl.captions[1]
-    assert quiet.position == "top" and len(quiet.words) == 6
-    assert all(cw.emphasis.value == "none" for cw in quiet.words)
-    # Плакаты рядом иерархию не теряют.
-    assert [sum(1 for cw in b.words if cw.emphasis.value != "none") for b in edl.captions] == [1, 0, 1]
+    assert [cw.word_idx for b in edl.captions for cw in b.words] == list(range(10))
+    for block in edl.captions:
+        assert block.position == "bottom" and block.quiet is False
+        assert block.anchor_track is None and not block.item
+        assert sum(1 for cw in block.words if cw.emphasis.value != "none") == 1
+    # Блоки по два слова (0.7 с речи) склеены с соседями: 2+3 и 3+2.
+    assert [len(b.words) for b in edl.captions] == [5, 5]
+    # Ударное слово модели пережило склейку.
+    assert edl.captions[0].words[1].emphasis.value == "shout"
+
+
+def test_steady_captions_do_not_glue_across_a_pause():
+    """Через паузу блоки не клеятся: там блок и так достаивает свой хвост."""
+    from src.core.edl import EDL, CaptionBlock, CaptionWord, Cut
+    from src.pipeline.director import steady_captions
+
+    ws = [
+        Word(idx=0, text="раз", start=0.0, end=0.3),
+        Word(idx=1, text="два", start=0.4, end=0.7),
+        Word(idx=2, text="три", start=2.0, end=2.3),
+        Word(idx=3, text="четыре", start=2.4, end=2.7),
+    ]
+    edl = EDL(
+        source_duration=3.0, words=ws,
+        cuts=[Cut(src_in=0.0, src_out=3.0, reason="keep")],
+        captions=[
+            CaptionBlock(words=[CaptionWord(word_idx=0), CaptionWord(word_idx=1)]),
+            CaptionBlock(words=[CaptionWord(word_idx=2), CaptionWord(word_idx=3)], item=False),
+        ],
+    )
+    steady_captions(edl, cfg=cfg())
+    assert [len(b.words) for b in edl.captions] == [2, 2]
+    assert {b.position for b in edl.captions} == {"bottom"}
+    assert validate_edl(edl) == []
 
 
 async def test_gold_asked_for_a_quiet_block_is_dropped_not_retried():
@@ -274,7 +303,10 @@ async def test_gold_asked_for_a_quiet_block_is_dropped_not_retried():
     edl = await direct(ws, 4.0, llm=llm, language="ru", cfg=cfg())
     assert validate_edl(edl) == []
     assert len(llm.fake.calls) == 1, "ретрая быть не должно"
-    assert all(cw.emphasis.value == "none" for cw in edl.captions[0].words)
+    # Сам тихий блок в лист не доезжает (`steady_captions`): он разрезан на
+    # плакаты внизу, и главное слово каждому выбрано заново.
+    assert {b.position for b in edl.captions} == {"bottom"}
+    assert not any(b.quiet for b in edl.captions)
 
 
 async def test_dropped_words_are_excluded_from_captions_and_cuts():

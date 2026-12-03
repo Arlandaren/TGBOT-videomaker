@@ -1,0 +1,169 @@
+"""Сверка Skia с браузером: те же кадры тех же элементов — двумя путями.
+
+Зачем. Перенос графики из браузера в Skia (`src/pipeline/skia_layer.py`) не
+должен менять кадр. Тесты сверяют формулы, а этот прогон — пиксели: браузер
+снимает выбранные элементы прозрачным слоем (как в быстрой сборке), Skia рисует
+их же, и оба слоя кладутся на одинаковый фон тем же `_Painter`, что собирает
+ролик. Разница меряется на чёрном и на белом фоне — на одном цвете ошибка
+прозрачности не видна.
+
+    python tools/skia_parity.py <рабочая папка ролика> [--kinds decor] [--out папка]
+
+Рабочая папка — та, где лежит `plan.json` быстрой сборки и картинки плана.
+Печатает PSNR по кадрам (дБ, выше — ближе; 40+ глазом не отличить) и кладёт в
+`--out` худший кадр: браузер | Skia | разница ×4.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import math
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from src.core.config import settings  # noqa: E402
+from src.core.render_plan import RenderPlan  # noqa: E402
+from src.pipeline import fastrender as FR  # noqa: E402
+from src.pipeline import render as R  # noqa: E402
+from src.pipeline import skia_layer as SL  # noqa: E402
+
+BACKGROUNDS = {"чёрный": (16, 128, 128), "белый": (235, 128, 128)}
+
+
+def only(plan: RenderPlan, keep: list[int]) -> RenderPlan:
+    """План, где из графики остались только элементы `keep`: ни субтитров, ни
+    вставок, ни сцен — сравнивается ровно то, что переносится."""
+    own = copy.deepcopy(plan)
+    own.blocks = []
+    own.broll = []
+    visuals = own.meta.get("visuals") or {}
+    items = visuals.get("overlays") or []
+    visuals["overlays"] = [items[i] for i in keep]
+    visuals["scenes"] = []
+    visuals["transitions"] = []
+    own.meta["visuals"] = visuals
+    return own
+
+
+def browser_frames(plan: RenderPlan, frames: list[int], work: Path, cfg) -> Path:
+    """Слой браузера по кадрам — тем же `render.mjs`, что в быстрой сборке."""
+    staged = R.prepare_assets(copy.deepcopy(plan), work, cfg=cfg)
+    req = R.RenderRequest(
+        plan=staged, out=work / "browser.unused.mp4", assets_dir=work,
+        job_key=f"parity-{work.name}", crf=cfg.render_crf,
+        concurrency=cfg.render_concurrency, x264_preset=cfg.render_x264_preset,
+        gl=cfg.render_gl or None,
+    )
+    payload = json.loads(R._request_payload(req))
+    out = work / "browser-overlay"
+    payload["passes"] = [{"layers": "overlay", "frames": frames, "dir": str(out.resolve())}]
+    payload["browserBlocks"] = []
+    payload["totalFrames"] = len(frames)
+    done = subprocess.run(["node", str(R.RENDER_CLI)], input=json.dumps(payload, ensure_ascii=False),
+                          text=True, capture_output=True, timeout=3600)
+    if done.returncode != 0:
+        raise SystemExit("браузер не отрисовал:\n" + done.stderr[-3000:])
+    return out
+
+
+def psnr(a: np.ndarray, b: np.ndarray) -> float:
+    err = float(np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2))
+    return 99.0 if err == 0 else 10 * math.log10(255 * 255 / err)
+
+
+def yuv_to_rgb(buf: np.ndarray, w: int, h: int) -> np.ndarray:
+    import cv2
+
+    return cv2.cvtColor(buf.reshape(h * 3 // 2, w), cv2.COLOR_YUV2RGB_I420)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("work", type=Path)
+    ap.add_argument("--kinds", default="decor", help="какие виды графики сверять, через запятую")
+    ap.add_argument("--out", type=Path, default=Path("parity-out"))
+    ap.add_argument("--step", type=int, default=1, help="сверять каждый N-й кадр")
+    args = ap.parse_args()
+
+    cfg = settings
+    plan = RenderPlan.from_dict(json.loads((args.work / "plan.json").read_text(encoding="utf-8")))
+    kinds = set(args.kinds.split(","))
+    items = SL.overlay_items(plan)
+    keep = [i for i, o in enumerate(items) if o.get("kind") in kinds and SL.owns_overlay(o)]
+    if not keep:
+        raise SystemExit(f"в плане нет элементов {sorted(kinds)}, которые Skia берёт себе")
+    sub = only(plan, keep)
+    total = max(1, FR._js_round(sub.duration * sub.fps))
+
+    with tempfile.TemporaryDirectory(prefix="parity-") as tmp:
+        work = Path(tmp)
+        for f in args.work.iterdir():  # картинки плана — рядом, как в рабочей папке
+            if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".ttf", ".otf"):
+                shutil.copy2(f, work / f.name)
+        layer = SL.make_layer(sub, work, cfg, total, frozenset(), frozenset(range(len(keep))))
+        if layer is None:
+            raise SystemExit("слой Skia не собрался")
+        frames = sorted(layer.frames())[:: max(1, args.step)]
+        shots = browser_frames(sub, frames, work, cfg)
+        feed = SimpleFeed(shots)
+
+        painter = FR._Painter(sub, total)
+        w, h = sub.width, sub.height
+        rows = []
+        worst = (99.0, None)
+        for frame in frames:
+            path = feed.file(frame)
+            browser_layer = painter.prepare("overlay", path) if path else None
+            tiles = painter.skia_tiles(SL._as_bytes(layer.render(frame)))
+            scores = {}
+            for name, (yy, uu, vv) in BACKGROUNDS.items():
+                bg = np.concatenate([np.full(w * h, yy, np.uint8), np.full(w * h // 4, uu, np.uint8),
+                                     np.full(w * h // 4, vv, np.uint8)])
+                a = painter.paint(bg.copy(), frame, browser_layer)
+                b = painter.paint(bg.copy(), frame, None, tiles)
+                scores[name] = psnr(a, b)
+                if scores[name] < worst[0]:
+                    worst = (scores[name], (frame, name, a, b))
+            rows.append((frame, scores))
+            print(f"кадр {frame:5d}  " + "  ".join(f"{k}: {v:5.1f} дБ" for k, v in scores.items()), flush=True)
+
+        values = [v for _, s in rows for v in s.values()]
+        print(f"\nкадров {len(rows)}; PSNR среднее {np.mean(values):.1f} дБ, худший {min(values):.1f} дБ, "
+              f"ниже 40 дБ — {sum(v < 40 for v in values)}", flush=True)
+        if worst[1] is not None:
+            import cv2
+
+            frame, name, a, b = worst[1]
+            ra, rb = yuv_to_rgb(a, w, h), yuv_to_rgb(b, w, h)
+            diff = np.clip(np.abs(ra.astype(np.int16) - rb.astype(np.int16)) * 4, 0, 255).astype(np.uint8)
+            args.out.mkdir(parents=True, exist_ok=True)
+            side = np.concatenate([ra, rb, diff], axis=1)
+            target = args.out / f"worst-{frame}-{name}.png"
+            cv2.imwrite(str(target), cv2.cvtColor(side, cv2.COLOR_RGB2BGR))
+            print(f"худший кадр: {target} (браузер | Skia | разница ×4)", flush=True)
+
+
+class SimpleFeed:
+    """Файлы кадров браузера по номеру кадра (имена — как у `_BrowserFeed`)."""
+
+    def __init__(self, folder: Path) -> None:
+        self.by_frame = {}
+        for p in folder.glob("element-*.png"):
+            self.by_frame[int(p.stem.split("-", 1)[1])] = p
+
+    def file(self, frame: int) -> Path | None:
+        return self.by_frame.get(frame)
+
+
+if __name__ == "__main__":
+    main()

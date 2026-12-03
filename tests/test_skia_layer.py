@@ -370,3 +370,95 @@ def test_the_process_pool_draws_the_same_tiles_as_this_process(tmp_path):
                 assert ta.dtype == np.uint8 and np.array_equal(ta, tb), f
     finally:
         pool.close()
+
+
+# ------------------------------------------------------------------ декор
+
+OVERLAYS_TSX = ROOT / "render" / "src" / "visuals" / "Overlays.tsx"
+
+
+def _decor(**kw) -> dict:
+    marks = [{"x": 200 + 90 * i, "y": 500 + 40 * i, "size": 70 + 10 * i, "opacity": 0.8 - 0.1 * i,
+              "rotate": -8 + 6 * i, "phase": 0.13 * i} for i in range(4)]
+    return {"kind": "decor", "glyph": "question", "color": "#FFFFFF", "start": 1.0, "end": 3.2,
+            "in_frames": 10, "out_frames": 8, "marks": marks, **kw}
+
+
+def test_mark_constants_are_the_ones_the_browser_uses():
+    code = MOTION.read_text(encoding="utf-8")
+    for name in ("MARK_STAGGER_S", "MARK_FROM", "MARK_OUT", "MARK_PERIOD_S", "MARK_FLOAT_RATIO",
+                 "MARK_DRIFT_RATIO", "MARK_SWAY_DEG"):
+        m = re.search(rf"export const {name} = ([0-9.]+);", code)
+        assert m, f"в motion.mjs нет {name}"
+        assert float(m.group(1)) == pytest.approx(getattr(SL, name)), name
+
+
+def test_decor_glyphs_are_the_ones_the_browser_draws():
+    """Разметка знаков — копия `GLYPHS` из Overlays.tsx: контуры, толщины, концы."""
+    tsx = OVERLAYS_TSX.read_text(encoding="utf-8")
+    for glyph, ((bw, bh), body) in SL.DECOR_GLYPHS.items():
+        block = re.search(rf"  {glyph}: \{{\n    box: \[{bw}, {bh}\],(.*?)\n  \}},", tsx, re.S)
+        assert block, f"в Overlays.tsx нет знака {glyph} с коробкой {bw}x{bh}"
+        jsx = block.group(1)
+        for d in re.findall(r'd="([^"]+)"', body):
+            assert f'd="{d}"' in jsx, (glyph, d)
+        for attr, value in re.findall(r'(stroke-width|r|rx|cx|cy)="([0-9.]+)"', body):
+            name = {"stroke-width": "strokeWidth"}.get(attr, attr)
+            assert f"{name}={{{value}}}" in jsx, (glyph, attr, value)
+    assert re.search(r'translate\(0 \$\{\(bh \* 0\.03\)\.toFixed\(1\)\}\)`\} opacity=\{0\.32\}', tsx)
+    confetti = re.search(r"const CONFETTI = \[([^\]]*)\]", tsx)
+    assert confetti and re.findall(r'"(#[0-9A-F]{6})"', confetti.group(1)) == SL.CONFETTI
+
+
+def test_decor_motion_matches_motion_mjs():
+    o = _decor()
+    code = f"""
+import * as m from {json.dumps(MOTION.as_uri())};
+const o = {json.dumps(o)};
+const out = [];
+for (let i = 0; i < o.marks.length; i++) {{
+  const row = [];
+  for (let f = 28; f <= 100; f++) row.push(m.markAt(o, i, f, 30));
+  out.push(row);
+}}
+console.log(JSON.stringify(out));
+"""
+    ref = _run_node(code, module=True)
+    for i, row in enumerate(ref):
+        for f, want in zip(range(28, 101), row):
+            got = SL.mark_at(o, i, f, 30)
+            assert got["visible"] == want["visible"], (i, f)
+            for key in ("opacity", "scale", "dx", "dy", "rotate"):
+                assert got[key] == pytest.approx(want[key], abs=1e-9), (i, f, key)
+
+
+def test_decor_goes_to_skia_only_without_browser_neighbours(monkeypatch):
+    """Слой Skia лежит поверх браузерного: декор рядом с плашкой браузера
+    остался бы над ней. Такой декор рисует браузер — кадр прежний."""
+    monkeypatch.setattr(SL, "available", lambda: True)
+    alone = _decor(start=1.0, end=2.0)
+    near_chip = _decor(start=4.0, end=5.0)
+    chip = {"kind": "chip", "start": 4.5, "end": 5.5}
+    plan = _plan([], [alone, near_chip, chip], duration=8.0)
+    _blocks, overlays = SL.ownership(plan)
+    assert overlays == {0}
+
+
+def test_decor_switch_hands_it_back_to_the_browser(monkeypatch):
+    monkeypatch.setattr(SL, "available", lambda: True)
+    monkeypatch.setenv("RENDER_SKIA_DECOR", "0")
+    plan = _plan([], [_decor()], duration=6.0)
+    assert SL.ownership(plan)[1] == frozenset()
+
+
+def test_a_decor_frame_draws_each_visible_mark(tmp_path):
+    if not SL.available():
+        pytest.skip("нет Skia")
+    plan = _plan([], [_decor()], duration=6.0)
+    layer = SL.SkiaLayer(plan, tmp_path, fonts_dir=settings.fonts_dir, emoji_font=settings.emoji_font,
+                         blocks=frozenset(), stickers=[(0, _decor())], total=180)
+    assert 60 in layer.frames() and 30 not in layer.frames()
+    tiles = layer.render(60)
+    assert tiles, "знаки на середине жизни декора видны"
+    alpha = sum(float(t[3].sum()) for _x, _y, t in tiles)
+    assert alpha > 0

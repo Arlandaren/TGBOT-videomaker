@@ -72,6 +72,13 @@ def available() -> bool:
     return True
 
 
+def kind_enabled(kind: str) -> bool:
+    """Свой выключатель у каждого вида графики, перенесённого из браузера:
+    `RENDER_SKIA_DECOR=0` — декор снова рисует браузер. Откат без выкладки."""
+    value = os.environ.get(f"RENDER_SKIA_{kind.upper()}", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
 # ============================================================ кривые (style.ts)
 
 MIN_ANIM_FRAMES = 8
@@ -307,6 +314,14 @@ STAMP_FROM = 1.6
 STAMP_FADE = 0.35
 WIPE_FADE = 0.2
 TAU = math.pi * 2
+# Знаки декора (`markAt`, `markDelay` в `motion.mjs`).
+MARK_STAGGER_S = 0.11
+MARK_FROM = 0.78
+MARK_OUT = 0.9
+MARK_PERIOD_S = 3.4
+MARK_FLOAT_RATIO = 0.055
+MARK_DRIFT_RATIO = 0.045
+MARK_SWAY_DEG = 3.5
 
 
 def _num(v: Any) -> float:
@@ -419,6 +434,49 @@ def overlay_at(o: dict[str, Any], frame: int, fps: float) -> dict[str, float | b
             "rotate": rotate}
 
 
+def mark_delay(o: dict[str, Any], index: int, fps: float) -> int:
+    """`markDelay`: знаки проступают по очереди, но все успевают до ухода."""
+    count = len(o.get("marks") or [])
+    if count < 2 or index <= 0:
+        return 0
+    life = _js_round(_num(o.get("end")) * fps) - _js_round(_num(o.get("start")) * fps)
+    room = life - _overlay_frames(o.get("in_frames")) - _overlay_frames(o.get("out_frames"))
+    fits = math.floor(max(0, room) / (count - 1))
+    return min(_js_round(MARK_STAGGER_S * fps), fits) * index
+
+
+def mark_at(o: dict[str, Any], index: int, frame: int, fps: float) -> dict[str, float | bool]:
+    """`markAt`: знак декора — проступает со своей задержкой, плывёт вверх и
+    покачивается со своей фазой. `rotate` — полный угол."""
+    marks = o.get("marks") or []
+    mark = marks[index] if 0 <= index < len(marks) else None
+    rest = _num(mark.get("rotate")) if mark else 0.0
+    f0 = _js_round(_num(o.get("start")) * fps)
+    f1 = _js_round(_num(o.get("end")) * fps)
+    begin = f0 + mark_delay(o, index, fps)
+    if not mark or not (begin < frame < f1):
+        return {"visible": False, "opacity": 0.0, "scale": 1.0, "dx": 0.0, "dy": 0.0, "rotate": rest}
+    t = _clamp01((frame - begin) / _overlay_frames(o.get("in_frames")))
+    q = _clamp01((f1 - frame) / _overlay_frames(o.get("out_frames")))
+    gone = 1 - q
+    fade = min(smooth_step(t), smooth_step(q))
+    opacity = _num(mark.get("opacity")) * fade
+    scale = (1 - (1 - MARK_FROM) * (1 - ease_out(t))) * (1 - (1 - MARK_OUT) * gone * gone)
+    seconds = (frame - f0) / fps
+    size = _num(mark.get("size"))
+    phase = _num(mark.get("phase"))
+    wave = size * MARK_FLOAT_RATIO
+    lived = (frame - begin) / fps
+    return {
+        "visible": opacity > 0,
+        "opacity": opacity,
+        "scale": scale,
+        "dx": wave * 0.6 * math.cos(TAU * (seconds / (MARK_PERIOD_S * 1.3) + phase)),
+        "dy": wave * math.sin(TAU * (seconds / MARK_PERIOD_S + phase)) - size * MARK_DRIFT_RATIO * lived,
+        "rotate": rest + MARK_SWAY_DEG * math.sin(TAU * (seconds / (MARK_PERIOD_S * 0.9) + phase)),
+    }
+
+
 # ============================================================ что рисует Skia
 
 
@@ -444,10 +502,54 @@ def owns_block(plan: RenderPlan, b: PlanBlock) -> bool:
 
 
 def owns_overlay(o: dict[str, Any]) -> bool:
-    """Элемент графики, который Skia рисует так же, как браузер: стикер."""
-    if o.get("kind") != "sticker" or o.get("behind"):
+    """Элемент графики, который Skia рисует так же, как браузер: стикер и декор."""
+    if o.get("behind"):
         return False
-    return bool(o.get("asset") or o.get("emoji"))
+    kind = o.get("kind")
+    if kind == "sticker":
+        return bool(o.get("asset") or o.get("emoji"))
+    if kind == "decor" and kind_enabled("decor"):
+        return o.get("glyph") in DECOR_GLYPHS and bool(o.get("marks"))
+    return False
+
+
+# Запас ко времени соседа браузера: блок субтитров уходит ещё после `end`, а
+# элемент — с хвостом анимации.
+BROWSER_NEIGHBOUR_PAD_S = 0.6
+
+
+def _browser_spans(plan: RenderPlan, blocks: frozenset[int], overlays: frozenset[int]
+                   ) -> list[tuple[float, float]]:
+    """Когда на экране есть что-то, что рисует браузер: элементы графики не
+    Skia, блоки субтитров не Skia, вставки b-roll и сцены."""
+    spans: list[tuple[float, float]] = []
+    for k, o in enumerate(overlay_items(plan)):
+        if k not in overlays:
+            spans.append((_num(o.get("start")), _num(o.get("end"))))
+    for i, b in enumerate(plan.blocks):
+        if i not in blocks:
+            spans.append((float(b.start), float(b.end)))
+    for item in plan.broll:
+        if item.asset:
+            spans.append((float(item.start), float(item.end)))
+    visuals = plan.meta.get("visuals") if isinstance(plan.meta, dict) else None
+    for scene in (visuals or {}).get("scenes") or []:
+        if isinstance(scene, dict):
+            spans.append((_num(scene.get("start")), _num(scene.get("end"))))
+    return spans
+
+
+def _alone(o: dict[str, Any], spans: list[tuple[float, float]]) -> bool:
+    """Элемент не встречается на экране с тем, что рисует браузер.
+
+    Слой Skia ложится ПОВЕРХ слоя браузера (`fastrender._Painter.paint`), а в
+    `Reel.tsx` декор лежит под плашками, вставками и субтитрами. Пока рядом нет
+    ничего браузерного, порядок слоёв не виден; встретились — элемент остаётся
+    браузеру целиком, и кадр выходит ровно прежним.
+    """
+    pad = BROWSER_NEIGHBOUR_PAD_S
+    a0, a1 = _num(o.get("start")) - pad, _num(o.get("end")) + pad
+    return not any(s0 < a1 and a0 < s1 for s0, s1 in spans)
 
 
 def overlay_items(plan: RenderPlan) -> list[dict[str, Any]]:
@@ -461,8 +563,18 @@ def ownership(plan: RenderPlan) -> tuple[frozenset[int], frozenset[int]]:
     if not available():
         return frozenset(), frozenset()
     blocks = frozenset(i for i, b in enumerate(plan.blocks) if owns_block(plan, b))
-    overlays = frozenset(i for i, o in enumerate(overlay_items(plan)) if owns_overlay(o))
-    return blocks, overlays
+    items = overlay_items(plan)
+    overlays = frozenset(i for i, o in enumerate(items) if owns_overlay(o))
+    # Декор — только без браузерных соседей (`_alone`). Соседи считаются от
+    # уже отобранного: отданный браузеру декор сам становится соседом, поэтому
+    # круг повторяется, пока выбор не перестанет меняться.
+    while True:
+        spans = _browser_spans(plan, blocks, overlays)
+        keep = frozenset(i for i in overlays
+                         if items[i].get("kind") != "decor" or _alone(items[i], spans))
+        if keep == overlays:
+            return blocks, overlays
+        overlays = keep
 
 
 # ============================================================ раскладка блока
@@ -882,6 +994,63 @@ def sticker_sprite(fonts: _Fonts, o: dict[str, Any], assets_dir: Path) -> Sprite
     return Sprite(_to_u8(_over(out, body)), -reach, -reach, d)
 
 
+# Знаки декора — та же разметка SVG, что `GLYPHS` в `Overlays.tsx` (сверяет
+# тест): `{c}` — цвет. Рисует их SVG-движок Skia — тот же, что в Chromium.
+DECOR_GLYPHS: dict[str, tuple[tuple[int, int], str]] = {
+    "question": ((100, 140),
+                 '<path d="M27 46 A23 23 0 1 1 66.26 62.26 C58.3 70.3 50 78 50 90 L50 93" fill="none" '
+                 'stroke="{c}" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>'
+                 '<circle cx="50" cy="124" r="11.5" fill="{c}"/>'),
+    "exclaim": ((100, 140),
+                '<path d="M34 22 C34 10 66 10 66 22 L58 92 C57 102 43 102 42 92 Z" fill="{c}"/>'
+                '<circle cx="50" cy="124" r="11.5" fill="{c}"/>'),
+    "sparkle": ((100, 100),
+                '<path d="M50 2 C54 32 68 46 98 50 C68 54 54 68 50 98 C46 68 32 54 2 50 C32 46 46 32 50 2 Z" '
+                'fill="{c}"/>'),
+    "confetti": ((100, 56), '<rect x="4" y="4" width="92" height="48" rx="12" fill="{c}"/>'),
+    "arrow": ((100, 100),
+              '<g fill="none" stroke="{c}" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">'
+              '<path d="M12 78 C22 40 52 22 84 26"/><path d="M60 12 L86 26 L66 48"/></g>'),
+}
+# `CONFETTI` из `Overlays.tsx`: цвет кусочка — по номеру знака.
+CONFETTI = ["#FFC83D", "#FF5A5F", "#2F6BFF", "#27C281", "#FF8FD1", "#FFFFFF"]
+DECOR_DENSITY = 2.0
+
+
+def decor_box(o: dict[str, Any], index: int) -> tuple[float, float]:
+    """Ширина и высота бокса знака: кегль — высота, ширина — по пропорции знака."""
+    (bw, bh), _ = DECOR_GLYPHS[o["glyph"]]
+    size = _num((o.get("marks") or [])[index].get("size"))
+    return size * bw / bh, size
+
+
+def decor_sprite(o: dict[str, Any], index: int) -> Sprite | None:
+    """Знак декора с тёмным оттиском (`Decor` в `Overlays.tsx`): копия контура
+    чёрным со сдвигом вниз на 3 % высоты, группой с прозрачностью 0.32, и сам знак."""
+    glyph = o.get("glyph")
+    if glyph not in DECOR_GLYPHS:
+        return None
+    (bw, bh), body = DECOR_GLYPHS[glyph]
+    w, h = decor_box(o, index)
+    if w <= 0 or h <= 0:
+        return None
+    color = CONFETTI[index % len(CONFETTI)] if glyph == "confetti" else (o.get("color") or "#FFFFFF")
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {bw} {bh}" width="{w}" height="{h}">'
+        f'<g transform="translate(0 {bh * 0.03:.1f})" opacity="0.32">{body.replace("{c}", "#000000")}</g>'
+        f'{body.replace("{c}", str(color))}</svg>'
+    )
+    dom = skia.SVGDOM.MakeFromStream(skia.MemoryStream(svg.encode("utf-8")))
+    if dom is None:
+        return None
+    pad = 2
+    surface, canvas = _new_surface(w + 2 * pad, h + 2 * pad, DECOR_DENSITY)
+    canvas.translate(pad, pad)
+    dom.setContainerSize(skia.Size(w, h))
+    dom.render(canvas)
+    return Sprite(_to_u8(_premul(_pixels(surface))), -pad, -pad, DECOR_DENSITY)
+
+
 def panel_sprite(width: float, height: float, radius: float, color: str, opacity: float) -> Sprite:
     """Заслонка панели (`backgroundImage` с прозрачностью из `lookFor`)."""
     surface, canvas = _new_surface(width + 2, height + 2, 1.0)
@@ -1131,7 +1300,26 @@ class SkiaLayer:
 
     # --- стикер
 
+    def _decor_ops(self, i: int, o: dict[str, Any], frame: int, ops: list[_Op]) -> None:
+        """Знаки декора: у каждого свой бокс вокруг центра (`mark.x`, `mark.y`)
+        и свой transform: translate(dx, dy) rotate(r) scale(s) от центра."""
+        for k, mark in enumerate(o.get("marks") or []):
+            state = mark_at(o, k, frame, self.fps)
+            if not state["visible"]:
+                continue
+            sprite = self._sprite(("d", i, k), lambda k=k: decor_sprite(o, k))
+            if sprite is None:
+                continue
+            w, h = decor_box(o, k)
+            cx, cy = _num(mark.get("x")), _num(mark.get("y"))
+            m = (_t(cx + float(state["dx"]), cy + float(state["dy"]))
+                 @ _r(float(state["rotate"])) @ _s(float(state["scale"])) @ _t(-w / 2, -h / 2))
+            ops.append(_Op(sprite, m, float(state["opacity"]), -1))
+
     def _sticker_ops(self, i: int, o: dict[str, Any], frame: int, ops: list[_Op]) -> None:
+        if o.get("kind") == "decor":
+            self._decor_ops(i, o, frame, ops)
+            return
         state = overlay_at(o, frame, self.fps)
         if not state["visible"]:
             return

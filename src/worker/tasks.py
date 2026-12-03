@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -880,6 +881,13 @@ class WorkerSettings:
     # С одной попыткой такая задача висела на своём проценте до сторожа, а потом
     # приходил отказ. Три — чтобы пережить и две выкладки подряд.
     max_tries = 3
+    # Как часто воркер заглядывает в очередь. Воркеров два (deploy/README.md,
+    # «Второй воркер»), и свободную задачу берёт тот, кто заглянул первым.
+    # Второй сервер монтирует в разы быстрее главного (замер 03.12.2026, один и
+    # тот же ролик 19 с: рендер 28 с против 170 с), поэтому главный заглядывает
+    # реже — `WORKER_POLL_DELAY` в его службе — и берёт ролик, только когда
+    # второй занят или недоступен. Цена — эти секунды до старта монтажа.
+    poll_delay = float(os.environ.get("WORKER_POLL_DELAY", "") or 0.5)
     # arq читает это как атрибут-значение, а не как метод.
     redis_settings = redis_settings()
 

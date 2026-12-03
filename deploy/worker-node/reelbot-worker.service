@@ -13,7 +13,7 @@ Environment=PYTHONUNBUFFERED=1
 # (src/storage/s3.py, RemoteStorage). Ключ ssh там заперт в папку хранилища.
 Environment=STORAGE_REMOTE=reelbot-main:
 # Не стартует, пока нет связи или код здесь не тот же, что на главном сервере.
-ExecStartPre=%h/reelbot/deploy/worker-node/precheck.sh
+ExecStartPre=/usr/bin/env bash %h/reelbot/deploy/worker-node/precheck.sh
 ExecStart=%h/reelbot-runtime/venv/bin/python -m arq src.worker.tasks.WorkerSettings
 Restart=always
 RestartSec=15

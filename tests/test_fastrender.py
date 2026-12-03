@@ -576,3 +576,75 @@ def test_a_held_last_frame_is_a_fresh_copy(tmp_path, monkeypatch):
     held = seen[30:]
     assert len(held) > 2
     assert set(held) == {seen[29]}, "удержанный кадр приходит чистым, без отрисовки прошлого"
+
+
+# ------------------------------------------------------------------ сцена: видео ставит Python
+
+
+def _scene(**kw) -> dict:
+    scene = {"layout": "card_top", "start": 1.0, "end": 3.0, "in_frames": 9, "out_frames": 9,
+             "window": {"x": 54.0, "y": 96.0, "width": 252.0, "height": 210.0}, "radius": 24.0,
+             "tilt": 0.0, "scale": 0.5, "tx": 0.0, "ty": 0.0, "chrome": "none", "bezel": 0.0,
+             "bezel_color": "#000000", "bg": {"kind": "gradient", "color": "#101522", "color2": "#1B2540",
+                                             "grid": 0.0, "line_color": "#000000", "asset": None},
+             "heading": None, "items": []}
+    scene.update(kw)
+    return scene
+
+
+def _scene_plan(*scenes) -> RenderPlan:
+    plan = _plan(visuals={"overlays": [], "scenes": list(scenes)})
+    plan.width, plan.height, plan.fps, plan.duration = 360, 640, 30, 4.0
+    return plan
+
+
+def test_a_scene_is_shot_once_at_rest_and_on_every_frame_of_its_moves():
+    plan = _scene_plan(_scene())
+    work = fr.browser_work(plan, 120)
+    assert not work.under, "сцену без телефона браузер целым кадром не снимает"
+    # Вход 30..39, покой, выход 81..90: вход и выход снимаются кадр в кадр,
+    # покой — один кадр на всю сцену.
+    for f in (31, 35, 38, 82, 86, 89):
+        assert f in work.stage, f
+    from src.core.overlays import stage_at
+
+    scene = plan.meta["visuals"]["scenes"][0]
+    still = [f for f in range(30, 91) if stage_at(scene, f, 30, 360, 640)["p"] == 1]
+    rest = [f for f in still if f in work.stage]
+    assert len(rest) == 1 and rest[0] == still[0]
+    assert all(work.stage_reuse[f] == rest[0] for f in still[1:])
+    assert 30 not in work.stage and 90 not in work.stage, "на краях сцены окно во весь кадр"
+
+
+def test_a_phone_scene_stays_a_whole_browser_frame():
+    """У телефона остров с глазком лежит поверх экрана — слоем под видео его не сделать."""
+    plan = _scene_plan(_scene(chrome="phone", bezel=12.0))
+    work = fr.browser_work(plan, 120)
+    assert 50 in work.under and not work.stage
+
+
+def test_the_scene_switch_hands_scenes_back_to_whole_frames(monkeypatch):
+    monkeypatch.setenv("RENDER_SKIA_SCENE", "0")
+    work = fr.browser_work(_scene_plan(_scene()), 120)
+    assert 50 in work.under and not work.stage
+
+
+def test_video_goes_into_the_window_over_the_scene_backdrop():
+    """Покой сцены: блок W×H, уменьшенный вдвое, от левого верхнего угла окна;
+    вне окна — фон сцены от браузера, внутри — видео."""
+    from src.pipeline import skia_layer
+
+    if not skia_layer.available():
+        pytest.skip("нет Skia")
+    plan = _scene_plan(_scene())
+    painter = fr._Painter(plan, 120)
+    w, h = plan.width, plan.height
+    video = np.concatenate([np.full(w * h, 200, np.uint8), np.full(w * h // 2, 128, np.uint8)])
+    shell = (np.full((h, w), 40, np.uint8), np.full((h // 2, w // 2), 128, np.uint8),
+             np.full((h // 2, w // 2), 128, np.uint8))
+    out = painter.paint(video.copy(), 60, None, None, ("stage", shell))
+    y = out[: w * h].reshape(h, w)
+    assert y[96 + 105, 54 + 126] == 200, "середина окна — видео"
+    assert y[20, 20] == 40 and y[500, 300] == 40, "вне окна — фон сцены"
+    # Скругление: угол окна — фон, чуть внутрь по диагонали — уже видео.
+    assert y[97, 55] < 120 and y[96 + 30, 54 + 30] == 200

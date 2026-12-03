@@ -115,6 +115,9 @@ def main() -> None:
     cfg = settings
     plan = RenderPlan.from_dict(json.loads((args.work / "plan.json").read_text(encoding="utf-8")))
     kinds = set(args.kinds.split(","))
+    if "scene" in kinds:
+        scene_main(args, plan, cfg)
+        return
     items = SL.overlay_items(plan)
     keep = [i for i, o in enumerate(items) if o.get("kind") in kinds and SL.owns_overlay(o)]
     # «caption» — блоки субтитров, которые Skia уже рисует (точка отсчёта).
@@ -198,6 +201,99 @@ class SimpleFeed:
 
     def file(self, frame: int) -> Path | None:
         return self.by_frame.get(frame)
+
+
+
+def scene_main(args, plan: RenderPlan, cfg) -> None:
+    """Сцены: целый кадр браузера (как было) против фона сцены от браузера и
+    видео в окне от `_Painter` (как стало)."""
+    import cv2
+
+    visuals = plan.meta.get("visuals") or {}
+    scenes = [s for s in visuals.get("scenes") or [] if FR._stage_in_python(s)]
+    if not scenes:
+        raise SystemExit("в плане нет сцен, которые собирает Python")
+    sub = copy.deepcopy(plan)
+    sub.blocks, sub.broll = [], []
+    sub.meta["visuals"] = {**visuals, "overlays": [], "transitions": visuals.get("transitions") or [],
+                           "scenes": [dict(s, heading=None, items=[]) for s in scenes]}
+    total = max(1, FR._js_round(sub.duration * sub.fps))
+    work_plan = FR.browser_work(sub, total, dedup=True)
+    every = sorted(set(work_plan.stage) | set(work_plan.stage_reuse))
+    frames = every[:: max(1, args.step)]
+    if args.frames:
+        frames = [int(f) for f in args.frames.split(",")]
+
+    with tempfile.TemporaryDirectory(prefix="parity-") as tmp:
+        work = Path(tmp)
+        for f in args.work.iterdir():
+            if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".ttf", ".otf", ".mp4"):
+                shutil.copy2(f, work / f.name)  # копия: по ссылкам сервер рендера файлы не отдаёт
+        staged = R.prepare_assets(copy.deepcopy(sub), work, cfg=cfg)
+        req = R.RenderRequest(plan=staged, out=work / "browser.unused.mp4", assets_dir=work,
+                              job_key=f"parity-{work.name}", crf=cfg.render_crf,
+                              concurrency=cfg.render_concurrency, x264_preset=cfg.render_x264_preset,
+                              gl=cfg.render_gl or None)
+        payload = json.loads(R._request_payload(req))
+        shots = sorted({work_plan.stage_reuse.get(f, f) for f in frames})
+        payload["passes"] = [
+            {"layers": "under", "frames": frames, "dir": str((work / "under").resolve())},
+            {"layers": "stage", "frames": shots, "dir": str((work / "stage").resolve())},
+        ]
+        payload["browserBlocks"] = []
+        payload["totalFrames"] = len(frames) + len(shots)
+        done = subprocess.run(["node", str(R.RENDER_CLI)], input=json.dumps(payload, ensure_ascii=False),
+                              text=True, capture_output=True, timeout=3600)
+        if done.returncode != 0:
+            raise SystemExit("браузер не отрисовал:\n" + done.stderr[-3000:])
+
+        def shot(folder: str, frame: int) -> Path | None:
+            hits = [p for p in (work / folder).glob("element-*.jpeg") if int(p.stem.split("-", 1)[1]) == frame]
+            return hits[0] if hits else None
+
+        painter = FR._Painter(sub, total)
+        w, h = sub.width, sub.height
+        video = FR._resolve(sub.video, work)
+        decode = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-i", video, "-map", "0:v:0",
+                  "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={sub.fps}",
+                  "-frames:v", str(max(frames) + 1), "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
+        proc = subprocess.Popen(decode, stdout=subprocess.PIPE)
+        size = w * h * 3 // 2
+        want = set(frames)
+        values, worst = [], (99.0, None)
+        for f in range(max(frames) + 1):
+            raw = proc.stdout.read(size)
+            if len(raw) < size:
+                break
+            if f not in want:
+                continue
+            old = painter.prepare("under", shot("under", f))
+            stage = painter.prepare("stage", shot("stage", work_plan.stage_reuse.get(f, f)))
+            buf = np.frombuffer(raw, np.uint8).copy()
+            a = painter.paint(buf.copy(), f, old)
+            b = painter.paint(buf.copy(), f, None, None, stage)
+            ya = a[: w * h].reshape(h, w).astype(np.float64)
+            yb = b[: w * h].reshape(h, w).astype(np.float64)
+            err = float(np.mean((ya - yb) ** 2))
+            score = 99.0 if err == 0 else 10 * math.log10(255 * 255 / err)
+            values.append(score)
+            print(f"кадр {f:5d}  весь кадр: {score:5.1f} дБ", flush=True)
+            if score < worst[0]:
+                worst = (score, (f, a, b))
+            if args.frames:
+                args.out.mkdir(parents=True, exist_ok=True)
+                for tag, img in (("b", a), ("s", b)):
+                    cv2.imwrite(str(args.out / f"f{f}-{tag}.png"), cv2.cvtColor(yuv_to_rgb(img, w, h), cv2.COLOR_RGB2BGR))
+        proc.kill()
+        print(f"\nкадров {len(values)}; PSNR среднее {np.mean(values):.1f} дБ, худший {min(values):.1f} дБ", flush=True)
+        if worst[1] is not None:
+            f, a, b = worst[1]
+            ra, rb = yuv_to_rgb(a, w, h), yuv_to_rgb(b, w, h)
+            diff = np.clip(np.abs(ra.astype(np.int16) - rb.astype(np.int16)) * 4, 0, 255).astype(np.uint8)
+            args.out.mkdir(parents=True, exist_ok=True)
+            target = args.out / f"worst-scene-{f}.png"
+            cv2.imwrite(str(target), cv2.cvtColor(np.concatenate([ra, rb, diff], axis=1), cv2.COLOR_RGB2BGR))
+            print(f"худший кадр: {target} (браузер | Python | разница ×4)", flush=True)
 
 
 if __name__ == "__main__":

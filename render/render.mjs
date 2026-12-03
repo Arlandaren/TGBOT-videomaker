@@ -122,7 +122,8 @@ const readStdin = () =>
  * отдельные картинки — только те кадры и слои, которые не умеет ffmpeg.
  *
  * Проход — `{layers, frames, dir}`: `overlay` снимается в PNG с прозрачностью
- * и без видео, `under` — целым кадром в JPEG. Браузер один на все проходы:
+ * и без видео, `under` — целым кадром в JPEG, `stage` — сцена без видео (фон и
+ * рамка; окно наполнит Python) тоже в JPEG. Браузер один на все проходы:
  * запуск Chromium стоит секунды, а проходов обычно два. Файлы называются
  * `element-<номер кадра>.<ext>` — номер кадра ролика, а не порядковый.
  */
@@ -134,6 +135,8 @@ const renderPasses = async (req, serveUrl, baseProps, prefix) => {
     for (const pass of req.passes) {
       if (!Array.isArray(pass.frames) || pass.frames.length === 0) continue;
       const overlay = pass.layers === "overlay";
+      // Сцена без видео: окно наполнит Python, браузеру декодировать нечего.
+      const bare = overlay || pass.layers === "stage";
       const inputProps = {
         ...baseProps,
         layers: pass.layers,
@@ -143,7 +146,9 @@ const renderPasses = async (req, serveUrl, baseProps, prefix) => {
         assetsPrefix: prefix,
         ...(overlay
           ? { video: null, audio: null, preset: { ...baseProps.preset, background: "transparent" } }
-          : {}),
+          : bare
+            ? { video: null, audio: null }
+            : {}),
       };
       const composition = await selectComposition({
         serveUrl,

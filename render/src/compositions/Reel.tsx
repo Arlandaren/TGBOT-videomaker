@@ -37,12 +37,15 @@ import { Stage } from "../visuals/Stage";
  *   подложку карточки (ей нужны пиксели видео) рисует Python, поэтому здесь
  *   вставка снимается без неё;
  * - `under` — весь кадр, кроме простых субтитров и полосы: там, где слою нужны
- *   пиксели видео (окно сцены, стеклянная панель с размытием).
+ *   пиксели видео (окно сцены, стеклянная панель с размытием);
+ * - `stage` — только сцена БЕЗ видео: фон, корпус рамки, тень окна. Видео в
+ *   окно ставит Python (`fastrender._Painter`) по тем же формулам `stageAt`.
+ *   В покое сцены этот кадр не меняется, и браузер снимает его один раз.
  *
  * `browserBlocks` — номера блоков, которые рисует браузер (заголовок, плашка,
  * значок, панель, уход за голову); остальные блоки рисует libass.
  */
-type FastLayers = { layers?: "overlay" | "under"; browserBlocks?: number[] };
+type FastLayers = { layers?: "overlay" | "under" | "stage"; browserBlocks?: number[] };
 
 export const Reel: React.FC<RenderPlan> = (plan) => {
   const { preset } = plan;
@@ -58,6 +61,15 @@ export const Reel: React.FC<RenderPlan> = (plan) => {
     const keep = new Set(browserBlocks ?? []);
     return (plan.blocks ?? []).filter((_, i) => keep.has(i));
   }, [plan.blocks, layers, browserBlocks]);
+
+  if (layers === "stage") {
+    // Окно пустое: под ним виден фон сцены, а видео наложит Python.
+    return (
+      <AbsoluteFill style={{ backgroundColor: preset.background }}>
+        <Stage plan={plan}>{null}</Stage>
+      </AbsoluteFill>
+    );
+  }
 
   if (layers === "overlay") {
     return (

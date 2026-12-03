@@ -122,10 +122,15 @@ class BrowserWork:
     # Кадр слоя → кадр, который браузер уже снял и который выглядит так же
     # (`_changing`): такие кадры браузер не снимает вовсе.
     reuse: dict[int, int] = field(default_factory=dict)
+    # Сцена без видео (`Reel.tsx`, слои `stage`): фон, корпус рамки и тень окна,
+    # видео в окно ставит `_Painter`. В покое сцены кадр один на всю сцену —
+    # остальные кадры берут его (`stage_reuse`).
+    stage: tuple[int, ...] = ()
+    stage_reuse: dict[int, int] = field(default_factory=dict)
 
     @property
     def frames(self) -> int:
-        return len(self.under) + len(self.overlay)
+        return len(self.under) + len(self.overlay) + len(self.stage)
 
 
 def _browser_block(b: Any) -> bool:
@@ -289,8 +294,10 @@ def browser_work(
     )
     visuals = plan.meta.get("visuals") or {}
     under: set[int] = set()
+    staged: set[int] = set()
     for scene in visuals.get("scenes") or []:
-        under.update(_span(float(scene.get("start", 0)), float(scene.get("end", 0)), fps, total))
+        span = _span(float(scene.get("start", 0)), float(scene.get("end", 0)), fps, total)
+        (staged if _stage_in_python(scene) else under).update(span)
     for i in blocks:
         if _frosted(plan, plan.blocks[i]):
             under.update(_span(plan.blocks[i].start, plan.blocks[i].end, fps, total))
@@ -321,8 +328,56 @@ def browser_work(
             else:
                 reuse[f] = last
         overlay = shot
+    stage, stage_reuse = _stage_shots(plan, staged - under, total)
     return BrowserWork(blocks=blocks, under=tuple(sorted(under)),
-                       overlay=tuple(sorted(overlay)), reuse=reuse)
+                       overlay=tuple(sorted(overlay)), reuse=reuse,
+                       stage=tuple(sorted(stage)), stage_reuse=stage_reuse)
+
+
+def _stage_in_python(scene: dict[str, Any]) -> bool:
+    """Сцена, видео в которую ставит Python, а браузер снимает только фон.
+
+    Телефон — нет: остров с глазком камеры лежит ПОВЕРХ экрана, а слой сцены
+    уходит под видео. Выключатель — `RENDER_SKIA_SCENE=0`: сцены снова целым
+    кадром браузера.
+    """
+    from src.pipeline.skia_layer import kind_enabled
+
+    return kind_enabled("scene") and (scene.get("chrome") or "none") != "phone"
+
+
+def active_scene(scenes: list[dict[str, Any]], frame: int, fps: float) -> int:
+    """`activeScene` из `motion.mjs`: номер сцены на кадре или -1."""
+    for i, scene in enumerate(scenes):
+        if _js_round(float(scene.get("start", 0)) * fps) <= frame <= _js_round(float(scene.get("end", 0)) * fps):
+            return i
+    return -1
+
+
+def _stage_shots(plan: RenderPlan, frames: set[int], total: int) -> tuple[set[int], dict[int, int]]:
+    """Какие кадры сцены снимает браузер: каждый кадр входа и выхода (окно
+    меняет размер и тень) и первый кадр покоя — остальной покой берёт его."""
+    from src.core.overlays import stage_at
+
+    scenes = (plan.meta.get("visuals") or {}).get("scenes") or []
+    shots: set[int] = set()
+    reuse: dict[int, int] = {}
+    rest: dict[int, int] = {}
+    for f in sorted(frames):
+        i = active_scene(scenes, f, plan.fps)
+        if i < 0:
+            continue
+        p = stage_at(scenes[i], f, int(plan.fps), plan.width, plan.height)["p"]
+        if p <= 0:
+            continue  # окно во весь кадр: сцены на этом кадре нет
+        if p < 1:
+            shots.add(f)
+        elif i in rest:
+            reuse[f] = rest[i]
+        else:
+            rest[i] = f
+            shots.add(f)
+    return shots, reuse
 
 
 def supports(plan: RenderPlan, *, all_captions: bool = False) -> tuple[bool, str]:
@@ -514,6 +569,7 @@ class _Painter:
         self.cards = card_backdrops(plan)
         # CSS `blur(Npx)` — гаусс с σ = N пикселей кадра.
         self.sigma = float(_js_round(self.h * BACKDROP_BLUR))
+        self._windows: dict[tuple, tuple] = {}
 
     def _soften(self, plane: np.ndarray, sigma: float) -> np.ndarray:
         """Гаусс с большим σ: на уменьшенной плоскости, потом обратно. Так же
@@ -607,9 +663,12 @@ class _Painter:
         """
         if path is None:
             return None
-        if kind == "under":
+        if kind in ("under", "stage"):
             img = self._read(path, self.cv2.IMREAD_COLOR)
-            return None if img is None else self._whole(img)
+            if img is None:
+                return None
+            whole = self._whole(img)
+            return whole if kind == "under" else ("stage", whole[1])
         img = self._read(path, self.cv2.IMREAD_UNCHANGED)
         if img is None:
             return None
@@ -676,7 +735,76 @@ class _Painter:
             plane[cy0:cy1, cx0:cx1] = np.clip(ps + (layer - ps) * a2 + 0.5, 0, 255).astype(np.uint8)
         return y, u, v
 
-    def paint(self, buf: np.ndarray, frame: int, layer=None, skia=None) -> np.ndarray:
+    def _window(self, frame: int):
+        """Окно сцены на кадре: (матрица видео 3×3, маска окна, маска на
+        половинном разрешении) или None — сцены нет. Маска — скруглённый
+        прямоугольник окна с наклоном, умноженный на покрытие блока видео W×H:
+        где блок окно не накрыл, виден фон сцены, как и в браузере."""
+        from src.core.overlays import stage_at
+
+        scenes = (self.plan.meta.get("visuals") or {}).get("scenes") or []
+        i = active_scene(scenes, frame, self.plan.fps)
+        if i < 0:
+            return None
+        st = stage_at(scenes[i], frame, int(self.plan.fps), self.w, self.h)
+        if st["p"] <= 0:
+            return None
+        key = tuple(round(float(st[k]), 4) for k in ("x", "y", "width", "height", "radius", "tilt",
+                                                     "scale", "tx", "ty"))
+        cached = self._windows.get(key)
+        if cached is not None:
+            return cached
+        cv2 = self.cv2
+        x, y, ww, wh, radius, tilt, scale, tx, ty = key
+        cx, cy = x + ww / 2, y + wh / 2
+        a = math.radians(tilt)
+        c, sn = math.cos(a), math.sin(a)
+        rot = np.array([[c, -sn, cx - c * cx + sn * cy], [sn, c, cy - sn * cx - c * cy], [0, 0, 1]])
+        place = rot @ np.array([[1, 0, x], [0, 1, y], [0, 0, 1]], dtype=np.float64)
+        video = place @ np.array([[scale, 0, tx], [0, scale, ty], [0, 0, 1]], dtype=np.float64)
+        # Окно: скруглённый прямоугольник в своих координатах → кадр.
+        from src.pipeline.skia_layer import skia
+
+        surface = skia.Surface(self.w, self.h)
+        canvas = surface.getCanvas()
+        canvas.clear(skia.ColorTRANSPARENT)
+        canvas.concat(skia.Matrix.MakeAll(*place[0], *place[1], *place[2]))
+        r = max(0.0, min(radius, ww / 2, wh / 2))
+        canvas.drawRRect(skia.RRect.MakeRectXY(skia.Rect.MakeXYWH(0, 0, ww, wh), r, r),
+                         skia.Paint(AntiAlias=True, Color=skia.ColorWHITE))
+        mask = surface.makeImageSnapshot().toarray()[..., 3].astype(np.float32) * (1 / 255)
+        cover = cv2.warpAffine(np.ones((self.h, self.w), np.float32), video[:2].astype(np.float32),
+                               (self.w, self.h), flags=cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        alpha = mask * cover
+        out = (video, alpha, self._half(alpha))
+        if len(self._windows) > 64:
+            self._windows.clear()
+        self._windows[key] = out
+        return out
+
+    def _in_scene(self, y, u, v, frame: int, stage):
+        """Видео — в окно сцены поверх её фона (`Stage.tsx`): блок W×H с
+        transform контракта, окно режет его по скруглённому прямоугольнику."""
+        win = self._window(frame)
+        if win is None:
+            return y, u, v
+        cv2 = self.cv2
+        video, alpha, alpha2 = win
+        half = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]]) @ video @ np.array(
+            [[2, 0, 0], [0, 2, 0], [0, 0, 1]], dtype=np.float64)
+        sy, su, sv = stage
+        out = []
+        for plane, bg, m, a, size in ((y, sy, video, alpha, (self.w, self.h)),
+                                      (u, su, half, alpha2, (self.w // 2, self.h // 2)),
+                                      (v, sv, half, alpha2, (self.w // 2, self.h // 2))):
+            moved = cv2.warpAffine(plane, m[:2].astype(np.float32), size, flags=cv2.INTER_LINEAR,
+                                   borderMode=cv2.BORDER_CONSTANT, borderValue=0).astype(np.float32)
+            base = bg.astype(np.float32)
+            out.append(np.clip(base + (moved - base) * a + 0.5, 0, 255).astype(np.uint8))
+        return tuple(out)
+
+    def paint(self, buf: np.ndarray, frame: int, layer=None, skia=None, stage=None) -> np.ndarray:
         cv2 = self.cv2
         w, h = self.w, self.h
         y = buf[: w * h].reshape(h, w)
@@ -697,6 +825,10 @@ class _Painter:
                 y = cv2.warpAffine(y, full, (w, h), flags=flags, borderMode=border)
                 u = cv2.warpAffine(u, half, (w // 2, h // 2), flags=flags, borderMode=border)
                 v = cv2.warpAffine(v, half, (w // 2, h // 2), flags=flags, borderMode=border)
+            if stage is not None:
+                # Сцена (`Stage.tsx`) лежит под вспышкой: видео с камерой и
+                # переходом — в окно поверх фона сцены, вспышка — поверх всего.
+                y, u, v = self._in_scene(y, u, v, frame, stage[1])
             if m.flash > 0:
                 # Белый слой поверх видео с прозрачностью `flash` (`CutFlash`).
                 a = m.flash
@@ -740,7 +872,7 @@ def _filter_path(path: Path) -> str:
     return str(path).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
 
 
-_FRAME_DONE = re.compile(r"\[render\] frame (under|overlay) (\d+)")
+_FRAME_DONE = re.compile(r"\[render\] frame (under|overlay|stage) (\d+)")
 
 
 class _BrowserFeed:
@@ -762,8 +894,11 @@ class _BrowserFeed:
 
         self.work = work
         self.kind = {f: "under" for f in work.under} | {f: "overlay" for f in work.overlay}
-        self.dirs = {"under": work_dir / "browser-under", "overlay": work_dir / "browser-overlay"}
-        self.ready: dict[int, Path | None] = {}
+        self.stage = frozenset(work.stage)
+        self.dirs = {"under": work_dir / "browser-under", "overlay": work_dir / "browser-overlay",
+                     "stage": work_dir / "browser-stage"}
+        # Готовые кадры по (проход, номер): кадр сцены и слой поверх него — разные файлы.
+        self.ready: dict[tuple[str, int], Path | None] = {}
         self.cond = threading.Condition()
         self.finished = False
         self.tail: list[str] = []
@@ -802,7 +937,8 @@ class _BrowserFeed:
         payload = json.loads(R._request_payload(req))
         passes = [
             {"layers": kind, "frames": list(frames), "dir": str(self.dirs[kind].resolve())}
-            for kind, frames in (("under", work.under), ("overlay", work.overlay)) if frames
+            for kind, frames in (("under", work.under), ("overlay", work.overlay), ("stage", work.stage))
+            if frames
         ]
         # Проход, чьи кадры нужны конвейеру раньше, идёт первым.
         payload["passes"] = sorted(passes, key=lambda p: p["frames"][0])
@@ -827,7 +963,8 @@ class _BrowserFeed:
     def _file(self, kind: str, frame: int) -> Path | None:
         folder = self.dirs[kind]
         ext = "png" if kind == "overlay" else "jpeg"
-        for pad in {1, len(str(frame)), len(str(max(self.kind))), len(str(max(self.kind) + 1))}:
+        top = max([*self.kind, *self.stage])
+        for pad in {1, len(str(frame)), len(str(top)), len(str(top + 1))}:
             p = folder / f"element-{frame:0{pad}d}.{ext}"
             if p.exists():
                 return p
@@ -844,7 +981,7 @@ class _BrowserFeed:
                 kind, frame = m.group(1), int(m.group(2))
                 path = self._file(kind, frame)
                 with self.cond:
-                    self.ready[frame] = path
+                    self.ready[(kind, frame)] = path
                     self.cond.notify_all()
                 continue
             self.tail.append(line.rstrip())
@@ -857,15 +994,17 @@ class _BrowserFeed:
             self.finished = True
             self.cond.notify_all()
 
-    def wait(self, frame: int) -> Path | None:
-        """Файл кадра браузера; ждёт, пока он не снят. Не снялся — None."""
+    def wait(self, frame: int, kind: str | None = None) -> Path | None:
+        """Файл кадра браузера; ждёт, пока он не снят. Не снялся — None.
+        `kind` — проход; без него — тот, что у кадра в `kind` (под слоем или поверх)."""
+        key = (kind or self.kind[frame], frame)
         with self.cond:
-            while frame not in self.ready and not self.finished:
+            while key not in self.ready and not self.finished:
                 self.cond.wait(timeout=5)
-            path = self.ready.get(frame)
+            path = self.ready.get(key)
         if path is None and self.finished:
             # Строка о кадре могла не дойти: последняя попытка — по диску.
-            path = self._file(self.kind[frame], frame)
+            path = self._file(*key)
         return path
 
     def close(self) -> None:
@@ -874,7 +1013,8 @@ class _BrowserFeed:
         код, и целиком собранный ролик выбрасывался ради обычного рендера."""
         if self.proc.poll() is None:
             with self.cond:
-                done = all(f in self.ready for f in self.kind)
+                done = (all((k, f) in self.ready for f, k in self.kind.items())
+                        and all(("stage", f) in self.ready for f in self.stage))
             if done:
                 try:
                     self.proc.wait(timeout=30)
@@ -918,8 +1058,10 @@ PAINT_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))
 PAINT_AHEAD = 12
 
 
-def _painted(painter: "_Painter", buf: np.ndarray, frame: int, layer, tiles) -> bytes:
-    if tiles:
+def _painted(painter: "_Painter", buf: np.ndarray, frame: int, layer, tiles, stage=None) -> bytes:
+    if stage is not None:
+        painted = painter.paint(buf, frame, layer, painter.skia_tiles(tiles) if tiles else None, stage)
+    elif tiles:
         painted = painter.paint(buf, frame, layer, painter.skia_tiles(tiles))
     else:
         painted = painter.paint(buf, frame, layer)
@@ -1044,6 +1186,9 @@ def render_fast(
         if sk is not None and sk_frames else None
     )
 
+    stage_shots = frozenset(getattr(feed, "stage", ()) or ())
+    stage_pending: dict[int, Future] = {}
+
     def schedule(upto: int) -> None:
         if feed is None or pool is None:
             return
@@ -1051,6 +1196,10 @@ def render_fast(
             if f in feed.kind and f not in pending:
                 pending[f] = pool.submit(
                     lambda f=f: painter.prepare(feed.kind[f], feed.wait(f))
+                )
+            if f in stage_shots and f not in stage_pending:
+                stage_pending[f] = pool.submit(
+                    lambda f=f: painter.prepare("stage", feed.wait(f, "stage"))
                 )
 
     dec = subprocess.Popen(decode, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1075,6 +1224,7 @@ def render_fast(
     missing = 0
     finished = False
     held: tuple[int, Any] = (-1, None)
+    stage_held: tuple[int, Any] = (-1, None)
     # Байты последнего прочитанного кадра — как их отдал декодер. Буфер кадра
     # `paint` красит на месте, поэтому удерживать надо именно байты, а не буфер.
     last_raw = bytes(size)
@@ -1117,6 +1267,19 @@ def render_fast(
                 layer = kept if src == work.reuse[frame] else None
                 if src != work.reuse[frame]:
                     log.warning("кадр %d: нет снятого кадра %d — кадр без слоя", frame, work.reuse[frame])
+            # Фон сцены: снятый на этом кадре или — в покое — снятый раньше.
+            stage = None
+            if frame in stage_pending:
+                stage = stage_pending.pop(frame).result()
+                stage_held = (frame, stage)
+                if stage is None:
+                    missing += 1
+            elif frame in work.stage_reuse:
+                src, kept = stage_held
+                stage = kept if src == work.stage_reuse[frame] else None
+                if stage is None:
+                    missing += 1
+                    log.warning("кадр %d: нет фона сцены с кадра %d", frame, work.stage_reuse[frame])
             # Сбой Skia не прячется: ролик без субтитров хуже обычного рендера,
             # а `render._arender_fast` на исключении соберёт его браузером.
             tiles = sk_pool.take(frame) if sk_pool is not None and frame in sk_frames else None
@@ -1124,7 +1287,7 @@ def render_fast(
             # numpy отпускают GIL. В один поток кодер ждал её: на ролике 59 с
             # цикл шёл 66 с при кодере в 21 с (замер 02.12.2026). В кодер кадры
             # уходят строго по порядку.
-            painting.append(paint_pool.submit(_painted, painter, buf, frame, layer, tiles))
+            painting.append(paint_pool.submit(_painted, painter, buf, frame, layer, tiles, stage))
             while len(painting) > PAINT_AHEAD:
                 enc.stdin.write(painting.popleft().result())
             frame += 1

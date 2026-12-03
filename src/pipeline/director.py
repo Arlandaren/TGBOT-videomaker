@@ -872,6 +872,11 @@ STEADY_MAX_CHARS = 48
 # Кегль блока — «мелкий» размер сцены из редактора (`render_plan.BLOCK_SIZE_SCALE`,
 # 0.8 от кегля темы). Человек в редакторе может вернуть сцене обычный.
 STEADY_SIZE = "s"
+# Пауза, которую блок переживает, не разрываясь. `sub_gap_split` (0.6 с) для
+# этого мал: у говорящего с частыми паузами блоки выходили по 1-3 слова (12 %
+# блоков на живых листах; с порогом 1 с — 4 %). Паузы длиннее `cut_max_gap`
+# вырезаются из ролика вовсе.
+STEADY_GAP = 1.0
 # Запятая и её родня: рез после них лучше, чем посреди оборота.
 STEADY_SOFT_MARKS = (",", ";", ":", "—", "–")
 
@@ -886,7 +891,7 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
     наверху, привязка к голове и стопка плашек списка разжалованы в обычные
     блоки, а слова пересобраны в блоки подлиннее.
 
-    Пересборка идёт внутри связной речи (до паузы `sub_gap_split`): кусок
+    Пересборка идёт внутри связной речи (до паузы `STEADY_GAP`): кусок
     делится на равные блоки не длиннее `STEADY_MAX_WORDS`, а рез сдвигается на
     слово, если рядом конец предложения, запятая или граница блока режиссёра.
 
@@ -901,7 +906,7 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
     runs: list[list[tuple[CaptionWord, int]]] = []
     for item in flat:
         word = by_idx[item[0].word_idx]
-        if runs and word.start - by_idx[runs[-1][-1][0].word_idx].end <= cfg.sub_gap_split:
+        if runs and word.start - by_idx[runs[-1][-1][0].word_idx].end <= STEADY_GAP:
             runs[-1].append(item)
         else:
             runs.append([item])

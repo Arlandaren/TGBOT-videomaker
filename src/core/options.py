@@ -58,6 +58,7 @@ THEME_LABELS: dict[str, dict[str, str]] = {
     # Темы с парой шрифтов: мелкие слова одним, выделенное — другим.
     "script": {"ru": "Рукописный акцент", "en": "Handwritten accent"},
     "slant": {"ru": "Наклонный акцент", "en": "Slanted accent"},
+    "spotlight": {"ru": "Красное слово в три строки", "en": "Red word, three lines"},
     "marker": {"ru": "С маркером", "en": "Marker accent"},
     "cursive": {"ru": "С курсивом", "en": "Italic accent"},
     "widescreen": {"ru": "Как в кино", "en": "Cinematic"},

@@ -30,6 +30,17 @@ from src.pipeline.audio_post import (
     synth_sfx,
 )
 
+@pytest.fixture(autouse=True)
+def _whoosh_on(request, monkeypatch):
+    """Тракт whoosh проверяется как раньше, хотя в проде он выключен.
+
+    `BROLL_WHOOSH = False` — просьба пользователя (03.12.2026); сам механизм
+    остался, и тесты ниже держат его рабочим на случай, если вернут.
+    """
+    if request.node.name != "test_a_picture_comes_in_silently_by_default":
+        monkeypatch.setattr("src.pipeline.audio_post.BROLL_WHOOSH", True)
+
+
 VOICE_HZ = 220
 MUSIC_HZ = 3000  # четыре октавы от голоса: полосовой фильтр разведёт их начисто
 
@@ -918,3 +929,19 @@ def test_a_reel_track_stays_audible_under_the_voice(tmp_path, voice_video):
     assert track is not None
     drop = band_rms(track.path, MUSIC_HZ, 3.8, 1.5) - band_rms(track.path, MUSIC_HZ, 1.0, 1.5)
     assert abs(drop - abs(REEL_DUCK_DB)) < 1.5, f"трек присел на {drop:.1f} дБ"
+
+
+def test_a_picture_comes_in_silently_by_default():
+    """Вставка входит молча: «вжух» на картинке пользователь попросил убрать."""
+    from src.pipeline import audio_post
+
+    assert audio_post.BROLL_WHOOSH is False
+    ws = [Word(idx=i, text=f"w{i}", start=i * 0.5, end=i * 0.5 + 0.4) for i in range(8)]
+    edl = EDL(
+        source_duration=5.0, words=ws,
+        cuts=[Cut(src_in=0.0, src_out=5.0, reason="keep")],
+        captions=[CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(4)])],
+        broll=[Broll(word_idx=4, duration=1.5, query="car", anim=BrollAnim.POP_IN)],
+    )
+    assert SFX_WHOOSH not in [s.name for s in plan_sfx(edl, preset=load_preset("bold"))]
+

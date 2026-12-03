@@ -410,6 +410,8 @@ class _Ruler:
     accent_metrics: FontMetrics | None = None
     # Поправка темы к пробелу между словами (`FontSpec.word_spacing`).
     word_spacing: float = 0.0
+    # Выделенное слово стоит на своей строке (`ACCENT_OWN_LINE`).
+    accent_alone: bool = False
 
     def word(self, word: PlanWord, size: float) -> float:
         """Ширина слова вместе с эмодзи.
@@ -468,6 +470,14 @@ class _Ruler:
         return max(floor, min(size, (self.budget - b) / a))
 
 
+# Темы, у которых выделенное слово всегда стоит на СВОЕЙ строке: мелкая строка,
+# крупное слово, мелкая строка. Так набран образец, под который пользователь
+# попросил подогнать монтаж 03.12.2026 («скопировать прям 1в1»): «Моя / ЛЮБОВЬ /
+# как сказка». Список по имени темы, а не поле пресета, временно: `preset.py` в
+# этот день правила соседняя сессия; место этому — `Caption`.
+ACCENT_OWN_LINE = frozenset({"spotlight"})
+
+
 def _greedy(words: Sequence[PlanWord], ruler: _Ruler) -> list[list[PlanWord]]:
     """Жадная укладка по уже проставленным кеглям. Порядок слов не меняется."""
     lines: list[list[PlanWord]] = [[]]
@@ -484,7 +494,10 @@ def _greedy(words: Sequence[PlanWord], ruler: _Ruler) -> list[list[PlanWord]]:
     for w in words:
         size = w.size or ruler.base_size
         own = ruler.word(w, size)
-        if lines[-1] and width_with(own, size) > ruler.budget:
+        alone = ruler.accent_alone and (
+            w.emphasis != "none" or (bool(lines[-1]) and lines[-1][-1].emphasis != "none")
+        )
+        if lines[-1] and (alone or width_with(own, size) > ruler.budget):
             lines.append([])
             owns, smallest = [], float("inf")
         lines[-1].append(w)
@@ -519,6 +532,7 @@ def wrap_block(
         budget=caption_text_width(preset, frame_width),
         accent_metrics=accent_metrics_for(preset),
         word_spacing=preset.font.word_spacing,
+        accent_alone=preset.name in ACCENT_OWN_LINE,
     )
     floor_ratio = max(0.05, min(1.0, preset.caption.min_word_scale))
     max_lines = max(1, preset.caption.max_lines)

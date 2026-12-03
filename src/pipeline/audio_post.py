@@ -56,6 +56,10 @@ SFX_SWISH = "swish"
 SFX_TICK = "tick"
 MUSIC_SUFFIXES = (".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac")
 SFX_SUFFIXES = (".flac", ".wav", ".mp3", ".m4a", ".ogg")
+# Whoosh на входе картинки. Выключен по просьбе пользователя (03.12.2026: «убери
+# этот фоновый "вжух" когда появляется картинка»): в образце, под который
+# подгоняется монтаж, вставка входит молча. Рез с укрупнением звучит как раньше.
+BROLL_WHOOSH = False
 # Эффекты лежат в репозитории во flac, а не в wav: сжатие тут ни при чём —
 # `*.wav` перечислен в .gitignore (туда сыплются временные дорожки джобов), и
 # wav-эффект просто не доехал бы до чужой машины. Flac побитово тот же звук.
@@ -468,7 +472,7 @@ def plan_sfx(
     gain = preset.audio.sfx_gain_db
     accepted: list[tuple[float, Sfx]] = []
 
-    for b in edl.broll:
+    for b in edl.broll if BROLL_WHOOSH else ():
         w = by_idx.get(b.word_idx)
         win = tl.word_window(w) if w is not None else None
         if win is None:

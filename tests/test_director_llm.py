@@ -256,11 +256,11 @@ async def test_a_quiet_block_comes_out_as_bottom_posters():
     assert edl.captions[0].words[1].emphasis.value == "shout"
 
 
-def test_steady_captions_regroup_speech_into_long_small_blocks():
-    """Связная речь пересобирается в блоки по 6-7 слов мелким размером сцены.
+def test_steady_captions_regroup_speech_by_phrase():
+    """Связная речь пересобирается в блоки до пяти слов кеглем темы.
 
-    Вторая просьба пользователя 03.12.2026: «сделай 6-7 слов в блоке и уменьши
-    кегль». Рез встаёт у конца предложения, если тот в слове от ровного деления.
+    Образец, который пользователь попросил скопировать (03.12.2026): блок — одна
+    строка фразы. Рез встаёт у конца предложения, если тот рядом с ровным делением.
     """
     from src.core.edl import EDL, CaptionBlock, CaptionWord, Cut
     from src.pipeline.director import steady_captions
@@ -278,9 +278,10 @@ def test_steady_captions_regroup_speech_into_long_small_blocks():
     )
     steady_captions(edl, cfg=cfg())
     assert validate_edl(edl) == []
-    assert [len(b.words) for b in edl.captions] == [7, 5]
+    assert all(len(b.words) <= 5 for b in edl.captions)
+    assert 7 in [b.words[0].word_idx for b in edl.captions], "рез не встал после точки"
     assert [cw.word_idx for b in edl.captions for cw in b.words] == list(range(12))
-    assert all(b.size == "s" and b.position == "bottom" for b in edl.captions)
+    assert all(b.size == "m" and b.position == "bottom" for b in edl.captions)
     assert all(sum(cw.emphasis.value != "none" for cw in b.words) == 1 for b in edl.captions)
 
 

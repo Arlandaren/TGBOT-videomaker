@@ -597,6 +597,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "Платёжная система не ответила. Попробуйте ещё раз или выберите другой способ.",
         "en": "The payment system didn't respond. Try again or pick another method.",
     },
+    "api.payhot_no_route": {
+        "ru": "Этот способ оплаты сейчас недоступен. Выберите другой — например, Apple Pay, Google Pay или Telegram Stars.",
+        "en": "This payment method is unavailable right now. Pick another one, e.g. Apple Pay, Google Pay or Telegram Stars.",
+    },
     "api.order_not_found": {"ru": "Заказ не найден.", "en": "Order not found."},
     "api.too_many_orders": {
         "ru": "Слишком много счетов подряд. Оплатите открытый или подождите несколько минут.",

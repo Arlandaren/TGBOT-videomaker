@@ -1204,7 +1204,7 @@ async def job_send(request: web.Request) -> web.Response:
         await send_result(request.app[BOT_KEY], user.id, job)
     except Exception as e:  # noqa: BLE001
         log.warning("задача %s: повторная отправка не удалась: %s", job.id, e)
-        return await _fail(request, 502, "api.resend_failed")
+        return await _fail(request, 503, "api.resend_failed")  # не 502 — см. payhot_order
     return web.json_response({"ok": True})
 
 
@@ -1657,7 +1657,11 @@ async def payhot_order(request: web.Request) -> web.Response:
         )
     except payhot_mod.PayHotError as e:
         log.warning("payhot: счёт для %s не создан (%s, %s): %s", user.id, method.key, tokens, e)
-        return await _fail(request, 502, "api.payhot_failed")
+        # 503, а не 502: на 502 Cloudflare отдаёт свою страницу, и человек видел
+        # «HTTP 502» вместо нашего текста. Нет маршрута — способ у кассы сейчас
+        # выключен, повтор не поможет: так и сказать.
+        key = "api.payhot_no_route" if e.code == "payment_route_unavailable" else "api.payhot_failed"
+        return await _fail(request, 503, key)
     await repo.set_payhot_payment(order.id, created.payment_id)
     log.info("payhot: заказ %s — %s, %d токенов, %d %s", order.id, method.key, package.tokens,
              amount, method.currency)

@@ -1159,8 +1159,8 @@ async def test_a_payhot_refusal_is_a_clear_error(paying):
 
     fake.create_payment = refuse
     r = await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"}, headers=auth())
-    assert r.status == 502
-    assert "error" in await r.json()
+    assert r.status == 503, "502 Cloudflare подменяет своей страницей"
+    assert "недоступен" in (await r.json())["error"]
 
 
 async def test_the_background_poll_credits_and_tells_the_user(paying, monkeypatch):

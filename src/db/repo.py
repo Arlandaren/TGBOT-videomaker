@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 
 from sqlalchemy import and_, cast, func, or_, select, text, update
@@ -520,6 +520,12 @@ async def credit_payment(
 # ------------------------------------------------------------------ приглашения
 
 
+# Сколько после первого появления в боте человек ещё считается пришедшим по
+# ссылке: /start по ней — первое же его сообщение, но Mini App, открытый
+# раньше бота, заводит запись на минуты раньше.
+NEW_USER_WINDOW = timedelta(minutes=10)
+
+
 async def attach_referrer(user_id: int, referrer_id: int) -> bool:
     """Записывает, кто пригласил. True — записано сейчас.
 
@@ -529,9 +535,15 @@ async def attach_referrer(user_id: int, referrer_id: int) -> bool:
     пригласить того, кто пригласил тебя, — тоже: кольцо из двух аккаунтов
     гоняло бы бонусы по кругу. Всё это — условия одного UPDATE, без окна между
     проверкой и записью.
+
+    И только новичка: того, кого бот впервые увидел не раньше `NEW_USER_WINDOW`
+    назад. Иначе старый пользователь, ещё ничего не купивший, «приходил» по любой
+    ссылке, и пригласивший получал процент с человека, которого не приводил
+    (03.12.2026: аккаунт из бота с 30.11 засчитался приглашённым).
     """
     if user_id == referrer_id:
         return False
+    fresh_since = datetime.now(timezone.utc) - NEW_USER_WINDOW
     async with session() as s:
         paid = select(Payment.id).where(Payment.user_id == user_id).exists()
         referrer_ok = (
@@ -545,7 +557,13 @@ async def attach_referrer(user_id: int, referrer_id: int) -> bool:
         done = (
             await s.execute(
                 update(User)
-                .where(User.id == user_id, User.referrer_id.is_(None), ~paid, referrer_ok)
+                .where(
+                    User.id == user_id,
+                    User.referrer_id.is_(None),
+                    User.created_at >= fresh_since,
+                    ~paid,
+                    referrer_ok,
+                )
                 .values(referrer_id=referrer_id, referred_at=datetime.now(timezone.utc))
                 .returning(User.id)
             )

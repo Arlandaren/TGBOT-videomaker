@@ -11,11 +11,12 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import text, update
 
 from src.bot.handlers.payments import share_text
 from src.core.referral import code_of, parse_code
 from src.db import repo
+from src.db.models import User
 
 # ------------------------------------------------------------------ код
 
@@ -88,6 +89,14 @@ async def test_a_code_of_a_stranger_who_never_came_attaches_nothing(people):
 async def test_someone_who_already_paid_cannot_be_invited(people):
     await pay(2, 1, "early")
     assert await repo.attach_referrer(2, 1) is False
+
+
+async def test_an_old_user_cannot_be_invited(people):
+    """Был в боте до ссылки — значит, пришёл сам, даже если ещё ничего не купил."""
+    async with repo.session() as s:
+        await s.execute(update(User).where(User.id == 2).values(created_at=datetime.now(timezone.utc) - timedelta(days=3)))
+    assert await repo.attach_referrer(2, 1) is False
+    assert (await repo.get_user(2)).referrer_id is None
 
 
 async def test_a_bonus_builds_up_in_hundredths_and_lands_as_whole_videos(people):

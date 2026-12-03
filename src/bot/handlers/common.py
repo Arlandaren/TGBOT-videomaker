@@ -133,7 +133,7 @@ async def on_start(message: Message, command: CommandObject | None = None) -> No
         return
     db_user = await _upsert(user)
     # `?start=r…` — пришёл по приглашению. Привязка молчаливая: правила
-    # (один раз, до первой покупки, не себя) живут в `attach_referrer`, а
+    # (один раз, только новичок, не себя) живут в `attach_referrer`, а
     # человеку, пришедшему по ссылке, нечего сообщать — он просто открыл бота.
     referrer = parse_code(command.args if command else None)
     if referrer is not None and settings.referral_percent > 0:

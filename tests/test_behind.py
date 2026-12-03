@@ -409,7 +409,9 @@ def test_the_mask_cuts_the_title_on_every_frame(tmp_path):
     checked = 0
     # Только кадры, где титр стоит в полную силу: в начале он проявляется, а
     # перед концом уже гаснет (у pulse блок уходит ДО своего конца).
-    for n in range(first + 12, round(card.end * FPS) - 6):
+    anim = plan.preset["animation"]
+    leaving = sum(max(1, round(anim[k] / 1000 * FPS)) for k in ("block_out_ms", "block_gap_ms")) + 1
+    for n in range(first + 12, round(card.end * FPS) - max(6, leaving)):
         band = frames[n][y0:y1]
         x = edge(n)
         # Край маски мягкий (растяжение вдвое) — отступаем от него на 4 px.
@@ -420,7 +422,7 @@ def test_the_mask_cuts_the_title_on_every_frame(tmp_path):
         near = band[:, x - 12: x - 4]
         assert near.max() > 150, f"кадр {n}: у края маски пусто — маска не того кадра"
         checked += 1
-    assert checked >= 12
+    assert checked >= 8
 
 
 # ------------------------------------------------------------------ конвейер задачи

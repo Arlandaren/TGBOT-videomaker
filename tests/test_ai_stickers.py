@@ -108,7 +108,7 @@ async def test_a_described_sticker_is_drawn_outlined_and_cached(tmp_path, wire):
     assert len(wire.requests) == 1
     body = json.loads(wire.requests[0].content)
     assert wire.requests[0].url.path.endswith("/images/generations")
-    assert body["background"] == "transparent" and body["quality"] == "low"
+    assert body["background"] == "transparent" and body["quality"] == "medium"
     assert body["size"] == "1024x1024" and "red sports car" in body["prompt"]
 
     asset = Path(got.overlays[0].asset)
@@ -167,5 +167,5 @@ async def test_a_sheet_without_wishes_is_returned_untouched(tmp_path, wire):
 
 def test_the_prompt_asks_for_an_object_not_a_logo():
     text = planner.STICKER_IMAGE_PROMPT.lower()
-    for word in ("no text", "no logo", "no people", "transparent background"):
+    for word in ("photorealistic", "no text", "no logo", "no people", "transparent background"):
         assert word in text

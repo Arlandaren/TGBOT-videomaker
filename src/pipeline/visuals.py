@@ -1137,14 +1137,22 @@ def visuals_llm(cfg: Any = None) -> LLMClient | None:
 
 # --------------------------------------------------------------------------- стикеры от модели
 
-# Как просим картинку. Стиль — под набор (объёмные глянцевые значки Fluent):
-# дорисованный стикер не должен выглядеть чужим рядом с готовыми.
+# Как просим картинку. Стиль — фото-вырезка, как в образце владельца (ролик
+# Brandly, 04.12.2026: букет — настоящий снимок, вырезанный по контуру). До
+# этого просили глянцевый значок под набор Fluent, и дорисованный стикер был
+# таким же рисованным, как набор, — владелец попросил «качественнее».
 STICKER_IMAGE_PROMPT = (
-    "A single {subject}, glossy 3D emoji-style icon, soft studio lighting, vivid colors, "
+    "A single {subject}, photorealistic studio product photo, isolated cutout, sharp focus, "
+    "soft even lighting, rich natural colors, high detail, "
     "centered, whole object in frame, no text, no letters, no logo, no people, no hands, "
     "no shadow on the ground, transparent background"
 )
 STICKER_IMAGE_SIZE = "1024x1024"
+
+
+def _sticker_quality(cfg: Any) -> str:
+    """Качество картинки стикера: своё, а без него — как у вставок."""
+    return getattr(cfg, "visuals_ai_sticker_quality", "") or cfg.openai_image_quality
 
 
 def sticker_cache_path(subject: str, cfg: Any) -> Path:
@@ -1153,7 +1161,7 @@ def sticker_cache_path(subject: str, cfg: Any) -> Path:
 
     key = hashlib.sha1(
         "|".join(
-            (subject.strip().lower(), images.image_model(cfg), cfg.openai_image_quality,
+            (subject.strip().lower(), images.image_model(cfg), _sticker_quality(cfg),
              STICKER_IMAGE_SIZE, STICKER_IMAGE_PROMPT)
         ).encode("utf-8")
     ).hexdigest()[:20]
@@ -1217,7 +1225,7 @@ async def draw_stickers(sheet: Visuals, cfg: Any = None) -> Visuals:
                             if cfg.image_provider == "openai"
                             else images.PROVIDER_IMAGE_MODELS["openai"],
                             size=STICKER_IMAGE_SIZE,
-                            quality=cfg.openai_image_quality,
+                            quality=_sticker_quality(cfg),
                             transparent=True,
                             base_url=cfg.openai_base_url,
                         )

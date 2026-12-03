@@ -24,12 +24,19 @@ ffmpeg, а браузер снимал прозрачный слой с субт
 - движение стикера — `overlayAt` из `render/src/visuals/motion.mjs`, вид —
   `StickerImage`/`StickerGlyph` из `Overlays.tsx`.
 
-Чего здесь нет — такие блоки и элементы остаются браузеру (`owns_block`,
-`owns_overlay`): тихий регистр, титр, плашка, значок, стекло с размытием, уход
-за голову, тема с парой шрифтов (у выделенного слова), блок без прямоугольника
-в плане; из графики — всё, кроме стикеров.
+Из графики Skia рисует стикеры, декор (`DECOR_GLYPHS` — та же разметка SVG,
+что в `Overlays.tsx`) и плашки (`chip_sprite`). Декор и плашка уходят в Skia
+только без браузерных соседей на экране (`_alone`): слой Skia лежит поверх
+браузерного. Каждый перенос сверяется с браузером по пикселям:
+`tools/skia_parity.py`.
 
-Выключатель — `RENDER_SKIA=0` в окружении: всё снова рисует браузер.
+Чего здесь нет — такие блоки и элементы остаются браузеру (`owns_block`,
+`owns_overlay`): титр, плашка-пункт, значок, стекло с размытием, уход за
+голову, тема с парой шрифтов (у выделенного слова), блок без прямоугольника в
+плане; из графики — маркер, фото, карта, сцены.
+
+Выключатель — `RENDER_SKIA=0` в окружении: всё снова рисует браузер;
+`RENDER_SKIA_DECOR=0`, `RENDER_SKIA_CHIP=0` — только этот вид.
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ import copy
 import logging
 import math
 import os
+import re
 import threading
 from dataclasses import dataclass
 from functools import lru_cache
@@ -477,6 +485,39 @@ def mark_at(o: dict[str, Any], index: int, frame: int, fps: float) -> dict[str, 
     }
 
 
+def count_at(o: dict[str, Any], frame: int, fps: float) -> int | None:
+    """`countAt`: число счётчика плашки на кадре или None — счёта нет или он добежал."""
+    count = o.get("count")
+    if not isinstance(count, dict) or not (_num(count.get("value")) > 0):
+        return None
+    f0 = _js_round(_num(o.get("start")) * fps)
+    frames = _overlay_frames(count.get("frames"))
+    if frame >= f0 + frames:
+        return None
+    value = math.floor(_num(count.get("value")))
+    floor = 10 ** (len(str(value)) - 1)
+    t = (frame - f0) / frames
+    return max(floor, min(value, _js_round(floor + (value - floor) * ease_out(t))))
+
+
+def counted_words(words: list[str], o: dict[str, Any], value: int | None) -> list[str]:
+    """`countedWords`: цифры числа заменены текущим значением, остальное как было."""
+    count = o.get("count")
+    if value is None or not isinstance(count, dict):
+        return list(words)
+    digits = str(value)
+    first, last = int(_num(count.get("first"))), int(_num(count.get("last")))
+    out = []
+    for i, word in enumerate(words):
+        m = re.match(r"^(\D*)(\d+)(\D*)$", word) if first <= i <= last else None
+        if not m:
+            out.append(word)
+            continue
+        taken, digits = digits[: len(m.group(2))], digits[len(m.group(2)):]
+        out.append(f"{m.group(1)}{taken.rjust(len(m.group(2)), '0')}{m.group(3)}")
+    return out
+
+
 # ============================================================ что рисует Skia
 
 
@@ -510,8 +551,43 @@ def owns_overlay(o: dict[str, Any]) -> bool:
         return bool(o.get("asset") or o.get("emoji"))
     if kind == "decor" and kind_enabled("decor"):
         return o.get("glyph") in DECOR_GLYPHS and bool(o.get("marks"))
+    if kind == "chip" and kind_enabled("chip"):
+        return _chip_drawable(o)
     return False
 
+
+_HEX = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def _chip_drawable(o: dict[str, Any]) -> bool:
+    """Плашка, которую Skia рисует так же, как `Chip` в `Overlays.tsx`.
+
+    Остаются браузеру: маркер (заливка выезжает слоем `scaleX`), второй шрифт
+    темы (`calt` 0 — функциями шрифта отсюда не управлять), цвета не `#RRGGBB`
+    (`tint` отдаёт такие браузеру как есть) и значок без цветного шрифта.
+    """
+    if o.get("anim") == "wipe" or o.get("font") == "accent":
+        return False
+    if not [w for w in o.get("words") or [] if str(w).strip()]:
+        return False
+    w, h = _rect_size(o)
+    if w <= 0 or h <= 0:
+        return False
+    for key in ("color", "fill", "border_color"):
+        value = o.get(key)
+        if value and not _HEX.match(str(value)):
+            return False
+    if o.get("emoji") and _num(o.get("emoji_box")) > 0:
+        from src.core.config import settings as default_settings
+
+        if not Path(default_settings.emoji_font).exists():
+            return False
+    return True
+
+
+# Виды графики, перенесённые из браузера: им нужен `_alone` (стикеры были в
+# Skia раньше и так и остались).
+MOVED_KINDS = ("decor", "chip")
 
 # Запас ко времени соседа браузера: блок субтитров уходит ещё после `end`, а
 # элемент — с хвостом анимации.
@@ -571,7 +647,7 @@ def ownership(plan: RenderPlan) -> tuple[frozenset[int], frozenset[int]]:
     while True:
         spans = _browser_spans(plan, blocks, overlays)
         keep = frozenset(i for i in overlays
-                         if items[i].get("kind") != "decor" or _alone(items[i], spans))
+                         if items[i].get("kind") not in MOVED_KINDS or _alone(items[i], spans))
         if keep == overlays:
             return blocks, overlays
         overlays = keep
@@ -1051,6 +1127,140 @@ def decor_sprite(o: dict[str, Any], index: int) -> Sprite | None:
     return Sprite(_to_u8(_premul(_pixels(surface))), -pad, -pad, DECOR_DENSITY)
 
 
+def _rrect_alpha(sw: int, sh: int, x: float, y: float, w: float, h: float, r: float,
+                 density: float = 1.0) -> np.ndarray:
+    """Маска скруглённого прямоугольника на холсте sw×sh (в пикселях кадра), 0..1."""
+    surface, canvas = _new_surface(sw, sh, density)
+    if w > 0 and h > 0:
+        r = max(0.0, min(r, w / 2, h / 2))
+        canvas.drawRRect(skia.RRect.MakeRectXY(skia.Rect.MakeXYWH(x, y, w, h), r, r),
+                         skia.Paint(AntiAlias=True, Color=skia.ColorWHITE))
+    return _premul(_pixels(surface))[..., 3].copy()
+
+
+def _flat(alpha: np.ndarray, rgb: tuple[float, float, float], opacity: float) -> np.ndarray:
+    a = alpha * opacity
+    out = np.empty(a.shape + (4,), dtype=np.float32)
+    out[..., 0], out[..., 1], out[..., 2], out[..., 3] = a * rgb[0], a * rgb[1], a * rgb[2], a
+    return out
+
+
+def _is_light(color: str) -> bool:
+    """`isLight` из `Overlays.tsx`: только решает, нужна ли тексту тень."""
+    if not _HEX.match(color or ""):
+        return True
+    r, g, b = (c * 255 for c in _channels(color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 150
+
+
+# Плотность 1, как у слов субтитра: Chromium растрирует слой в пикселях кадра.
+# Сверка с браузером (tools/skia_parity.py): при 2 текст плашки уходил на
+# 1-1.5 px ниже, при 1 — до 0.9 px.
+CHIP_DENSITY = 1.0
+
+
+def chip_sprite(fonts: _Fonts, o: dict[str, Any], words: list[str], preset: dict[str, Any]) -> Sprite | None:
+    """Плашка — `Chip` из `Overlays.tsx` в порядке рисования CSS: внешние тени
+    (`chipShadow`), заливка, внутренние тени, рамка, затем значок и текст по
+    центру коробки."""
+    w, h = _rect_size(o)
+    if w <= 0 or h <= 0:
+        return None
+    style = o.get("style")
+    radius = _num(o.get("radius"))
+    border = _num(o.get("border_width")) if o.get("border_color") else 0.0
+    filled = bool(o.get("fill")) and _num(o.get("fill_opacity")) > 0
+    color = o.get("color") or "#FFFFFF"
+    size = _num(o.get("font_size"))
+    icon = o.get("emoji") if o.get("emoji") and _num(o.get("emoji_box")) > 0 else None
+
+    drops: list[tuple[float, float, float]] = []  # (dy, blur, opacity)
+    insets: list[tuple[float, tuple[float, float, float], float]] = []  # (dy, rgb, opacity)
+    if filled:
+        drops = [(round(h * 0.14, 1), round(h * 0.34, 1), 0.30), (round(h * 0.03, 1), round(h * 0.07, 1), 0.24)]
+        if style == "tag":
+            insets = [(-round(h * 0.05, 1), (0.0, 0.0, 0.0), 0.07)]
+        elif style != "label":
+            insets = [(round(h * 0.035, 1), (1.0, 1.0, 1.0), 0.30),
+                      (-round(h * 0.045, 1), (0.0, 0.0, 0.0), 0.12)]
+    text_shadow = None
+    if not filled and _is_light(color):
+        text_shadow = (round(size * 0.04, 1), round(size * 0.16, 1), 0.45)
+    blurs = [dy + b * 1.6 for dy, b, _a in drops] + ([abs(text_shadow[0]) + text_shadow[1] * 1.6]
+                                                      if text_shadow else [])
+    reach = math.ceil(max(blurs, default=0.0)) + 2
+    d = CHIP_DENSITY
+    sw, sh = math.ceil(w + 2 * reach), math.ceil(h + 2 * reach)
+
+    out = np.zeros((math.ceil(sh * d), math.ceil(sw * d), 4), dtype=np.float32)
+    box = _rrect_alpha(sw, sh, reach, reach, w, h, radius, density=d)
+    for dy, blur, opacity in reversed(drops):  # первая тень списка — верхняя
+        shade = _shadow(box, 0, dy, blur, d, (0.0, 0.0, 0.0), opacity)
+        shade *= (1 - box)[..., None]  # внешняя тень под коробкой не рисуется
+        _over(out, shade)
+    if filled:
+        _over(out, _flat(box, _channels(o["fill"]), min(1.0, max(0.0, _num(o.get("fill_opacity"))))))
+        inner = _rrect_alpha(sw, sh, reach + border, reach + border, w - 2 * border, h - 2 * border,
+                             max(0.0, radius - border), density=d)
+        for dy, rgb, opacity in reversed(insets):
+            moved = _rrect_alpha(sw, sh, reach + border, reach + border + dy, w - 2 * border,
+                                 h - 2 * border, max(0.0, radius - border), density=d)
+            _over(out, _flat(inner * (1 - moved), rgb, opacity))
+    if border > 0:
+        inner = _rrect_alpha(sw, sh, reach + border, reach + border, w - 2 * border, h - 2 * border,
+                             max(0.0, radius - border), density=d)
+        _over(out, _flat(np.clip(box - inner, 0, 1), _channels(o["border_color"]), 1.0))
+
+    letter_px = _num(o.get("letter_spacing")) * size
+    word_px = _num(o.get("word_spacing")) * size
+    lh = _num(o.get("line_height")) or 1.0
+    with fonts.lock:
+        fill = skia.Paint(AntiAlias=True)
+        fill.setColor4f(_color4(color))
+        text = fonts.paragraph(" ".join(words), size, paint=fill, letter_px=letter_px,
+                               word_px=word_px, families=("ReelbotCaption",), line_height=lh)
+        room = (_num(o.get("emoji_box")) + _num(o.get("emoji_gap"))) if icon else 0.0
+        # По горизонтали — по замеру Python (`overlays.measure_chip`), сверенному
+        # с Chromium: коробка = текст + значок + два поля, и группа по центру
+        # начинается ровно с поля. Ширина строки SkParagraph расходилась с
+        # Chromium на 2-3 px и сдвигала текст на 1-1.5 px. Счётчик меняет цифры —
+        # тогда центр по своей ширине, как у Chromium.
+        pad_x = _num(o.get("padding_x"))
+        if pad_x > 0 and o.get("count") is None:
+            x0 = reach + pad_x
+        else:
+            x0 = reach + (w - (room + text.MaxIntrinsicWidth)) / 2
+        # Базовая линия — как ставит её Blink: подъём и спуск шрифта округлены до
+        # целых пикселей, половина интерлиньяжа — вниз до целого, строчный бокс
+        # высотой size·lh — по центру коробки. Сверено с кадрами Chromium
+        # (tools/skia_parity.py): плашка 38 px — 0.2 px против 1.07 px по
+        # формуле без округлений.
+        from src.core import geometry as G
+
+        metrics = G.metrics_for(_ns(preset))
+        ascent = _js_round(metrics.ascender / metrics.units_per_em * size)
+        descent = _js_round(-metrics.descender / metrics.units_per_em * size)
+        line = size * lh
+        baseline = reach + (h - line) / 2 + math.floor((line - (ascent + descent)) / 2) + ascent
+        ty = baseline - text.AlphabeticBaseline
+        layer, canvas = _new_surface(sw, sh, d)
+        if icon and fonts.emoji is not None:
+            glyph = fonts.paragraph(icon, _num(o.get("emoji_size")), paint=skia.Paint(AntiAlias=True),
+                                    families=("ReelbotEmoji",), line_height=1.0)
+            glyph.paint(canvas, x0 + (_num(o.get("emoji_box")) - glyph.MaxIntrinsicWidth) / 2,
+                        reach + (h - glyph.Height) / 2)
+        icon_px = _premul(_pixels(layer))
+        words_surface, words_canvas = _new_surface(sw, sh, d)
+        text.paint(words_canvas, x0 + room, ty)
+        words_px = _premul(_pixels(words_surface))
+    if text_shadow is not None:
+        dy, blur, opacity = text_shadow
+        _over(out, _shadow(words_px[..., 3], 0, dy, blur, d, (0.0, 0.0, 0.0), opacity))
+    _over(out, icon_px)
+    _over(out, words_px)
+    return Sprite(_to_u8(out), -reach, -reach, d)
+
+
 def panel_sprite(width: float, height: float, radius: float, color: str, opacity: float) -> Sprite:
     """Заслонка панели (`backgroundImage` с прозрачностью из `lookFor`)."""
     surface, canvas = _new_surface(width + 2, height + 2, 1.0)
@@ -1323,7 +1533,13 @@ class SkiaLayer:
         state = overlay_at(o, frame, self.fps)
         if not state["visible"]:
             return
-        sprite = self._sprite(("s", i), lambda: sticker_sprite(self.fonts, o, self.assets_dir))
+        if o.get("kind") == "chip":
+            # Счётчик меняет текст — у каждого значения свой спрайт.
+            words = counted_words(o.get("words") or [], o, count_at(o, frame, self.fps))
+            sprite = self._sprite(("c", i, tuple(words)),
+                                  lambda: chip_sprite(self.fonts, o, words, self.plan.preset))
+        else:
+            sprite = self._sprite(("s", i), lambda: sticker_sprite(self.fonts, o, self.assets_dir))
         if sprite is None:
             return
         r = o.get("rect") or {}

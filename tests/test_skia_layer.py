@@ -462,3 +462,66 @@ def test_a_decor_frame_draws_each_visible_mark(tmp_path):
     assert tiles, "знаки на середине жизни декора видны"
     alpha = sum(float(t[3].sum()) for _x, _y, t in tiles)
     assert alpha > 0
+
+
+# ------------------------------------------------------------------ плашка
+
+
+def _chip(**kw) -> dict:
+    return {"kind": "chip", "style": "pill", "start": 1.0, "end": 3.0, "in_frames": 9, "out_frames": 9,
+            "anim": "pop", "rect": {"x": 300, "y": 600, "width": 240, "height": 90}, "words": ["три", "шага"],
+            "font": "caption", "font_size": 50.0, "letter_spacing": 0.0, "word_spacing": 0.0,
+            "line_height": 1.1, "padding_x": 30.0, "padding_y": 15.0, "radius": 45.0, "fill": "#E0B09C",
+            "fill_opacity": 1.0, "color": "#111111", "emoji": None, "emoji_box": 0.0, "emoji_size": 0.0,
+            "emoji_gap": 0.0, "border_width": 0, "border_color": "", **kw}
+
+
+def test_chip_counter_matches_motion_mjs():
+    o = _chip(words=["+120%"], count={"value": 120, "frames": 20, "first": 0, "last": 0})
+    code = f"""
+import * as m from {json.dumps(MOTION.as_uri())};
+const o = {json.dumps(o)};
+const out = [];
+for (let f = 28; f <= 60; f++) out.push(m.countAt(o, f, 30));
+console.log(JSON.stringify(out));
+"""
+    ref = _run_node(code, module=True)
+    for f, want in zip(range(28, 61), ref):
+        assert SL.count_at(o, f, 30) == want, f
+    assert SL.counted_words(["+120%"], o, 105) == ["+105%"]
+    assert SL.counted_words(["+120%"], o, None) == ["+120%"]
+
+
+def test_chips_go_to_skia_unless_the_browser_draws_them_differently(monkeypatch):
+    monkeypatch.setattr(SL, "available", lambda: True)
+    items = [
+        _chip(),                                   # 0 — обычная
+        _chip(anim="wipe", start=4, end=5),        # 1 — маркер: слой scaleX
+        _chip(font="accent", start=7, end=8),      # 2 — второй шрифт темы
+        _chip(fill="rgba(0,0,0,.5)", start=10, end=11),  # 3 — цвет не #RRGGBB
+        _chip(words=[" "], start=13, end=14),      # 4 — пусто
+    ]
+    plan = _plan([], items, duration=20.0)
+    assert SL.ownership(plan)[1] == {0}
+
+
+def test_chip_switch_hands_it_back_to_the_browser(monkeypatch):
+    monkeypatch.setattr(SL, "available", lambda: True)
+    monkeypatch.setenv("RENDER_SKIA_CHIP", "0")
+    assert SL.ownership(_plan([], [_chip()], duration=6.0))[1] == frozenset()
+
+
+def test_a_chip_frame_is_drawn_with_its_box_and_text(tmp_path):
+    if not SL.available():
+        pytest.skip("нет Skia")
+    o = _chip()
+    plan = _plan([], [o], duration=6.0)
+    layer = SL.SkiaLayer(plan, tmp_path, fonts_dir=settings.fonts_dir, emoji_font=settings.emoji_font,
+                         blocks=frozenset(), stickers=[(0, o)], total=180)
+    tiles = layer.render(60)
+    assert tiles
+    x0, y0, t = tiles[0]
+    # Коробка 240×90 плюс тень снизу: плитка накрывает прямоугольник плана.
+    assert x0 <= 300 and y0 <= 600
+    assert x0 + t.shape[2] >= 540 and y0 + t.shape[1] >= 690
+    assert float(t[3].max()) > 0.99, "заливка плашки непрозрачна"

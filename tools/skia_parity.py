@@ -10,7 +10,8 @@
     python tools/skia_parity.py <рабочая папка ролика> [--kinds decor] [--out папка]
 
 Рабочая папка — та, где лежит `plan.json` быстрой сборки и картинки плана.
-Печатает PSNR по кадрам (дБ, выше — ближе; 40+ глазом не отличить) и кладёт в
+Печатает PSNR по кадрам в области графики (дБ, выше — ближе; 40+ глазом не
+отличить, 30–35 — заметно только вблизи) и кладёт в
 `--out` худший кадр: браузер | Skia | разница ×4.
 """
 
@@ -40,11 +41,11 @@ from src.pipeline import skia_layer as SL  # noqa: E402
 BACKGROUNDS = {"чёрный": (16, 128, 128), "белый": (235, 128, 128)}
 
 
-def only(plan: RenderPlan, keep: list[int]) -> RenderPlan:
-    """План, где из графики остались только элементы `keep`: ни субтитров, ни
-    вставок, ни сцен — сравнивается ровно то, что переносится."""
+def only(plan: RenderPlan, keep: list[int], blocks: list[int] | None = None) -> RenderPlan:
+    """План, где из графики остались только элементы `keep` (и блоки субтитров
+    `blocks`): ни вставок, ни сцен — сравнивается ровно то, что переносится."""
     own = copy.deepcopy(plan)
-    own.blocks = []
+    own.blocks = [own.blocks[i] for i in (blocks or [])]
     own.broll = []
     visuals = own.meta.get("visuals") or {}
     items = visuals.get("overlays") or []
@@ -55,7 +56,8 @@ def only(plan: RenderPlan, keep: list[int]) -> RenderPlan:
     return own
 
 
-def browser_frames(plan: RenderPlan, frames: list[int], work: Path, cfg) -> Path:
+def browser_frames(plan: RenderPlan, frames: list[int], work: Path, cfg,
+                   blocks: list[int] | None = None) -> Path:
     """Слой браузера по кадрам — тем же `render.mjs`, что в быстрой сборке."""
     staged = R.prepare_assets(copy.deepcopy(plan), work, cfg=cfg)
     req = R.RenderRequest(
@@ -67,7 +69,7 @@ def browser_frames(plan: RenderPlan, frames: list[int], work: Path, cfg) -> Path
     payload = json.loads(R._request_payload(req))
     out = work / "browser-overlay"
     payload["passes"] = [{"layers": "overlay", "frames": frames, "dir": str(out.resolve())}]
-    payload["browserBlocks"] = []
+    payload["browserBlocks"] = list(blocks or [])
     payload["totalFrames"] = len(frames)
     done = subprocess.run(["node", str(R.RENDER_CLI)], input=json.dumps(payload, ensure_ascii=False),
                           text=True, capture_output=True, timeout=3600)
@@ -76,8 +78,20 @@ def browser_frames(plan: RenderPlan, frames: list[int], work: Path, cfg) -> Path
     return out
 
 
-def psnr(a: np.ndarray, b: np.ndarray) -> float:
-    err = float(np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2))
+def psnr(a: np.ndarray, b: np.ndarray, w: int, h: int, bg_y: int) -> float:
+    """PSNR по яркости В ОБЛАСТИ графики: где хоть один из кадров отличается
+    от фона, с запасом 4 px. По всему кадру пустой фон разбавлял бы ошибку:
+    плашка 180×100 — полпроцента кадра."""
+    ya = a[: w * h].reshape(h, w).astype(np.float64)
+    yb = b[: w * h].reshape(h, w).astype(np.float64)
+    mark = (np.abs(ya - bg_y) > 2) | (np.abs(yb - bg_y) > 2)
+    mark[:16] = False  # полоса прогресса — одна и та же в обоих
+    if not mark.any():
+        return 99.0
+    import cv2
+
+    mark = cv2.dilate(mark.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    err = float(np.mean((ya[mark] - yb[mark]) ** 2))
     return 99.0 if err == 0 else 10 * math.log10(255 * 255 / err)
 
 
@@ -93,6 +107,9 @@ def main() -> None:
     ap.add_argument("--kinds", default="decor", help="какие виды графики сверять, через запятую")
     ap.add_argument("--out", type=Path, default=Path("parity-out"))
     ap.add_argument("--step", type=int, default=1, help="сверять каждый N-й кадр")
+    ap.add_argument("--frames", default="", help="только эти кадры, через запятую; каждый сохраняется")
+    ap.add_argument("--still", action="store_true",
+                    help="без покачивания и наклона: сверить сам растр, а не движение")
     args = ap.parse_args()
 
     cfg = settings
@@ -100,9 +117,16 @@ def main() -> None:
     kinds = set(args.kinds.split(","))
     items = SL.overlay_items(plan)
     keep = [i for i, o in enumerate(items) if o.get("kind") in kinds and SL.owns_overlay(o)]
-    if not keep:
+    # «caption» — блоки субтитров, которые Skia уже рисует (точка отсчёта).
+    owned_blocks = sorted(SL.ownership(plan)[0]) if "caption" in kinds else []
+    if not keep and not owned_blocks:
         raise SystemExit(f"в плане нет элементов {sorted(kinds)}, которые Skia берёт себе")
-    sub = only(plan, keep)
+    sub = only(plan, keep, owned_blocks)
+    sub_blocks = list(range(len(owned_blocks)))
+    if args.still:
+        for o in sub.meta["visuals"]["overlays"]:
+            o["float_px"] = 0
+            o["rotate"] = 0
     total = max(1, FR._js_round(sub.duration * sub.fps))
 
     with tempfile.TemporaryDirectory(prefix="parity-") as tmp:
@@ -110,11 +134,13 @@ def main() -> None:
         for f in args.work.iterdir():  # картинки плана — рядом, как в рабочей папке
             if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".ttf", ".otf"):
                 shutil.copy2(f, work / f.name)
-        layer = SL.make_layer(sub, work, cfg, total, frozenset(), frozenset(range(len(keep))))
+        layer = SL.make_layer(sub, work, cfg, total, frozenset(sub_blocks), frozenset(range(len(keep))))
         if layer is None:
             raise SystemExit("слой Skia не собрался")
         frames = sorted(layer.frames())[:: max(1, args.step)]
-        shots = browser_frames(sub, frames, work, cfg)
+        if args.frames:
+            frames = [int(f) for f in args.frames.split(",")]
+        shots = browser_frames(sub, frames, work, cfg, sub_blocks)
         feed = SimpleFeed(shots)
 
         painter = FR._Painter(sub, total)
@@ -131,10 +157,19 @@ def main() -> None:
                                      np.full(w * h // 4, vv, np.uint8)])
                 a = painter.paint(bg.copy(), frame, browser_layer)
                 b = painter.paint(bg.copy(), frame, None, tiles)
-                scores[name] = psnr(a, b)
+                scores[name] = psnr(a, b, w, h, yy)
                 if scores[name] < worst[0]:
                     worst = (scores[name], (frame, name, a, b))
             rows.append((frame, scores))
+            if args.frames:
+                import cv2
+
+                args.out.mkdir(parents=True, exist_ok=True)
+                bg = np.concatenate([np.full(w * h, 16, np.uint8), np.full(w * h // 2, 128, np.uint8)])
+                for tag, img in (("b", painter.paint(bg.copy(), frame, browser_layer)),
+                                 ("s", painter.paint(bg.copy(), frame, None, tiles))):
+                    cv2.imwrite(str(args.out / f"f{frame}-{tag}.png"),
+                                cv2.cvtColor(yuv_to_rgb(img, w, h), cv2.COLOR_RGB2BGR))
             print(f"кадр {frame:5d}  " + "  ".join(f"{k}: {v:5.1f} дБ" for k, v in scores.items()), flush=True)
 
         values = [v for _, s in rows for v in s.values()]

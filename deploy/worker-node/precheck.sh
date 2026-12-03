@@ -20,11 +20,24 @@ find "$R/storage" -type f -mmin +2880 -delete 2>/dev/null || true
 find "$R/storage" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 
 MINE=$(cut -d' ' -f1 .deployed 2>/dev/null || true)
+# Туннель поднимается секунду-другую после своей службы (и после перезагрузки
+# сервера — вместе с сетью), поэтому Redis ждём до полутора минут, а не падаем
+# на первом отказе: 03.12.2026 выкладка перезапустила туннель и воркер подряд,
+# воркер не дождался и остался лежать.
 MAIN=$("$R/venv/bin/python" - <<'PY'
+import sys, time
 import redis
 from src.core.config import settings
-value = redis.Redis.from_url(settings.redis_url, socket_timeout=10, socket_connect_timeout=10).get("reelbot:deployed")
-print((value or b"").decode())
+client = redis.Redis.from_url(settings.redis_url, socket_timeout=10, socket_connect_timeout=10)
+for attempt in range(30):
+    try:
+        print((client.get("reelbot:deployed") or b"").decode())
+        break
+    except redis.RedisError as e:
+        last = e
+        time.sleep(3)
+else:
+    sys.exit(f"нет связи с очередью главного сервера: {last}")
 PY
 )
 if [ -z "$MAIN" ]; then

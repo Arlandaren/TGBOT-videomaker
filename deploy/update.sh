@@ -74,13 +74,18 @@ if [ render/package-lock.json -nt render/node_modules/.package-lock.json ]; then
     && node render.mjs --ensure-browser)
 fi
 if [ "$ROLE" = worker ]; then
+  LINK_CHANGED=""
+  cmp -s deploy/worker-node/reelbot-link.service ~/.config/systemd/user/reelbot-link.service || LINK_CHANGED=1
   cp deploy/worker-node/*.service ~/.config/systemd/user/
   systemctl --user daemon-reload
   # Отметка — ДО перезапуска: по ней воркер решает, можно ли ему стартовать
   # (deploy/worker-node/precheck.sh).
   printf '%s\n' "$STAMP" > ~/reelbot/.deployed
   systemctl --user enable reelbot-link reelbot-worker
-  systemctl --user restart reelbot-link
+  # Туннель перезапускается, только если поменялась его служба: живой туннель
+  # незачем рвать, а воркер, запущенный сразу за ним, не застаёт связи.
+  if [ -n "$LINK_CHANGED" ]; then echo "→ служба туннеля изменилась"; systemctl --user restart reelbot-link; fi
+  systemctl --user start reelbot-link
   systemctl --user restart reelbot-worker
   sleep 25
   systemctl --user is-active reelbot-link reelbot-worker

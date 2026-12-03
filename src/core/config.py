@@ -35,9 +35,11 @@ MUSIC_PREFIX = "music-"
 # `vision` — план b-roll по кадрам.
 PROVIDER_MODELS: dict[str, dict[str, str]] = {
     "anthropic": {
-        "cheap": "claude-haiku-4-5",
-        "smart": "claude-opus-5",
-        "vision": "claude-sonnet-5",
+        # 03.12.2026: поколение 5.5. Haiku 5.5 вдесятеро дешевле Haiku 4.5 ($0.10 /
+        # $0.50 за 1M), Sonnet 5.5 — режиссёр и план вставок по кадрам ($2 / $10).
+        "cheap": "claude-haiku-5-5",
+        "smart": "claude-sonnet-5-5",
+        "vision": "claude-sonnet-5-5",
     },
     "deepseek": {
         "cheap": "deepseek-v4-flash",

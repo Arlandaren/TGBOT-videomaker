@@ -59,7 +59,13 @@ class ProviderError(RuntimeError):
 # чем недооценить. Кеш-попадание там в 30 раз дешевле промаха — ради этого
 # системная часть промпта и вынесена в неизменяемый префикс.
 PRICES: dict[str, tuple[float, float, float]] = {
-    # anthropic
+    # anthropic (первая строка совпадения по префиксу выигрывает — поколения
+    # 5.5/5.2 стоят раньше своих «родителей»: `claude-sonnet-5-5` иначе взял бы
+    # цену `claude-sonnet-5`)
+    "claude-opus-5-5": (4.00, 0.20, 20.00),
+    "claude-sonnet-5-5": (2.00, 0.10, 10.00),
+    "claude-haiku-5-5": (0.10, 0.01, 0.50),
+    "claude-fable-5-2": (8.00, 0.20, 40.00),
     "claude-opus-5": (5.00, 0.50, 25.00),
     "claude-fable-5": (10.00, 1.00, 50.00),
     "claude-sonnet-5": (2.00, 0.20, 10.00),
@@ -230,6 +236,21 @@ class AnthropicProvider(Provider):
         ]
         content.append({"type": "text", "text": user})
 
+        # Поля, которых нет в закреплённом SDK (`anthropic==0.69.0`): схема ответа
+        # (`output_config.format`), глубина (`effort`) и адаптивное размышление.
+        # Именованным аргументом `output_config` 0.69 не принимает вовсе — вызов
+        # падал TypeError, и режиссёр на Anthropic молча уходил в детерминированный
+        # лист (найдено 03.12.2026). `extra_body` — штатный путь SDK для полей,
+        # о которых он ещё не знает: они уходят в тело запроса как есть.
+        output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": schema}}
+        if effort:
+            output_config["effort"] = effort
+        extra: dict[str, Any] = {"output_config": output_config}
+        # Поколения 4.8+ и 5.x: только адаптивное размышление (`budget_tokens`
+        # там — ошибка 400). Haiku 5.5 размышляет так по умолчанию.
+        if model.startswith(("claude-opus-5", "claude-fable-5", "claude-sonnet-5", "claude-opus-4-8")):
+            extra["thinking"] = {"type": "adaptive"}
+
         kwargs: dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens,
@@ -238,18 +259,22 @@ class AnthropicProvider(Provider):
                 {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
             ],
             "messages": [{"role": "user", "content": content}],
-            "output_config": {"format": {"type": "json_schema", "schema": schema}},
+            "extra_body": extra,
         }
-        if effort:
-            kwargs["output_config"]["effort"] = effort
-        if model.startswith(("claude-opus-5", "claude-fable-5", "claude-sonnet-5", "claude-opus-4-8")):
-            kwargs["thinking"] = {"type": "adaptive"}
 
         try:
             async with client.messages.stream(**kwargs) as stream:
                 message = await stream.get_final_message()
         except Exception as e:  # noqa: BLE001 — классифицируем по имени класса SDK
             raise ProviderError(f"{type(e).__name__}: {e}", retryable=_sdk_retryable(e)) from e
+
+        stop = str(getattr(message, "stop_reason", "") or "")
+        if stop == "refusal":
+            # Защитный фильтр отклонил запрос (HTTP 200). Повтор того же запроса
+            # даст тот же отказ; вызывающий (режиссёр, b-roll) откатится сам.
+            details = getattr(message, "stop_details", None)
+            category = getattr(details, "category", None) if details is not None else None
+            raise ProviderError(f"модель отказалась отвечать (refusal: {category})", retryable=False)
 
         usage = getattr(message, "usage", None)
         return ProviderResult(
@@ -258,7 +283,7 @@ class AnthropicProvider(Provider):
             output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
             cache_read_tokens=int(getattr(usage, "cache_read_input_tokens", 0) or 0),
             cache_creation_tokens=int(getattr(usage, "cache_creation_input_tokens", 0) or 0),
-            stop_reason=str(getattr(message, "stop_reason", "") or ""),
+            stop_reason=stop,
         )
 
     async def aclose(self) -> None:

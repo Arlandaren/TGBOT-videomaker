@@ -458,3 +458,100 @@ async def test_a_real_cost_from_the_gateway_wins_over_the_table():
     res = await p.complete(model="google/gemini-3.5-flash", system="s", user="u", schema=SCHEMA)
     await p.aclose()
     assert res.billed_usd == pytest.approx(0.00875)
+
+
+# ------------------------------------------------------------------ anthropic (SDK, поток SSE)
+
+
+def _anthropic_sse(text: str, *, stop: str = "end_turn") -> str:
+    events = [
+        ("message_start", {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5",
+            "content": [], "stop_reason": None, "stop_sequence": None,
+            "usage": {"input_tokens": 800, "output_tokens": 1, "cache_read_input_tokens": 300,
+                      "cache_creation_input_tokens": 0}}}),
+        ("content_block_start", {"type": "content_block_start", "index": 0,
+                                 "content_block": {"type": "text", "text": ""}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                 "delta": {"type": "text_delta", "text": text}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                           "usage": {"output_tokens": 60}}),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+
+
+def _mock_anthropic(handler):
+    import anthropic
+
+    from src.llm.providers import AnthropicProvider
+
+    p = AnthropicProvider("k", "https://api.anthropic.com")
+    p._client = anthropic.AsyncAnthropic(
+        api_key="k", max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    return p
+
+
+async def test_anthropic_sends_schema_effort_and_adaptive_thinking():
+    """Закреплённый SDK (0.69) не знает `output_config`: именованным аргументом
+    вызов падал TypeError ещё до сети. Поля уходят в тело запроса как есть."""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, text=_anthropic_sse('{"fixes": []}'),
+                              headers={"content-type": "text/event-stream"})
+
+    p = _mock_anthropic(handler)
+    res = await p.complete(model="claude-sonnet-5-5", system="СИСТЕМА", user="ЗАДАЧА",
+                           schema=SCHEMA, effort="high")
+    await p.aclose()
+
+    assert seen["model"] == "claude-sonnet-5-5" and seen["stream"] is True
+    assert seen["output_config"] == {"format": {"type": "json_schema", "schema": SCHEMA}, "effort": "high"}
+    assert seen["thinking"] == {"type": "adaptive"}
+    assert seen["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "budget_tokens" not in json.dumps(seen)
+    assert res.text == '{"fixes": []}' and res.stop_reason == "end_turn"
+    assert (res.input_tokens, res.output_tokens, res.cache_read_tokens) == (800, 60, 300)
+
+
+async def test_haiku_runs_without_an_explicit_thinking_block():
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, text=_anthropic_sse('{"fixes": []}'),
+                              headers={"content-type": "text/event-stream"})
+
+    p = _mock_anthropic(handler)
+    await p.complete(model="claude-haiku-5-5", system="s", user="u", schema=SCHEMA)
+    await p.aclose()
+    assert "thinking" not in seen and "effort" not in seen["output_config"]
+
+
+async def test_an_anthropic_refusal_is_a_clear_non_retryable_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=_anthropic_sse("", stop="refusal"),
+                              headers={"content-type": "text/event-stream"})
+
+    p = _mock_anthropic(handler)
+    with pytest.raises(ProviderError) as e:
+        await p.complete(model="claude-sonnet-5-5", system="s", user="u", schema=SCHEMA)
+    await p.aclose()
+    assert e.value.retryable is False and "refusal" in str(e.value)
+
+
+def test_new_claude_models_have_their_own_prices_and_tiers():
+    from src.core.config import PROVIDER_MODELS
+
+    assert price_for("claude-sonnet-5-5") == (2.00, 0.10, 10.00)
+    assert price_for("claude-haiku-5-5") == (0.10, 0.01, 0.50)
+    assert price_for("claude-opus-5-5") == (4.00, 0.20, 20.00)
+    assert price_for("claude-sonnet-5") == (2.00, 0.20, 10.00)  # прежняя модель — своя цена
+    assert PROVIDER_MODELS["anthropic"] == {
+        "cheap": "claude-haiku-5-5", "smart": "claude-sonnet-5-5", "vision": "claude-sonnet-5-5",
+    }

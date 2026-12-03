@@ -1543,7 +1543,9 @@ def test_filter_single_segment_has_no_split():
     assert "split=" not in vf and "concat" not in vf
     # `exact=1`: иначе crop округляет положение до чётного и окно идёт по 2 px.
     assert "crop@c0=w=600:h=1066:x=100:y=5:exact=1," in vf
-    assert vf.endswith("eq=contrast=1.08,setsar=1[vout]")
+    # Окно меньше выхода: цветокор — до растяжки, на 600×1066, а не на 1080×1920.
+    assert "exact=1,eq=contrast=1.08,scale=1080:1920" in vf
+    assert vf.endswith("[vcat]setsar=1[vout]")
 
 
 def test_filter_skips_crop_when_window_is_whole_frame():
@@ -1569,13 +1571,26 @@ def test_filter_branches_per_framing_segment():
     assert "crop@c0=w=600:h=1066" in vf and "crop@c1=w=800:h=1422" in vf
 
 
-def test_filter_grades_once_after_concat():
+def test_filter_grades_once_after_concat_when_windows_are_not_smaller():
+    vf = build_crop_filter(
+        [seg(0.0, 5.0, "tight", 1080, 1920), seg(5.0, 12.0, "wide", 2160, 3840)],
+        frame_w=2160, frame_h=3840, out_w=1080, out_h=1920, grade="eq=contrast=1.1",
+    )
+    assert vf.count("eq=contrast=1.1") == 1
+    assert vf.index("concat") < vf.index("eq=contrast=1.1")
+
+
+def test_filter_grades_small_windows_before_upscaling():
+    """Растянуть, а потом красить 1080×1920 — вдвое дольше, чем покрасить окно."""
     vf = build_crop_filter(
         [seg(0.0, 5.0, "tight", 600, 1066), seg(5.0, 12.0, "wide", 800, 1422)],
         frame_w=1920, frame_h=1080, out_w=1080, out_h=1920, grade="eq=contrast=1.1",
     )
-    assert vf.count("eq=contrast=1.1") == 1
-    assert vf.index("concat") < vf.index("eq=contrast=1.1")
+    branches = [p for p in vf.split(";") if p.startswith("[b")]
+    assert len(branches) == 2
+    for b in branches:
+        assert b.index("eq=contrast=1.1") < b.index("scale=1080:1920")
+    assert vf.endswith("[vcat]setsar=1[vout]"), "второй раз после склейки не красим"
 
 
 def test_filter_without_grade_is_plain_setsar():

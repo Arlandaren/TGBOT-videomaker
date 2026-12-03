@@ -92,7 +92,7 @@ from src.core.framing import (  # noqa: F401 — крупность считае
     normalize_spans,
 )
 from src.core.preset import Crop, Grade, Preset, load_preset
-from src.core.proc import INTERMEDIATE_PRESET, deadline, ffmpeg
+from src.core.proc import INTERMEDIATE_PRESET, STAGED_GOP, deadline, ffmpeg
 from src.pipeline.cut import DeferredCut, load_deferred
 from src.pipeline.fps import target_fps
 from src.core.track import (
@@ -1362,8 +1362,9 @@ def build_crop_filter(
     свой конец, значит каждый кадр попадает ровно в одну ветку: ни дублей, ни
     потерь, и звук не съезжает относительно картинки.
 
-    Цветокор — один раз после склейки, а не в каждой ветке: он одинаковый для
-    всего ролика, а `eq` на каждом кадре стоит денег.
+    Цветокор — на меньшем растре: окно меньше выхода красится в своей ветке до
+    растяжки, иначе — один раз после склейки. Он одинаковый для всего ролика, а
+    `eq` с виньеткой на каждом кадре 1080×1920 стоят денег.
 
     `setsar=1` стоит В КАЖДОЙ ветке, а не только в хвосте. Окна разной крупности
     округляются до чётных пикселей и потому не идеально 9:16; `scale` доводит
@@ -1387,8 +1388,17 @@ def build_crop_filter(
         )
 
     scale = f"scale={out_w}:{out_h}:flags=lanczos,setsar=1"
+    # Цветокор — на меньшем из двух растров. Окно меньше выхода (720p-исходник,
+    # крупный план) растягивается до 1080×1920, и `eq` с виньеткой на
+    # растянутом кадре стоили больше половины прохода: замер 03.12.2026 на
+    # сервере, окно 224×398 → 1080×1920, 58 с — 122 с против 52 с с цветокором
+    # до растяжки. Тогда он стоит в каждой ветке до `scale` (каждый кадр всё
+    # равно проходит ровно одну ветку); окна не меньше выхода — как раньше,
+    # один раз после склейки.
+    upscaled = bool(grade) and any(seg.win_w * seg.win_h < out_w * out_h for seg in segments)
+    graded = f"{grade}," if upscaled else ""
     if len(segments) == 1:
-        parts.append(f"{head}{crop_of(0, segments[0])}{scale}[vcat]")
+        parts.append(f"{head}{crop_of(0, segments[0])}{graded}{scale}[vcat]")
     else:
         n = len(segments)
         parts.append(head + f"split={n}" + "".join(f"[b{i}]" for i in range(n)))
@@ -1396,10 +1406,10 @@ def build_crop_filter(
             rng = f"trim=start={seg.start:.4f}"
             if i < n - 1:  # у последнего конец не ставим: хвост дороже точности
                 rng += f":end={seg.end:.4f}"
-            parts.append(f"[b{i}]{rng},setpts=PTS-STARTPTS,{crop_of(i, seg)}{scale}[s{i}]")
+            parts.append(f"[b{i}]{rng},setpts=PTS-STARTPTS,{crop_of(i, seg)}{graded}{scale}[s{i}]")
         parts.append("".join(f"[s{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[vcat]")
 
-    tail = f"{grade}," if grade else ""
+    tail = f"{grade}," if grade and not upscaled else ""
     parts.append(f"[vcat]{tail}setsar=1[vout]")
     return ";".join(parts)
 
@@ -1443,7 +1453,7 @@ def autocrop(
     preset: Preset | str | None = None,
     framing: Sequence[Span] | None = None,
     smooth_seconds: float = 1.2,
-    sample_fps: float = 6.0,
+    sample_fps: float | None = None,
     deadzone_ratio: float = 0.012,
     crf: int = 18,
     cfg: Settings | None = None,
@@ -1473,6 +1483,7 @@ def autocrop(
     `warn_missing_inputs`.
     """
     cfg = cfg or default_settings
+    sample_fps = sample_fps or cfg.crop_sample_fps
     src, dst = Path(src), Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     # Нарезка отложена (`pipeline/cut.py`): в `src` только звук и пробы для
@@ -1579,7 +1590,7 @@ def autocrop(
             "-filter_complex", f"{deferred.graph(video='[vcut]')};{vf}",
             "-map", "[vout]", "-map", "1:a?", "-c:a", "copy", "-r", str(deferred.fps),
         ]
-    args += ["-c:v", "libx264", "-preset", INTERMEDIATE_PRESET, "-crf", str(crf),
+    args += ["-c:v", "libx264", "-preset", INTERMEDIATE_PRESET, "-crf", str(crf), *STAGED_GOP,
              "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)]
     ffmpeg(args, timeout=7200)
     return dst

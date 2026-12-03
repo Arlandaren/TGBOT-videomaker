@@ -136,6 +136,14 @@ def _intermediate_preset() -> str:
 
 INTERMEDIATE_PRESET = _intermediate_preset()
 
+# Опорный кадр каждые 10 кадров в файле, который дальше читает браузер
+# быстрой сборки (кадры «под слоем», `fastrender.browser_work`). Вкладки
+# снимают кадры вразброс, и каждая перемотка декодирует видео от ближайшего
+# опорного кадра; по умолчанию x264 ставит их раз в 250 кадров. Замер
+# 03.12.2026 на сервере, 134 кадра «под слоем», 6 вкладок: 187 с -> 155 с.
+# Файл крупнее, но он промежуточный.
+STAGED_GOP = ["-g", "10"]
+
 
 def ffmpeg(args: list[str], *, timeout: float | None = None) -> str:
     return run(_ffmpeg_cmd(args), timeout=timeout)

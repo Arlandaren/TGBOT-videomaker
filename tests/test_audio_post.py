@@ -941,7 +941,8 @@ def test_a_picture_comes_in_silently_by_default():
         source_duration=5.0, words=ws,
         cuts=[Cut(src_in=0.0, src_out=5.0, reason="keep")],
         captions=[CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(4)])],
-        broll=[Broll(word_idx=4, duration=1.5, query="car", anim=BrollAnim.POP_IN)],
+        broll=[Broll(word_idx=4, duration=1.5, query="car", anim=BrollAnim.POP_IN,
+                     anchor="center")],
     )
     assert SFX_WHOOSH not in [s.name for s in plan_sfx(edl, preset=load_preset("bold"))]
 

@@ -199,8 +199,8 @@ def test_css_rgba():
 # DEFAULT_PRESET до нового пользователя не доходила.
 
 
-def test_shipped_default_theme_is_pulse():
-    assert Settings(_env_file=None).default_preset == "pulse"
+def test_shipped_default_theme_is_spotlight():
+    assert Settings(_env_file=None).default_preset == "spotlight"
     assert Settings(_env_file=None).default_preset in available()
 
 

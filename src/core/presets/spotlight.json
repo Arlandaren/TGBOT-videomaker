@@ -43,7 +43,7 @@
   },
   "caption": {
     "position": "bottom",
-    "margin": 500,
+    "margin": 380,
     "line_height": 0.84,
     "align": "center",
     "max_lines": 3,

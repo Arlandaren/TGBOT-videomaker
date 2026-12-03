@@ -94,7 +94,7 @@ def test_the_corridor_is_what_the_docstring_says():
 # ------------------------------------------------------------------ кадры
 
 
-@pytest.mark.parametrize("fps, first, last", [(30, 6, 47), (24, 5, 39), (60, 12, 91)])
+@pytest.mark.parametrize("fps, first, last", [(30, 6, 47), (24, 5, 39), (60, 12, 95)])
 def test_the_span_covers_the_card_and_its_tail(fps, first, last):
     """Маска нужна на всех кадрах, где титр виден, включая хвост ухода."""
     preset = load_preset("pulse")

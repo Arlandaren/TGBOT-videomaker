@@ -100,6 +100,7 @@
     "word_in_ms": 240,
     "word_rise_px": 10,
     "word_blur_px": 12,
+    "number_type_ms": 45,
     "broll_overshoot": 0.03
   },
   "grade": {

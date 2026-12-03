@@ -103,6 +103,7 @@
     "word_in_ms": 200,
     "word_rise_px": 16,
     "word_blur_px": 12,
+    "number_type_ms": 45,
     "block_out_sweep": 0.7,
     "broll_overshoot": 0.03,
     "leak_ms": 0,

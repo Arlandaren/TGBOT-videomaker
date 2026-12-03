@@ -366,6 +366,50 @@ def test_a_word_comes_in_out_of_focus_and_lands_sharp(tmp_path):
 
 
 @needs_skia
+def test_a_number_is_typed_behind_a_bracket_cursor(tmp_path):
+    """`number_type_ms`: число открывается слева направо, за открытой частью
+    стоит рамка-курсор; после печати — то же слово, что без неё, курсора нет."""
+    plain, typing = _preset(), _preset()
+    plain["animation"] = {**plain["animation"], "number_type_ms": 0, "word_blur_px": 0,
+                          "word_in_ms": 0, "word_rise_px": 0, "pop_scale": 1.0}
+    typing["animation"] = {**plain["animation"], "number_type_ms": 45}
+    layers = []
+    for preset in (plain, typing):
+        block = _block([["12 000 000"]], start=0.5, preset=preset)
+        block.end += 2.0
+        layers.append(SL.make_layer(_plan([block], preset=preset), tmp_path, settings, 180,
+                                    frozenset({0}), frozenset()))
+    still, typed = layers
+    a = typing["animation"]
+    assert SL.is_typed(a, "12 000 000") and not SL.is_typed(a, "дом") and not SL.is_typed(a, "5")
+    assert not SL.is_typed(plain["animation"], "12 000 000")
+    start = SL._js_round(0.5 * 30)
+    span = SL.type_frames(a, "12 000 000", 30)
+    assert span == SL.fade_frames(450, 30)
+    box = typed._layout(0).words[0]
+    cur = SL.type_cursor(box.size)
+
+    def ink(layer, frame):
+        cols = np.zeros(1080, dtype=np.float32)
+        for x0, y0, planes in layer.render(frame):  # курсор может лечь отдельной плиткой
+            if y0 > 1000:
+                cols[x0:x0 + planes.shape[2]] += planes[3].sum(axis=0)
+        return cols
+
+    half = ink(typed, start + span // 2)
+    share = (span // 2 + 1) / span
+    edge = int(box.x + share * box.width)
+    full = ink(still, start + span // 2)
+    assert half[int(box.x) + 4:edge - 4].sum() == pytest.approx(full[int(box.x) + 4:edge - 4].sum(), rel=0.01)
+    after = edge + cur["gap"] + cur["width"] + 2
+    assert half[after:].sum() == 0, "правее курсора пусто"
+    assert half[edge + cur["gap"]:after].sum() > 0, "курсор стоит за открытой частью"
+    done = start + span + SL.fade_frames(SL.TYPE_CURSOR_OUT_MS, 30) + 1
+    (ax, ay, at), (bx, by, bt) = _caption_tile(still, done), _caption_tile(typed, done)
+    assert (ax, ay) == (bx, by) and np.array_equal(at, bt)
+
+
+@needs_skia
 def test_a_block_is_wiped_out_left_to_right(tmp_path):
     """`block_out_sweep`: блок стоит на месте, первое слово гаснет раньше
     последнего, к концу окна ухода не остаётся ничего."""

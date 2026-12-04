@@ -169,7 +169,7 @@ async def test_the_image_provider_openai_goes_through_generate_openai():
     assert got and got.startswith(b"\x89PNG")
     body = json.loads(seen[0].content)
     assert seen[0].url.path.endswith("/images/generations")
-    assert body["size"] == "1024x1536" and body["quality"] == "low"
+    assert body["size"] == "1024x1536" and body["quality"] == "medium"
     assert body["model"] == "gpt-image-2.5-flare" and body["background"] == "opaque"
 
 

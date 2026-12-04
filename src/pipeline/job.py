@@ -169,6 +169,23 @@ def _measure_behind(
         return None
 
 
+def _cut_out_speaker(plan: Any, staged: Path, work: Path, *, backend: str, cfg: Settings) -> None:
+    """Сцены на листе: говорящий вырезан по силуэту (`matte.cut_out_scenes`).
+
+    Место — сразу после сборки плана: времена сцен знает только он. Маски
+    пишутся в папку задачи, сцене в план дописывается `cutout`. Запасной рендер
+    сцен не рисует вовсе; сбой здесь оставляет сцену с окном, как раньше.
+    """
+    if backend != "remotion":
+        return
+    try:
+        from src.pipeline.matte import cut_out_scenes
+
+        cut_out_scenes(plan, staged, work, cfg=cfg)
+    except Exception as e:  # noqa: BLE001 — приём важен, но ролик важнее
+        log.warning("вырез спикера пропущен: %s", e)
+
+
 # Тяжёлые этапы (ffmpeg, Whisper, YuNet) синхронные, и вызываются они через
 # `asyncio.to_thread`. Причина не в скорости — ускорения тут нет никакого, этапы
 # всё равно идут друг за другом, а воркер берёт один ролик за раз. Причина в том,
@@ -570,6 +587,11 @@ async def process_video(
             track=load_track(work / "track.json"),
             behind=behind,
         )
+        t_cut = time.perf_counter()
+        await asyncio.to_thread(
+            _cut_out_speaker, plan, staged, work, backend=backend or cfg.render_backend, cfg=cfg
+        )
+        mark("cutout", t_cut)
         (work / "plan.json").write_text(
             json.dumps(plan.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8"
         )
@@ -783,6 +805,7 @@ async def process_from_edl(
         track=load_track(work / "track.json"),
         behind=behind,
     )
+    _cut_out_speaker(plan, staged, work, backend=backend or cfg.render_backend, cfg=cfg)
     (work / "plan.json").write_text(
         json.dumps(plan.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8"
     )

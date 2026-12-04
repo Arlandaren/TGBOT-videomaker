@@ -25,6 +25,7 @@ import { cameraAt, cameraShots, cameraStyle } from "../layers/Camera";
 import { Captions } from "../layers/Captions";
 import { CutFlash, ProgressBar, cutStyle, useCut } from "../layers/Cuts";
 import { Overlays } from "../visuals/Overlays";
+import { useCutout } from "../visuals/Cutout";
 import { Stage } from "../visuals/Stage";
 
 /**
@@ -55,6 +56,8 @@ export const Reel: React.FC<RenderPlan> = (plan) => {
   const camera = cameraAt(shots, frame, fps);
   // Переход (`layers/Cuts.tsx`) двигает кадр, уже увеличенный камерой.
   const cut = useCut(plan);
+  // Вырезанный спикер: маска человека на самом видео, внутри камеры и перехода.
+  const cutout = useCutout(plan);
   const { layers, browserBlocks } = plan as RenderPlan & FastLayers;
   const ownBlocks = React.useMemo(() => {
     if (!layers) return plan.blocks ?? [];
@@ -98,6 +101,8 @@ export const Reel: React.FC<RenderPlan> = (plan) => {
           Если WebCodecs кадр не берёт, компонент сам откатывается на
           `OffthreadVideo`.
         */}
+        {/* Обёртка есть на всех кадрах: без выреза стиль пуст, а `<Video>` не пересоздаётся. */}
+        <AbsoluteFill style={cutout}>
         {plan.video ? (
           <Video
             src={staticFile(plan.video)}
@@ -107,6 +112,7 @@ export const Reel: React.FC<RenderPlan> = (plan) => {
             muted={Boolean(plan.audio)}
           />
         ) : null}
+        </AbsoluteFill>
       </AbsoluteFill>
       </AbsoluteFill>
       </Stage>

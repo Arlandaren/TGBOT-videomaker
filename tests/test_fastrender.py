@@ -616,6 +616,22 @@ def test_a_scene_is_shot_once_at_rest_and_on_every_frame_of_its_moves():
     assert 30 not in work.stage and 90 not in work.stage, "на краях сцены окно во весь кадр"
 
 
+def test_the_heading_and_items_of_such_a_scene_go_as_a_transparent_layer():
+    """Кадр сцены от браузера — один фон; заголовок и пункты без своего слоя
+    пропали бы из ролика вовсе."""
+    heading = {"kind": "chip", "start": 1.4, "end": 2.6, "in_frames": 6, "out_frames": 6}
+    item = {"kind": "sticker", "start": 1.8, "end": 2.6, "in_frames": 6, "out_frames": 6}
+    work = fr.browser_work(_scene_plan(_scene(heading=heading, items=[item])), 120)
+    shot = set(work.overlay) | set(work.reuse)
+    assert {43, 50, 60, 77} <= shot, "слой снят на всё время жизни заголовка"
+    assert 36 not in shot and 100 not in shot
+    # Телефон снимается целым кадром — его пунктам отдельный слой не нужен.
+    phone = fr.browser_work(
+        _scene_plan(_scene(chrome="phone", bezel=12.0, heading=heading, items=[item])), 120
+    )
+    assert not phone.overlay
+
+
 def test_a_phone_scene_stays_a_whole_browser_frame():
     """У телефона остров с глазком лежит поверх экрана — слоем под видео его не сделать."""
     plan = _scene_plan(_scene(chrome="phone", bezel=12.0))

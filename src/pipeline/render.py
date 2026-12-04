@@ -79,22 +79,28 @@ def _stage_masks(behind: PlanBehind, assets_dir: Path) -> str | None:
 
     Имена файлов — номера кадров (`matte.write_masks`), их и ждёт рендерер.
     """
-    src = Path(behind.dir)
-    names = [f"{n:05d}.png" for n in range(behind.first, behind.last + 1)]
-    if not all((src / name).is_file() for name in names):
+    return _stage_mask_dir(Path(behind.dir), behind.first, behind.last, assets_dir, "matte-title")
+
+
+def _stage_mask_dir(src: Path, first: int, last: int, assets_dir: Path, name: str) -> str | None:
+    """Папка покадровых масок `first..last` — в директорию джоба под именем `name`."""
+    if not src.is_absolute() and (assets_dir / src).is_dir():
+        src = assets_dir / src
+    names = [f"{n:05d}.png" for n in range(first, last + 1)]
+    if not all((src / name_).is_file() for name_ in names):
         return None
     try:
-        return str(src.resolve().relative_to(assets_dir.resolve()))
+        return src.resolve().relative_to(assets_dir.resolve()).as_posix()
     except ValueError:
         pass
-    dst = assets_dir / "matte-title"
+    dst = assets_dir / name
     dst.mkdir(parents=True, exist_ok=True)
-    for name in names:
-        if not (dst / name).exists():
+    for name_ in names:
+        if not (dst / name_).exists():
             try:
-                os.link(src / name, dst / name)
+                os.link(src / name_, dst / name_)
             except OSError:
-                shutil.copy2(src / name, dst / name)
+                shutil.copy2(src / name_, dst / name_)
     return dst.name
 
 
@@ -155,6 +161,23 @@ def prepare_assets(
     from src.core.overlays import stage_visual_assets
 
     stage_visual_assets(plan, assets_dir, cfg)
+    # Маски вырезанного спикера (`matte.cut_out_scenes`) — папкой, как маски
+    # титра. Не хватает хоть одной — сцена остаётся без человека в окне на
+    # части кадров, поэтому вырез снимается: в окне снова видео целиком.
+    visuals = plan.meta.get("visuals") if isinstance(plan.meta, dict) else None
+    for index, scene in enumerate((visuals or {}).get("scenes") or []):
+        cut = scene.get("cutout") if isinstance(scene, dict) else None
+        if not cut:
+            continue
+        staged = _stage_mask_dir(
+            Path(str(cut["dir"])), int(cut["first"]), int(cut["last"]), assets_dir,
+            f"matte-scene-{index}",
+        )
+        if staged is None:
+            log.warning("маски выреза не найдены в %s — в сцене останется окно", cut["dir"])
+            scene.pop("cutout", None)
+        else:
+            cut["dir"] = staged
     return plan
 
 

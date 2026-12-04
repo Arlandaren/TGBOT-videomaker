@@ -31,6 +31,7 @@ import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import type { RenderPlan } from "../types";
 import { activeScene, stageAt } from "./motion.mjs";
+import { cutoutWindow } from "./Cutout";
 import { Picture, assetUrl, assetsPrefix } from "./Overlays";
 import { visualsOf, type PlanScene, type PlanSceneBg } from "./types";
 
@@ -181,6 +182,10 @@ export const Stage: React.FC<{ plan: RenderPlan; children: React.ReactNode }> = 
   const rim = chrome === "phone" ? 3 * k * p : 0;
   const rimColor = lighten(bezelColor, 0.16);
   const framed = chrome === "phone" || chrome === "polaroid";
+  // Вырезанный спикер (`Cutout.tsx`): у окна нет кромки и тени прямоугольника —
+  // края тают. Тени силуэта здесь нет: ей нужен CSS-фильтр, а он на программном
+  // GL дороже всей сцены; быстрая сборка кладёт её сама (`fastrender._in_scene`).
+  const cutout = Boolean(scene?.cutout) && p > 0;
 
   // Остров телефона — в долях ширины экрана, как у настоящего.
   const islandW = s.width * 0.27;
@@ -260,7 +265,8 @@ export const Stage: React.FC<{ plan: RenderPlan; children: React.ReactNode }> = 
             inset: 0,
             overflow: p > 0 ? "hidden" : "visible",
             borderRadius: s.radius,
-            boxShadow: framed ? undefined : windowShadow(p, k),
+            boxShadow: framed || cutout ? undefined : windowShadow(p, k),
+            ...(cutout ? cutoutWindow(p, s.width, s.height) : null),
           }}
         >
           {/* Видео внутри окна: блок W×H от левого верхнего угла, трансформ контракта. */}

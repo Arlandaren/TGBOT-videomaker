@@ -76,29 +76,41 @@ Estimator = Callable[[np.ndarray], np.ndarray]
 
 
 def decode_span(
-    video: str | Path, first: int, last: int, size: tuple[int, int], *, threads: int = 0
+    video: str | Path, first: int, last: int, size: tuple[int, int], *, threads: int = 0,
+    timeout: float = DECODE_TIMEOUT,
 ) -> np.ndarray:
     """Кадры `first..last` включительно, ужатые до `size`, rgb24: `[n, h, w, 3]`.
 
     Номера — кадры ФАЙЛА по порядку (`select` по `n`), а не время: маска обязана
     лечь на тот же кадр, что нарисует рендерер. Декодирование обрывается сразу
     после последнего нужного кадра.
+
+    Ленивое видео (`pipeline/lazy.py`) файлом не собирается: кадры снимаются с
+    исходника его же графом, отбор стоит до окна и цветокора.
     """
+    from src.pipeline.lazy import load_lazy
+
     width, height = size
     count = last - first + 1
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error"]
     if threads > 0:
         cmd += ["-threads", str(threads)]
+    pick = rf"between(n\,{first}\,{last})"
+    shrink = f"scale={width}:{height}:flags=area"
+    lazy = load_lazy(video)
+    if lazy is not None:
+        source = lazy.inputs(shrink, "[matte]", pick=pick)
+    else:
+        source = ["-i", str(video), "-vf", f"select='{pick}',{shrink}"]
     cmd += [
-        "-i", str(video),
-        "-vf", rf"select='between(n\,{first}\,{last})',scale={width}:{height}:flags=area",
-        "-vsync", "0",
+        *source,
+        "-fps_mode", "passthrough",
         "-frames:v", str(count),
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        with deadline(proc, DECODE_TIMEOUT):
+        with deadline(proc, timeout):
             assert proc.stdout is not None
             raw = proc.stdout.read()
     finally:
@@ -290,6 +302,14 @@ def run_request(request: dict[str, Any], *, estimator: Estimator | None = None) 
 def main() -> None:
     """`python -m src.pipeline.matte`: запрос JSON на stdin → решение JSON на stdout."""
     request = json.loads(sys.stdin.read())
+    if request.get("mode") == "cutout":
+        try:
+            answer = run_cutout(request)
+        except Exception as e:  # noqa: BLE001 — сбой маски не должен стоить ролика
+            shutil.rmtree(request.get("out_dir", ""), ignore_errors=True)
+            answer = {"ok": False, "reason": f"сбой расчёта маски: {e}"}
+        sys.stdout.write(json.dumps(answer, ensure_ascii=False))
+        return
     try:
         decision = run_request(request)
     except Exception as e:  # noqa: BLE001 — сбой маски не должен стоить ролика
@@ -439,6 +459,237 @@ def _measure(
         log.info("титр за головой: обычный титр — %s", decision.reason)
         shutil.rmtree(out_dir.parent, ignore_errors=True)
     return decision
+
+
+# --------------------------------------------------------------------------- вырез спикера в сцене
+
+# Сцены, где говорящий стоит на фоне вырезанным по силуэту, а не в окне.
+# Телефон и карточка — предметы с рамкой: там окно и есть приём.
+CUTOUT_LAYOUTS = ("paper",)
+# Модель идёт через кадр, пропущенному достаётся среднее соседних масок: за
+# 1/30 с говорящий сдвигается на пиксели, а время расчёта вдвое меньше.
+CUTOUT_STEP = 2
+# Растр модели для выреза меньше, чем для титра (`MODEL_SIZE`): человек в сцене
+# стоит вдвое мельче кадра, и край из маски 256×448 на нём не грубее. Замер на
+# проде 04.12.2026 (6 ядер, 3 потока, сервер свободен): 0.58 с на кадр модели
+# против 1.14 с на полном растре — сцена 3.7 с (112 кадров) стоит 48 с вместо
+# 80, из них 12 с — кадры из ленивого видео.
+CUTOUT_SIZE = (256, 448)
+# Человек обязан занимать заметную часть кадра, но не весь кадр: иначе модель
+# ошиблась, и «вырез» оказался бы пустым листом или тем же окном.
+CUTOUT_PERSON = (0.06, 0.92)
+# Срок дочернего процесса: запуск с загрузкой модели и время на кадр модели
+# (замер на сервере — 0.6 с) с запасом: сервер бывает занят.
+CUTOUT_START_S = 30.0
+# Кадры сцены из ленивого видео снимаются с исходника: до сцены в конце
+# длинного ролика ffmpeg идёт дольше, чем до титра в его начале.
+CUTOUT_DECODE_S = 120.0
+CUTOUT_FRAME_S = 1.5
+# Потолок на все сцены ролика разом: вырез — украшение, а не причина ждать.
+# Сцене, на которую осталось меньше `CUTOUT_LEAST_S`, остаётся окно.
+CUTOUT_BUDGET_S = 180.0
+CUTOUT_LEAST_S = 40.0
+
+
+def cutout_enabled() -> bool:
+    """Выключатель без выкладки: `SCENE_CUTOUT=0` в окружении воркера."""
+    import os
+
+    return os.environ.get("SCENE_CUTOUT", "1").strip() not in ("0", "false", "no", "off")
+
+
+def _edge(matte: np.ndarray) -> np.ndarray:
+    """Край выреза: на пиксель внутрь и чуть мягче. На светлом листе кайма
+    прежнего фона вокруг человека видна сразу, потерянный волосок — никому."""
+    import cv2
+
+    return cv2.GaussianBlur(cv2.erode(matte, np.ones((3, 3), np.uint8)), (0, 0), 0.7)
+
+
+def write_person_masks(
+    mattes: Sequence[np.ndarray], out_dir: Path, frames: Sequence[int], size: tuple[int, int]
+) -> None:
+    """Маски «человек» по файлу на кадр: `NNNNN.png`, альфа = человек.
+
+    Обратные маскам титра (`write_masks`): там текст прячется за человеком,
+    здесь от кадра остаётся только он.
+    """
+    from PIL import Image
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for n, matte in zip(frames, mattes):
+        alpha = Image.fromarray(np.uint8(np.round(np.clip(matte, 0.0, 1.0) * 255))).resize(
+            size, Image.BILINEAR
+        )
+        mask = Image.new("LA", size, (255, 255))
+        mask.putalpha(alpha)
+        mask.save(out_dir / f"{n:05d}.png", optimize=False)
+
+
+def run_cutout(request: dict[str, Any], *, estimator: Estimator | None = None) -> dict[str, Any]:
+    """Маски человека на кадры одной сцены. Работа дочернего процесса."""
+    t0 = time.perf_counter()
+    first, last = int(request["first"]), int(request["last"])
+    step = max(1, int(request.get("step", CUTOUT_STEP)))
+    frame = (int(request["frame"][0]), int(request["frame"][1]))
+    out_dir = Path(request["out_dir"])
+
+    def refuse(reason: str) -> dict[str, Any]:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return {"ok": False, "reason": reason, "seconds": round(time.perf_counter() - t0, 2)}
+
+    size = tuple(request.get("size") or CUTOUT_SIZE)
+    frames = decode_span(
+        request["video"], first, last, (int(size[0]), int(size[1])),
+        threads=int(request.get("ffmpeg_threads", 0)), timeout=CUTOUT_DECODE_S,
+    )
+    count = last - first + 1
+    if len(frames) < count:
+        return refuse(f"видео кончилось раньше сцены: {len(frames)} кадров из {count}")
+    t_decoded = time.perf_counter()
+
+    estimate = estimator or make_estimator(
+        request.get("model") or MODEL, threads=int(request.get("threads", 3))
+    )
+    keys = [_edge(m) for m in estimate(frames[::step])]
+    del frames
+    t_model = time.perf_counter()
+    shares = sorted(float(m.mean()) for m in keys)
+    share = shares[len(shares) // 2]
+    low, high = CUTOUT_PERSON
+    if not low <= share <= high:
+        return refuse(f"человек занимает {share * 100:.0f} % кадра — вырезать нечего")
+    if shares[0] < low / 2:
+        return refuse("на части кадров сцены человека нет")
+
+    def at(k: int) -> np.ndarray:
+        j, rest = divmod(k, step)
+        if rest == 0 or j + 1 >= len(keys):
+            return keys[j]
+        t = rest / step
+        return keys[j] * (1.0 - t) + keys[j + 1] * t
+
+    mask_size = (max(2, round(frame[0] * MASK_SCALE)), max(2, round(frame[1] * MASK_SCALE)))
+    shutil.rmtree(out_dir, ignore_errors=True)
+    write_person_masks(
+        [at(k) for k in range(count)], out_dir, list(range(first, last + 1)), mask_size
+    )
+    return {
+        "ok": True, "dir": str(out_dir), "first": first, "last": last,
+        "share": round(share, 3), "seconds": round(time.perf_counter() - t0, 2),
+        "decode": round(t_decoded - t0, 2), "model": round(t_model - t_decoded, 2),
+    }
+
+
+def _cutout_child(request: dict[str, Any], timeout: float) -> dict[str, Any]:
+    out = subprocess.run(
+        [sys.executable, "-m", "src.pipeline.matte"],
+        input=json.dumps(request),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=str(Path(__file__).resolve().parents[2]),
+    )
+    if out.returncode != 0:
+        raise ProcError(f"расчёт маски упал: {out.stderr.strip()[-400:]}")
+    return json.loads(out.stdout)
+
+
+def cut_out_scenes(
+    plan: Any,
+    video: str | Path,
+    work: str | Path,
+    *,
+    cfg: Settings | None = None,
+    runner: Callable[[dict[str, Any], float], dict[str, Any]] | None = None,
+) -> int:
+    """Вырезать говорящего по силуэту в сценах на листе; сколько сцен вышло.
+
+    Зовётся ПОСЛЕ сборки плана: времена сцен известны только ему. Сцене с
+    готовыми масками в план дописывается `cutout = {dir, first, last}`, а
+    наклон и скругление окна снимаются — вырезанному человеку они не нужны.
+    Рендереры (`fastrender._Painter`, `Stage.tsx`) по этому полю кладут в окно
+    не прямоугольник видео, а одного человека. Любой сбой оставляет сцену как
+    была — с окном; исключений функция не бросает.
+    """
+    try:
+        return _cut_out(plan, Path(video), Path(work), cfg or default_settings, runner)
+    except Exception as e:  # noqa: BLE001 — приём важен, но ролик важнее
+        log.warning("вырез спикера пропущен: %s", e)
+        return 0
+
+
+def _cut_out(
+    plan: Any,
+    video: Path,
+    work: Path,
+    cfg: Settings,
+    runner: Callable[[dict[str, Any], float], dict[str, Any]] | None,
+) -> int:
+    for stale in work.glob("matte-scene-*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    meta = plan.meta if isinstance(plan.meta, dict) else {}
+    scenes = [
+        (i, s) for i, s in enumerate((meta.get("visuals") or {}).get("scenes") or [])
+        if isinstance(s, dict) and s.get("layout") in CUTOUT_LAYOUTS
+        and (s.get("chrome") or "none") == "none"
+    ]
+    if not scenes or not cfg.matte_enabled or not cutout_enabled():
+        return 0
+    if runner is None and not model_ok():
+        log.info("вырез спикера: нет файла модели")
+        return 0
+
+    fps = int(plan.fps)
+    total = max(1, round(float(plan.duration) * fps))
+    done = 0
+    left = CUTOUT_BUDGET_S
+    for index, scene in scenes:
+        first = max(0, int(float(scene["start"]) * fps + 0.5))
+        last = min(total - 1, int(float(scene["end"]) * fps + 0.5))
+        count = last - first + 1
+        if count < 2:
+            continue
+        if left < CUTOUT_LEAST_S:
+            log.info("вырез спикера: сцена %d не помещается в срок — остаётся окно", index)
+            continue
+        timeout = min(
+            left, CUTOUT_START_S + CUTOUT_DECODE_S + CUTOUT_FRAME_S * count / CUTOUT_STEP
+        )
+        out_dir = work / f"matte-scene-{index}"
+        request = {
+            "mode": "cutout",
+            "video": str(video),
+            "first": first,
+            "last": last,
+            "step": CUTOUT_STEP,
+            "frame": [int(plan.width), int(plan.height)],
+            "out_dir": str(out_dir),
+            "threads": cfg.matte_threads,
+            "ffmpeg_threads": cfg.ffmpeg_threads,
+        }
+        t0 = time.perf_counter()
+        try:
+            answer = (runner or _cutout_child)(request, timeout)
+        except Exception as e:  # noqa: BLE001 — одна сцена не отменяет остальные
+            shutil.rmtree(out_dir, ignore_errors=True)
+            answer = {"ok": False, "reason": str(e)}
+        left -= time.perf_counter() - t0
+        if not answer.get("ok"):
+            log.info("вырез спикера: сцена %d остаётся с окном — %s", index, answer.get("reason"))
+            continue
+        scene["cutout"] = {"dir": str(out_dir), "first": first, "last": last}
+        scene["tilt"] = 0.0
+        scene["radius"] = 0.0
+        done += 1
+        log.info(
+            "вырез спикера: сцена %d, кадры %d-%d, человек %.0f %% кадра, %.1f с "
+            "(кадры %.1f, модель %.1f, с запуском %.1f)",
+            index, first, last, float(answer.get("share") or 0) * 100,
+            float(answer.get("seconds") or 0), float(answer.get("decode") or 0),
+            float(answer.get("model") or 0), time.perf_counter() - t0,
+        )
+    return done
 
 
 if __name__ == "__main__":

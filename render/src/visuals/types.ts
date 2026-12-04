@@ -123,6 +123,11 @@ export type PlanScene = {
   bezel_color: string;
   heading: PlanOverlay | null;
   items: PlanOverlay[];
+  /**
+   * Спикер вырезан по силуэту (`matte.cut_out_scenes`): папка покадровых масок
+   * человека и кадры, на которые они посчитаны. Нет поля — в окне видео целиком.
+   */
+  cutout?: { dir: string; first: number; last: number } | null;
 };
 
 export type PlanVisuals = {

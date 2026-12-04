@@ -272,6 +272,10 @@ def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int,
         o = int(item.get("out_frames") or 0)
         span(_js_round(float(item.get("start", 0)) * fps) - LEAD_FRAMES,
              _js_round(float(item.get("end", 0)) * fps) + max(TAIL_FRAMES, o + 2))
+    for item in _scene_items(visuals):
+        o = int(item.get("out_frames") or 0)
+        span(_js_round(float(item.get("start", 0)) * fps) - LEAD_FRAMES,
+             _js_round(float(item.get("end", 0)) * fps) + max(TAIL_FRAMES, o + 2))
     for item in plan.broll:
         if item.asset:
             span(_js_round(item.start * fps) - LEAD_FRAMES, _js_round(item.end * fps) + BROLL_TAIL_FRAMES)
@@ -318,6 +322,12 @@ def browser_work(
         out = int(item.get("out_frames") or 0)
         overlay.update(_span(float(item.get("start", 0)), float(item.get("end", 0)), fps, total,
                              tail=max(TAIL_FRAMES, out + 2)))
+    # Заголовок и пункты сцены, которую собирает Python: в кадре сцены от
+    # браузера их нет (он снимает один фон), поэтому они идут прозрачным слоем.
+    for item in _scene_items(visuals):
+        out = int(item.get("out_frames") or 0)
+        overlay.update(_span(float(item.get("start", 0)), float(item.get("end", 0)), fps, total,
+                             tail=max(TAIL_FRAMES, out + 2)))
     for i in blocks:
         overlay.update(_span(plan.blocks[i].start, plan.blocks[i].end, fps, total))
     overlay -= under
@@ -339,6 +349,17 @@ def browser_work(
     return BrowserWork(blocks=blocks, under=tuple(sorted(under)),
                        overlay=tuple(sorted(overlay)), reuse=reuse,
                        stage=tuple(sorted(stage)), stage_reuse=stage_reuse)
+
+
+def _scene_items(visuals: dict[str, Any]) -> list[dict[str, Any]]:
+    """Заголовки и пункты сцен, которые собирает Python (`_stage_in_python`)."""
+    found: list[dict[str, Any]] = []
+    for scene in visuals.get("scenes") or []:
+        if not isinstance(scene, dict) or not _stage_in_python(scene):
+            continue
+        found += [i for i in [scene.get("heading"), *(scene.get("items") or [])]
+                  if isinstance(i, dict)]
+    return found
 
 
 def _stage_in_python(scene: dict[str, Any]) -> bool:
@@ -577,6 +598,8 @@ class _Painter:
         # CSS `blur(Npx)` — гаусс с σ = N пикселей кадра.
         self.sigma = float(_js_round(self.h * BACKDROP_BLUR))
         self._windows: dict[tuple, tuple] = {}
+        # Папка задачи: от неё считаются относительные пути масок выреза.
+        self.work_dir: Path | None = None
 
     def _soften(self, plane: np.ndarray, sigma: float) -> np.ndarray:
         """Гаусс с большим σ: на уменьшенной плоскости, потом обратно. Так же
@@ -756,13 +779,17 @@ class _Painter:
         st = stage_at(scenes[i], frame, int(self.plan.fps), self.w, self.h)
         if st["p"] <= 0:
             return None
+        cut = scenes[i].get("cutout") or None
+        p = float(st["p"])
         key = tuple(round(float(st[k]), 4) for k in ("x", "y", "width", "height", "radius", "tilt",
                                                      "scale", "tx", "ty"))
+        if cut:
+            key += (round(p, 4),)
         cached = self._windows.get(key)
         if cached is not None:
-            return cached
+            return (*cached, cut, p)
         cv2 = self.cv2
-        x, y, ww, wh, radius, tilt, scale, tx, ty = key
+        x, y, ww, wh, radius, tilt, scale, tx, ty = key[:9]
         cx, cy = x + ww / 2, y + wh / 2
         a = math.radians(tilt)
         c, sn = math.cos(a), math.sin(a)
@@ -772,14 +799,20 @@ class _Painter:
         # Окно: скруглённый прямоугольник в своих координатах → кадр.
         from src.pipeline.skia_layer import skia
 
-        surface = skia.Surface(self.w, self.h)
-        canvas = surface.getCanvas()
-        canvas.clear(skia.ColorTRANSPARENT)
-        canvas.concat(skia.Matrix.MakeAll(*place[0], *place[1], *place[2]))
-        r = max(0.0, min(radius, ww / 2, wh / 2))
-        canvas.drawRRect(skia.RRect.MakeRectXY(skia.Rect.MakeXYWH(0, 0, ww, wh), r, r),
-                         skia.Paint(AntiAlias=True, Color=skia.ColorWHITE))
-        mask = surface.makeImageSnapshot().toarray()[..., 3].astype(np.float32) * (1 / 255)
+        if cut:
+            # Вырезанный спикер: у окна нет ни углов, ни кромки — края тают.
+            mask = cv2.warpAffine(_feather(ww, wh, p), place[:2].astype(np.float32),
+                                  (self.w, self.h), flags=cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        else:
+            surface = skia.Surface(self.w, self.h)
+            canvas = surface.getCanvas()
+            canvas.clear(skia.ColorTRANSPARENT)
+            canvas.concat(skia.Matrix.MakeAll(*place[0], *place[1], *place[2]))
+            r = max(0.0, min(radius, ww / 2, wh / 2))
+            canvas.drawRRect(skia.RRect.MakeRectXY(skia.Rect.MakeXYWH(0, 0, ww, wh), r, r),
+                             skia.Paint(AntiAlias=True, Color=skia.ColorWHITE))
+            mask = surface.makeImageSnapshot().toarray()[..., 3].astype(np.float32) * (1 / 255)
         cover = cv2.warpAffine(np.ones((self.h, self.w), np.float32), video[:2].astype(np.float32),
                                (self.w, self.h), flags=cv2.INTER_LINEAR,
                                borderMode=cv2.BORDER_CONSTANT, borderValue=0)
@@ -788,19 +821,66 @@ class _Painter:
         if len(self._windows) > 64:
             self._windows.clear()
         self._windows[key] = out
-        return out
+        return (*out, cut, p)
 
-    def _in_scene(self, y, u, v, frame: int, stage):
+    def _person(self, cut: dict[str, Any], frame: int, motion) -> np.ndarray | None:
+        """Маска человека кадра (`matte.write_person_masks`) в координатах
+        видео ПОСЛЕ камеры и перехода: 0..1, размер кадра. Нет файла — None."""
+        cv2 = self.cv2
+        n = min(int(cut["last"]), max(int(cut["first"]), frame))
+        root = Path(str(cut["dir"]))
+        if not root.is_absolute() and self.work_dir is not None:
+            root = self.work_dir / root
+        try:
+            data = np.fromfile(str(root / f"{n:05d}.png"), dtype=np.uint8)
+        except OSError:
+            return None
+        img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size else None
+        if img is None:
+            return None
+        if img.ndim == 3:
+            img = img[..., -1]
+        mask = cv2.resize(img, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
+        if motion is not None and not motion.still:
+            full = np.float32([[motion.scale, 0, motion.tx], [0, motion.scale, motion.ty]])
+            mask = cv2.warpAffine(mask, full, (self.w, self.h), flags=cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_REPLICATE)
+        return mask.astype(np.float32) * (1 / 255)
+
+    def _in_scene(self, y, u, v, frame: int, stage, motion=None):
         """Видео — в окно сцены поверх её фона (`Stage.tsx`): блок W×H с
-        transform контракта, окно режет его по скруглённому прямоугольнику."""
+        transform контракта, окно режет его по скруглённому прямоугольнику.
+
+        У сцены с вырезом (`cutout`, `matte.cut_out_scenes`) от видео остаётся
+        один человек: чем дальше ход сцены `p`, тем меньше видно всё, что маска
+        человеком не считает. Под ним на лист ложится мягкая тень.
+        """
         win = self._window(frame)
         if win is None:
             return y, u, v
         cv2 = self.cv2
-        video, alpha, alpha2 = win
+        video, alpha, alpha2, cut, p = win
+        sy, su, sv = stage
+        person = self._person(cut, frame, motion) if cut else None
+        if person is not None:
+            moved = cv2.warpAffine(person, video[:2].astype(np.float32), (self.w, self.h),
+                                   flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                                   borderValue=0)
+            alpha = alpha * (1.0 - p * (1.0 - moved))
+            alpha2 = self._half(alpha)
+            # Тень: тот же силуэт, размытый и сдвинутый вниз, темнит лист.
+            k = self.h / 1920
+            small = cv2.resize(alpha * moved, (self.w // 4, self.h // 4),
+                               interpolation=cv2.INTER_AREA)
+            small = cv2.GaussianBlur(small, (0, 0), CUTOUT_SHADOW_BLUR * k / 4)
+            shade = cv2.warpAffine(
+                cv2.resize(small, (self.w, self.h), interpolation=cv2.INTER_LINEAR),
+                np.float32([[1, 0, 0], [0, 1, CUTOUT_SHADOW_DY * k]]), (self.w, self.h),
+                flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            keep = 1.0 - CUTOUT_SHADOW * p * shade
+            sy = 16.0 + (sy.astype(np.float32) - 16.0) * keep
         half = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]]) @ video @ np.array(
             [[2, 0, 0], [0, 2, 0], [0, 0, 1]], dtype=np.float64)
-        sy, su, sv = stage
         out = []
         for plane, bg, m, a, size in ((y, sy, video, alpha, (self.w, self.h)),
                                       (u, su, half, alpha2, (self.w // 2, self.h // 2)),
@@ -835,7 +915,7 @@ class _Painter:
             if stage is not None:
                 # Сцена (`Stage.tsx`) лежит под вспышкой: видео с камерой и
                 # переходом — в окно поверх фона сцены, вспышка — поверх всего.
-                y, u, v = self._in_scene(y, u, v, frame, stage[1])
+                y, u, v = self._in_scene(y, u, v, frame, stage[1], m)
             if m.flash > 0:
                 # Белый слой поверх видео с прозрачностью `flash` (`CutFlash`).
                 a = m.flash
@@ -865,6 +945,37 @@ class _Painter:
                 u[: max(1, height // 2), : px // 2] = bu
                 v[: max(1, height // 2), : px // 2] = bv
         return np.concatenate([y.reshape(-1), u.reshape(-1), v.reshape(-1)])
+
+
+# Края окна у вырезанного спикера (`Stage.tsx` держит те же доли): слева и
+# справа, сверху и снизу — в долях ширины и высоты окна. Низ тает дольше всех:
+# там окно режет человека по груди, и ровный срез выглядел бы обрубком.
+CUTOUT_FEATHER_X = 0.07
+CUTOUT_FEATHER_TOP = 0.04
+CUTOUT_FEATHER_BOTTOM = 0.16
+# Тень выреза на листе: плотность, размытие и сдвиг вниз (px кадра 1920).
+CUTOUT_SHADOW = 0.22
+CUTOUT_SHADOW_BLUR = 26.0
+CUTOUT_SHADOW_DY = 14.0
+
+
+def _feather(width: float, height: float, p: float) -> np.ndarray:
+    """Окно вырезанного спикера: единица внутри, к краям — плавно в ноль.
+    Ширина растушёвки растёт с ходом сцены: окно во весь кадр краёв не имеет."""
+    w, h = max(1, int(math.ceil(width))), max(1, int(math.ceil(height)))
+
+    def ramp(n: int, size: float, head: float, tail: float) -> np.ndarray:
+        at = np.arange(n, dtype=np.float32) + 0.5
+        out = np.ones(n, np.float32)
+        if head > 0:
+            out = np.minimum(out, at / (head * size))
+        if tail > 0:
+            out = np.minimum(out, (size - at) / (tail * size))
+        return np.clip(out, 0.0, 1.0)
+
+    xs = ramp(w, width, CUTOUT_FEATHER_X * p, CUTOUT_FEATHER_X * p)
+    ys = ramp(h, height, CUTOUT_FEATHER_TOP * p, CUTOUT_FEATHER_BOTTOM * p)
+    return np.outer(ys, xs)
 
 
 def _resolve(path: str | None, work_dir: Path) -> str | None:

@@ -26,7 +26,9 @@ from src.pipeline.audio_post import build_audio
 from src.pipeline.crop import autocrop, framing_spans
 from src.pipeline.cut import apply_cuts
 from src.pipeline.fps import to_output_fps
-from src.pipeline.job import JobError, JobResult, _measure_behind, _measure_luma, render_share
+from src.pipeline.job import (
+    JobError, JobResult, _cut_out_speaker, _measure_behind, _measure_luma, render_share,
+)
 from src.pipeline.probe import is_playable, probe
 from src.pipeline.render import arender_remotion, render_ass
 from src.pipeline.split import stage_split
@@ -205,6 +207,9 @@ async def render_edit(
         preset=style, apply_cuts=cut_pauses, audio_path=audio_path, cfg=job_cfg,
         track=load_track(work / "track.json"),
         behind=behind,
+    )
+    await asyncio.to_thread(
+        _cut_out_speaker, plan, vertical, work, backend=cfg.render_backend, cfg=job_cfg
     )
 
     await say("Рисую субтитры", 0.80, "render")

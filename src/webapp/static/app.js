@@ -34,7 +34,8 @@ const I18N = {
     "card.captions": "Субтитры",
     "wish.title": "Опишите ролик словами", "wish.go": "Настроить по описанию", "wish.busy": "Читаю описание…",
     "wish.placeholder": "Например: динамично, без музыки, субтитры жёлтые, картинок не надо, начни с самой сильной фразы",
-    "wish.hint": "ИИ сам включит нужные настройки ниже — их можно поправить руками.",
+    "wish.hint": "ИИ сам включит нужные настройки — их видно и можно поправить во вкладке «Вручную».",
+    "mode.ai": "Описать ИИ", "mode.manual": "Вручную",
     "wish.got": "Понял так:", "wish.cant": "Этого пока не умею:", "wish.same": "Настройки уже такие, как вы описали.",
     "wish.empty": "Сначала напишите, каким должен быть ролик",
     "music.title": "Музыка по ссылке", "music.placeholder": "Ссылка на рилс, TikTok или файл", "music.paste": "Вставить",
@@ -207,7 +208,8 @@ const I18N = {
     "card.captions": "Captions",
     "wish.title": "Describe the reel in words", "wish.go": "Set up from the description", "wish.busy": "Reading the description…",
     "wish.placeholder": "For example: dynamic, no music, yellow captions, no pictures, start with the strongest line",
-    "wish.hint": "The AI turns on the right settings below — you can adjust them by hand.",
+    "wish.hint": "The AI turns on the right settings — see and adjust them in the “Manual” tab.",
+    "mode.ai": "Describe to AI", "mode.manual": "Manual",
     "wish.got": "Got it:", "wish.cant": "Can't do this yet:", "wish.same": "The settings already match your description.",
     "wish.empty": "First write how the reel should look",
     "music.title": "Music from a link", "music.placeholder": "Reel, TikTok or file link", "music.paste": "Paste",
@@ -1078,6 +1080,7 @@ function renderOptions() {
   for (const input of $$("[data-option]")) input.checked = !!state.options[input.dataset.option];
   renderCut();
   renderLayout();
+  renderMode();
 }
 
 // Ролик по описанию: текст человека читает модель на сервере (`/api/wish`) и
@@ -1085,6 +1088,38 @@ function renderOptions() {
 // ставит руками, — ничего скрытого, кроме пожелания режиссёру (`options.wish`),
 // и оно показано строкой «понял так».
 const wish = { busy: false, got: null };
+
+// Способ настройки: описать ИИ или включить руками. Открыт один, второй свёрнут;
+// настройки у них общие — то, что поставил ИИ, стоит и во «Вручную». Выбор
+// помнится между заходами.
+const MODE_KEY = "reelbot:setup-mode";
+
+function loadMode() {
+  try { return localStorage.getItem(MODE_KEY) === "manual" ? "manual" : "ai"; } catch (_) { return "ai"; }
+}
+
+function renderMode() {
+  const mode = state.mode || (state.mode = loadMode());
+  $("#mode-seg").replaceChildren(...[["ai", "mode.ai"], ["manual", "mode.manual"]].map(([value, key]) =>
+    el("button", {
+      type: "button", role: "radio", class: value === mode ? "is-active" : "",
+      "aria-checked": value === mode ? "true" : "false", text: tr(key),
+      onclick: () => {
+        if (state.mode === value) return;
+        state.mode = value;
+        try { localStorage.setItem(MODE_KEY, value); } catch (_) { /* приватный режим */ }
+        haptic();
+        renderMode();
+      },
+    })));
+  $("#wish-card").hidden = mode !== "ai";
+  const manual = $("#manual-group");
+  const opened = manual.hidden && mode === "manual";
+  manual.hidden = mode !== "manual";
+  // Ленты стилей и цветов меряются только видимыми: у свёрнутой группы ширина
+  // нулевая, поэтому после раскрытия они рисуются заново.
+  if (opened) { renderPresets(); renderAccents(); }
+}
 
 function renderWish() {
   const btn = $("#wish-go");

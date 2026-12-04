@@ -244,3 +244,26 @@ def test_the_painter_keeps_the_person_and_swaps_everything_else(clip, tmp_path):
     for frame in (0, 59):
         y0, _, _ = painter._in_scene(*video, frame, room)
         assert int(y0.max()) == 40
+
+
+def test_a_short_backdrop_is_stretched_and_not_dropped():
+    """Прод 04.12.2026: фон на слова «будущий интерьер» длился 1.6 с и выпал."""
+    from src.core.overlay_rules import SCENE_MIN, sanitize_visuals, window_of_edl
+    from tests.test_overlays_core import scene, talk
+
+    edl = talk(30)
+    window = window_of_edl(edl)
+    assert window(11)[1] - window(10)[0] < SCENE_MIN  # иначе тест пуст
+
+    short = scene("backdrop", 10, 11, backdrop="modern barbershop interior")
+    kept = sanitize_visuals(Visuals(scenes=[short]), edl).scenes
+    assert len(kept) == 1
+    got = kept[0]
+    assert got.word_from == 10 and got.word_to > 11
+    assert window(got.word_to)[1] - window(got.word_from)[0] >= SCENE_MIN
+    # У конца ролика сцена растёт назад.
+    tail = scene("backdrop", 26, 27, backdrop="modern barbershop interior")
+    late = sanitize_visuals(Visuals(scenes=[tail]), edl).scenes
+    assert not late or late[0].word_from < 26
+    # Обычная короткая сцена по-прежнему выпадает.
+    assert sanitize_visuals(Visuals(scenes=[scene("paper", 10, 11)]), edl).scenes == []

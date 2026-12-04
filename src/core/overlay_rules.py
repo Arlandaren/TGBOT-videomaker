@@ -974,6 +974,49 @@ def _trimmed(scene: Scene, ruler: _Ruler) -> Scene:
     return scene.model_copy(update={"word_to": max(fits)})
 
 
+STRETCH_TO = SCENE_MIN + 0.5  # до какой длины дотягивается короткая смена фона, с
+STRETCH_REACH = 40  # на сколько слов в каждую сторону можно отойти
+
+
+def _stretched(scene: Scene, ruler: _Ruler) -> Scene:
+    """Слишком короткая смена фона (`backdrop`), растянутая до `STRETCH_TO`.
+
+    Модель ставит фон на сами слова о месте — «будущий интерьер» звучит
+    полторы секунды, и сцена выпадала как короткая (прод, 04.12.2026: 1.6 с).
+    Месту в кадре раскладка не нужна, ему нужно время: сцена берёт слова после
+    себя, а у конца ролика — перед собой. Остальные раскладки не трогаем.
+    """
+    if scene.layout != "backdrop":
+        return scene
+    first = ruler.window_of(scene.word_from)
+    last = ruler.window_of(scene.word_to)
+    if first is None or last is None or last[1] - first[0] >= SCENE_MIN + 0.1:
+        return scene
+    start, end = first[0], last[1]
+    word_from, word_to = scene.word_from, scene.word_to
+    for idx in range(scene.word_to + 1, scene.word_to + 1 + STRETCH_REACH):
+        if end - start >= STRETCH_TO:
+            break
+        window = ruler.window_of(idx)
+        if window is None:
+            continue
+        if window[1] - start > SCENE_MAX_LEN:
+            break
+        word_to, end = idx, window[1]
+    for idx in range(scene.word_from - 1, max(-1, scene.word_from - 1 - STRETCH_REACH), -1):
+        if end - start >= STRETCH_TO:
+            break
+        window = ruler.window_of(idx)
+        if window is None:
+            continue
+        if end - window[0] > SCENE_MAX_LEN:
+            break
+        word_from, start = idx, window[0]
+    if (word_from, word_to) == (scene.word_from, scene.word_to):
+        return scene
+    return scene.model_copy(update={"word_from": word_from, "word_to": word_to})
+
+
 def _clean_transitions(raw: Any, ruler: _Ruler) -> list[Transition]:
     """Переходы листа, годные по форме: слово есть и осталось в ролике.
 
@@ -1020,7 +1063,7 @@ def sanitize_visuals(visuals: Any, edl: "EDL") -> Visuals:
     if not ruler.split:
         candidates: list[tuple[float, int, Scene, Window]] = []
         for j, (scene, items) in enumerate(scenes):
-            scene = _trimmed(scene, ruler)
+            scene = _trimmed(_stretched(scene, ruler), ruler)
             fixed, window, _ = _examine_scene(j, scene, items, ruler)
             if fixed is not None and window is not None:
                 candidates.append((window[0], j, fixed, window))

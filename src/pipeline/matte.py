@@ -721,7 +721,11 @@ def _measure(
 
 # Сцены, где говорящий стоит на фоне вырезанным по силуэту, а не в окне.
 # Телефон и карточка — предметы с рамкой: там окно и есть приём.
-CUTOUT_LAYOUTS = ("paper",)
+CUTOUT_LAYOUTS = ("paper", "backdrop")
+# Смена фона: человек остаётся на своём месте и в своём размере, окно — весь
+# кадр. Его не увеличивают и края окна не растушёвывают: край окна здесь — край
+# кадра, и тающие ноги выглядели бы обрезанными.
+CUTOUT_IN_PLACE = ("backdrop",)
 # Модель идёт через кадр, пропущенному достаётся среднее соседних масок: за
 # 1/30 с говорящий сдвигается на пиксели, а время расчёта вдвое меньше.
 CUTOUT_STEP = 2
@@ -1008,6 +1012,15 @@ def _cut_out(
         count = last - first + 1
         if count < 2:
             continue
+        if scene.get("layout") in CUTOUT_IN_PLACE:
+            # Смена фона без самой картинки (версию собирает другой сервер, кеш
+            # вычищен): вырезать человека над пустотой незачем — кадр остаётся
+            # обычным, и расчёт масок не тратится.
+            picture = (scene.get("bg") or {}).get("asset")
+            if not picture or not Path(str(picture)).is_file():
+                log.info("вырез спикера: у сцены %d нет картинки фона — кадр остаётся как снят", index)
+                scene["heading"] = None
+                continue
         if left < CUTOUT_LEAST_S:
             log.info("вырез спикера: сцена %d не помещается в срок — остаётся окно", index)
             continue
@@ -1033,13 +1046,22 @@ def _cut_out(
             shutil.rmtree(out_dir, ignore_errors=True)
             answer = {"ok": False, "reason": str(e)}
         left -= time.perf_counter() - t0
+        in_place = scene.get("layout") in CUTOUT_IN_PLACE
         if not answer.get("ok"):
             log.info("вырез спикера: сцена %d остаётся с окном — %s", index, answer.get("reason"))
+            if in_place:
+                # Без выреза видео закрывает фон целиком, и подпись места
+                # («будущий интерьер») висела бы над обычным кадром.
+                scene["heading"] = None
             continue
         scene["cutout"] = {"dir": str(out_dir), "first": first, "last": last}
         scene["tilt"] = 0.0
         scene["radius"] = 0.0
-        grown = grow_cutout(scene, answer.get("box"), (int(plan.width), int(plan.height)))
+        if in_place:
+            scene["cutout"]["feather"] = False
+            grown = 1.0
+        else:
+            grown = grow_cutout(scene, answer.get("box"), (int(plan.width), int(plan.height)))
         done += 1
         log.info(
             "вырез спикера: сцена %d, кадры %d-%d, человек %.0f %% кадра, крупнее в %.2f, %.1f с "

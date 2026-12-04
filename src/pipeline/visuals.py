@@ -38,6 +38,7 @@ from src.core.config import settings as default_settings
 from src.core.edl import EDL, Word
 from src.core.geometry import single_emoji
 from src.core.overlay_models import (
+    BACKDROP_PROMPT_MAX,
     CHIP_TEXT_MAX,
     OVERLAY_DEFAULT_LIFE,
     OVERLAY_MAX,
@@ -240,6 +241,14 @@ def build_schema(stickers: Sequence[str]) -> dict[str, Any]:
                             "type": ["string", "null"],
                             "maxLength": SCENE_HEADING_MAX,
                             "description": "Короткий заголовок сцены или null.",
+                        },
+                        "backdrop": {
+                            "type": ["string", "null"],
+                            "maxLength": BACKDROP_PROMPT_MAX,
+                            "description": (
+                                "Только у `backdrop`: что нарисовать за говорящим — место "
+                                "без людей, по-английски. У остальных раскладок null."
+                            ),
                         },
                         "items": {
                             "type": "array",
@@ -950,6 +959,8 @@ TASTE_MAX = 6  # элементов на ролик
 TASTE_GAP = 3.0  # между входами двух элементов, с
 TASTE_DECOR_MAX = 2  # россыпей знаков на ролик
 TASTE_SCENE_MAX = 1  # сцен на ролик: сцена забирает кадр у говорящего
+# Смена фона (`backdrop`) считается отдельно: говорящий остаётся в кадре на
+# своём месте, это не «сцена вместо человека». Потолок — `visuals_backdrops_max`.
 # Владелец уточнил в тот же день: «вырезает кадр слишком часто» — это про
 # переходы (наезд, въезд сбоку, вспышка): их было 10 на 48 с.
 TASTE_TRANSITION_GAP = 10.0  # между двумя переходами листа, с
@@ -961,11 +972,12 @@ def taste_cap(duration: float) -> int:
     return min(TASTE_MAX, overlay_cap(duration), max(0, math.ceil(duration / TASTE_WINDOW)))
 
 
-def tasteful(sheet: Visuals, edl: EDL) -> Visuals:
+def tasteful(sheet: Visuals, edl: EDL, *, backdrops: int = 0) -> Visuals:
     """Лист, прореженный до меры: числа остаются первыми, декор — последним.
 
     Вход уже чист по правилам (`sanitize_visuals`); здесь только убавляется,
     поэтому результат правилам тоже отвечает. Переходы не трогаются.
+    `backdrops` — сколько смен фона разрешено этому ролику (`backdrop_cap`).
     """
     window_of = window_of_edl(edl)
     cap = taste_cap(edl.timeline().duration)
@@ -990,9 +1002,10 @@ def tasteful(sheet: Visuals, edl: EDL) -> Visuals:
         decor += overlay.kind == "decor"
     kept.sort(key=lambda c: c[:2])
     transitions = _rare_transitions(sheet.transitions, edl)
+    scenes = _few_scenes(sheet.scenes, backdrops)
     if (
         len(kept) == len(sheet.overlays)
-        and len(sheet.scenes) <= TASTE_SCENE_MAX
+        and len(scenes) == len(sheet.scenes)
         and len(transitions) == len(sheet.transitions)
     ):
         return sheet
@@ -1000,11 +1013,28 @@ def tasteful(sheet: Visuals, edl: EDL) -> Visuals:
         sheet.model_copy(
             update={
                 "overlays": [o for _, _, o in kept],
-                "scenes": list(sheet.scenes[:TASTE_SCENE_MAX]),
+                "scenes": scenes,
                 "transitions": transitions,
             }
         )
     )
+
+
+def _few_scenes(scenes: Sequence[Scene], backdrops: int) -> list[Scene]:
+    """Сцены в меру: обычных — `TASTE_SCENE_MAX`, смен фона — `backdrops`. Порядок прежний."""
+    kept: list[Scene] = []
+    plain = behind = 0
+    for scene in scenes:
+        if scene.layout == "backdrop":
+            if behind >= backdrops:
+                continue
+            behind += 1
+        else:
+            if plain >= TASTE_SCENE_MAX:
+                continue
+            plain += 1
+        kept.append(scene)
+    return kept
 
 
 def _rare_transitions(transitions: Sequence[Transition], edl: EDL) -> list[Transition]:
@@ -1044,12 +1074,14 @@ def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
     scenes = scene_cap(duration, split=getattr(edl, "split_until", None) is not None)
     if duration < SCENE_HEAD + SCENE_MIN + SCENE_TAIL:
         scenes = 0  # сцене физически негде встать: голова, минимум и хвост длиннее ролика
+    behind = min(scenes, backdrop_cap(cfg))
     scenes = min(scenes, TASTE_SCENE_MAX)
     return {
         "language": getattr(cfg, "whisper_language", "") or "auto",
         "duration": f"{duration:.1f}",
         "max_overlays": str(taste_cap(duration)),
         "max_scenes": str(scenes),
+        "max_backdrops": str(behind),
         "busy": _busy_text(edl),
         "cut_words": ", ".join(str(idx) for idx, _ in cut_words(edl)) or "нет",
         "words_table": timed_words_table(edl),
@@ -1145,13 +1177,17 @@ def visuals_from_answer(data: Mapping[str, Any]) -> Visuals:
                 )
                 for item in raw.get("items") or []
             ]
+            behind = raw.get("layout") == "backdrop"
+            wish = _text(raw.get("backdrop")) if behind else None
             scenes.append(
                 Scene(
                     layout=raw.get("layout"),
                     word_from=raw.get("word_from"),
                     word_to=raw.get("word_to"),
                     heading=_text(raw.get("heading")),
-                    items=items,
+                    # У смены фона содержимого нет: кадр занят человеком и картинкой.
+                    items=[] if behind else items,
+                    backdrop=wish[:BACKDROP_PROMPT_MAX] if wish else None,
                 )
             )
         except ValidationError as err:
@@ -1173,6 +1209,9 @@ def _hollow(scene: Scene) -> bool:
     лист в клетку существуют ради содержимого; когда оно выпало (выдуманное
     число, слово вне сцены), пустая доска на три секунды хуже, чем ничего.
     """
+    if scene.layout == "backdrop":
+        # Смена фона без описания фона: рисовать нечего.
+        return not (scene.backdrop or scene.asset)
     return scene.layout != "phone" and not scene.items and not scene.heading
 
 
@@ -1359,6 +1398,123 @@ async def draw_stickers(sheet: Visuals, cfg: Any = None) -> Visuals:
     return sheet.model_copy(update={"overlays": kept})
 
 
+# --------------------------------------------------------------------------- смена фона
+#
+# Сцена `backdrop`: за говорящим вместо комнаты — картинка места, о котором он
+# говорит. Место в речи и описание картинки выбирает модель графики, картинку
+# рисует OpenAI Images, человека вырезает `matte.cut_out_scenes` уже после
+# сборки плана. Сцена без картинки не имеет смысла и снимается здесь же.
+
+BACKDROP_IMAGE_PROMPT = (
+    "{subject}. Photorealistic vertical photo of the place itself, empty, with no people, "
+    "shot at eye level from a few steps back as a background for a person standing in the "
+    "centre of the frame. Natural perspective, floor visible at the bottom, soft realistic "
+    "lighting, slight depth of field. No text, no captions, no logos, no watermarks."
+)
+BACKDROP_IMAGE_SIZE = "1024x1536"
+
+
+def backdrop_cap(cfg: Any = None) -> int:
+    """Сколько смен фона положено ролику на этом сервере; ноль — приёма нет."""
+    cfg = cfg or default_settings
+    if not (getattr(cfg, "openai_api_key", "") or "").strip():
+        return 0
+    if not getattr(cfg, "matte_enabled", False):
+        return 0
+    return max(0, int(getattr(cfg, "visuals_backdrops_max", 0) or 0))
+
+
+def backdrop_cache_path(subject: str, cfg: Any) -> Path:
+    """Файл фона в кеше: одно и то же описание второй раз не оплачивается."""
+    from src.llm import images
+
+    key = hashlib.sha1(
+        "|".join(
+            (subject.strip().lower(), images.image_model(cfg), cfg.openai_image_quality,
+             BACKDROP_IMAGE_SIZE, BACKDROP_IMAGE_PROMPT)
+        ).encode("utf-8")
+    ).hexdigest()[:20]
+    return Path(cfg.work_dir) / "backdrop-cache" / f"{key}.jpg"
+
+
+def _backdrop_jpeg(data: bytes) -> bytes | None:
+    """Картинка модели → JPEG под кадр 9:16. `None` — не картинка."""
+    import io
+
+    from PIL import Image, ImageOps
+
+    try:
+        picture = ImageOps.fit(Image.open(io.BytesIO(data)).convert("RGB"), (1080, 1920), Image.LANCZOS)
+        out = io.BytesIO()
+        picture.save(out, "JPEG", quality=90)
+        return out.getvalue()
+    except Exception as err:  # noqa: BLE001 — битая картинка это «фона нет»
+        log.warning("графика: фон не прочитан (%s: %s)", type(err).__name__, err)
+        return None
+
+
+async def draw_backdrops(sheet: Visuals, cfg: Any = None) -> Visuals:
+    """Рисует фоны сценам `backdrop` и снимает те, которым фона не досталось.
+
+    Не больше `backdrop_cap` на ролик — каждая картинка стоит денег. Запрос
+    один, без повтора (`generate_openai`). Шаг никогда не бросает.
+    """
+    cfg = cfg or default_settings
+    wanted = [s for s in sheet.scenes if s.layout == "backdrop" and not s.asset]
+    if not wanted:
+        return sheet
+    budget = backdrop_cap(cfg)
+    drawn: dict[int, str] = {}
+    if budget > 0:
+        import httpx
+
+        from src.llm import images
+        from src.llm.images_openai import generate_openai
+
+        try:
+            async with httpx.AsyncClient() as client:
+                for scene in wanted:
+                    if len(drawn) >= budget:
+                        break
+                    subject = (scene.backdrop or "").strip()
+                    if not subject:
+                        continue
+                    cached = backdrop_cache_path(subject, cfg)
+                    if not (cached.exists() and cached.stat().st_size > 1024):
+                        raw = await generate_openai(
+                            client,
+                            BACKDROP_IMAGE_PROMPT.format(subject=subject.rstrip(".")),
+                            api_key=cfg.openai_api_key.strip(),
+                            model=images.image_model(cfg)
+                            if cfg.image_provider == "openai"
+                            else images.PROVIDER_IMAGE_MODELS["openai"],
+                            size=BACKDROP_IMAGE_SIZE,
+                            quality=cfg.openai_image_quality,
+                            base_url=cfg.openai_base_url,
+                        )
+                        ready = await asyncio.to_thread(_backdrop_jpeg, raw) if raw else None
+                        if ready is None:
+                            continue
+                        cached.parent.mkdir(parents=True, exist_ok=True)
+                        cached.write_bytes(ready)
+                        log.info("графика: фон нарисован — %r", subject)
+                    drawn[id(scene)] = str(cached)
+        except Exception as err:  # noqa: BLE001 — фон необязателен, ролик важнее
+            log.warning("графика: фоны не нарисованы (%s: %s)", type(err).__name__, err)
+
+    asked = {id(s) for s in wanted}
+    kept: list[Scene] = []
+    for scene in sheet.scenes:
+        if id(scene) in asked:
+            path = drawn.get(id(scene))
+            if not path:
+                log.info("графика: смена фона снята — картинки нет (%r)", scene.backdrop)
+                continue
+            scene = scene.model_copy(update={"asset": path})
+        kept.append(scene)
+    return sheet.model_copy(update={"scenes": kept})
+
+
 async def _ask(edl: EDL, llm: LLMClient, cfg: Any) -> Visuals | None:
     """Лист графики от модели или `None`, если от неё ничего годного не получено.
 
@@ -1498,10 +1654,10 @@ async def plan_visuals(
             sheet = sheet.model_copy(update={"transitions": fallback_transitions(edl)})
         # Последняя чистка — гарантия шага, а не недоверие к себе: что бы ни
         # случилось выше, наружу уходит лист, к которому у правил нет вопросов.
-        sheet = tasteful(sanitize_visuals(sheet, edl), edl)
+        sheet = tasteful(sanitize_visuals(sheet, edl), edl, backdrops=backdrop_cap(cfg))
         # Рисуем ПОСЛЕ чистки: платить за картинку элемента, который правила
         # всё равно снимут, незачем.
-        return await draw_stickers(sheet, cfg)
+        return await draw_backdrops(await draw_stickers(sheet, cfg), cfg)
     except Exception:  # noqa: BLE001 — графика не имеет права уронить ролик
         log.exception("графика: расстановка упала — ролик выйдет без графики")
         return Visuals()

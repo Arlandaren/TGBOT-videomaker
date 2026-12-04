@@ -1829,6 +1829,27 @@ class _Dresser:
             groups=groups,
         )
 
+    def _backdrop(self, scene: Scene, heading: _Chip | None) -> _Layout:
+        """Смена фона: окно — весь кадр, под ним нарисованная картинка.
+
+        Говорящий никуда не едет: видео стоит как стояло, и пока маски человека
+        нет (`matte.cut_out_scenes`), оно закрывает фон целиком — сцена без
+        выреза выглядит обычным кадром, а не дырой. Подпись места — мелким
+        заголовком наверху по центру, как в образце («будущий интерьер»).
+        """
+        width, height = self.frame
+        heading_at = None
+        if heading is not None:
+            heading_at = (self.sx + (self.safe.width - heading.width) / 2, self.sy)
+        return _Layout(
+            window=Rect(0.0, 0.0, float(width), float(height)),
+            radius=0.0,
+            tilt=0.0,
+            bg=PlanSceneBg(kind="still", color=STILL_TOP, color2=STILL_BOTTOM, asset=scene.asset),
+            heading_at=heading_at,
+            groups=[],
+        )
+
     def _phone(
         self, caption_top: float, heading: _Chip | None, items: list[_Item]
     ) -> _Layout:
@@ -1947,6 +1968,8 @@ class _Dresser:
             layout = self._card_top(caption_top, heading, items)
         elif scene.layout == "paper":
             layout = self._paper(index, caption_top, heading, items)
+        elif scene.layout == "backdrop":
+            layout = self._backdrop(scene, heading)
         else:
             layout = self._phone(caption_top, heading, items)
 

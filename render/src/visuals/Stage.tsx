@@ -266,7 +266,9 @@ export const Stage: React.FC<{ plan: RenderPlan; children: React.ReactNode }> = 
             overflow: p > 0 ? "hidden" : "visible",
             borderRadius: s.radius,
             boxShadow: framed || cutout ? undefined : windowShadow(p, k),
-            ...(cutout ? cutoutWindow(p, s.width, s.height) : null),
+            ...(cutout && scene?.cutout?.feather !== false
+              ? cutoutWindow(p, s.width, s.height)
+              : null),
           }}
         >
           {/* Видео внутри окна: блок W×H от левого верхнего угла, трансформ контракта. */}

@@ -109,7 +109,8 @@ def test_the_app_is_offered_only_the_switches_that_change_something(tmp_path):
         return set(REMEMBERED) - set(available_switches(cfg))
 
     assert missing(output_fps=0) == {"smooth"}
-    assert missing(visuals_enabled=False) == {"visuals"}
+    assert missing(visuals_enabled=False) == {"visuals", "backdrop"}, "фон меняет графика"
+    assert missing(matte_enabled=False) == {"backdrop"}, "без выреза спикера фон не сменить"
     assert missing(transitions_enabled=False) == {"transitions"}
     assert missing(progress_bar=False) == {"progress"}
     assert missing(crop_follow=False) == {"tracking"}
@@ -118,8 +119,8 @@ def test_the_app_is_offered_only_the_switches_that_change_something(tmp_path):
     assert missing(music_dir=tmp_path / "пусто") == {"music"}, "библиотека пуста — подбирать нечего"
     assert missing(voice_studio=False) == set(), "без студийных звеньев галочка ещё снимает чистку"
     assert missing(voice_studio=False, voice_denoise_db=0, voice_highpass_hz=0) == {"studio"}
-    assert missing(render_backend="ass") == {"transitions", "visuals", "progress"}
-    assert missing(openai_api_key="") == {"title"}, "заголовок сочиняет модель"
+    assert missing(render_backend="ass") == {"transitions", "visuals", "backdrop", "progress"}
+    assert missing(openai_api_key="") == {"title", "backdrop"}, "заголовок и фон делает модель"
 
 
 def test_an_old_job_reads_its_transitions_from_the_camera_switch():

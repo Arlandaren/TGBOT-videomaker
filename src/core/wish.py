@@ -27,7 +27,7 @@ NOTE_MAX = 300
 UNSUPPORTED_MAX = 4
 # Галочки, которыми модель вправе распоряжаться, в порядке показа человеку.
 SWITCHES: tuple[str, ...] = (
-    "cut", "captions", "title", "broll", "visuals", "transitions", "camera", "tracking",
+    "cut", "captions", "title", "broll", "visuals", "backdrop", "transitions", "camera", "tracking",
     "music", "sfx", "studio", "grade", "progress", "smooth",
 )
 

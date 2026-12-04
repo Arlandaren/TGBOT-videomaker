@@ -218,6 +218,10 @@ class JobOptions(BaseModel):
     # с листа (`apply_captions`): ролик идёт с нарезкой, звуком и графикой, но
     # без текста речи. Заголовок-титр — отдельная галочка `title`.
     captions: bool = Field(default=True, description="субтитры по речи")
+    # Смена фона (просьба владельца 04.12.2026, по образцу): там, где человек
+    # говорит о месте или о том, чего ещё нет, фон за ним заменяется нарисованной
+    # картинкой. Где — решает модель графики (`Scene.layout == "backdrop"`).
+    backdrop: bool = Field(default=True, description="фон за говорящим меняется на картинку по смыслу")
     # Пожелание человека режиссёру своими словами («начни с цены, акцент на
     # гарантии») — то из описания ролика, что галочками не выразить
     # (`core/wish.py`). Уходит в промпт режиссёра; пусто — режиссёр решает сам.
@@ -274,7 +278,7 @@ class JobOptions(BaseModel):
 REMEMBERED: tuple[str, ...] = (
     "sfx", "broll", "camera",
     "studio", "tracking", "transitions", "visuals", "title", "progress", "grade", "smooth",
-    "music", "captions",
+    "music", "captions", "backdrop",
 )
 
 
@@ -311,6 +315,10 @@ def available_switches(cfg: Any) -> list[str]:
         # Подбирать не из чего, пока в библиотеке нет ни одного разрешённого трека.
         "music": cfg.audio_post_enabled and _has_music(cfg),
         "captions": True,
+        # Фон рисует OpenAI Images, место выбирает модель графики, человека
+        # вырезает матирование — без любого из трёх галочка ничего не меняет.
+        "backdrop": drawn and cfg.visuals_enabled and cfg.visuals_llm and cfg.visuals_backdrops_max > 0
+        and bool((cfg.openai_api_key or "").strip()) and cfg.matte_enabled,
     }
     return [name for name in REMEMBERED if works[name]]
 
@@ -335,6 +343,8 @@ def job_settings(cfg: Any, options: JobOptions) -> Any:
         off["transitions_enabled"] = False
     if not options.visuals:
         off["visuals_enabled"] = False
+    if not options.backdrop:
+        off["visuals_backdrops_max"] = 0
     if not options.progress:
         off["progress_bar"] = False
     if not options.smooth and cfg.output_fps > 0:

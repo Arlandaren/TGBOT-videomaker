@@ -783,7 +783,9 @@ class _Painter:
         p = float(st["p"])
         key = tuple(round(float(st[k]), 4) for k in ("x", "y", "width", "height", "radius", "tilt",
                                                      "scale", "tx", "ty"))
-        if cut:
+        # Смена фона (`matte.CUTOUT_IN_PLACE`): окно — весь кадр, краёв у него нет.
+        soft = bool(cut) and cut.get("feather", True) is not False
+        if soft:
             key += (round(p, 4),)
         cached = self._windows.get(key)
         if cached is not None:
@@ -799,7 +801,7 @@ class _Painter:
         # Окно: скруглённый прямоугольник в своих координатах → кадр.
         from src.pipeline.skia_layer import skia
 
-        if cut:
+        if soft:
             # Вырезанный спикер: у окна нет ни углов, ни кромки — края тают.
             mask = cv2.warpAffine(_feather(ww, wh, p), place[:2].astype(np.float32),
                                   (self.w, self.h), flags=cv2.INTER_LINEAR,

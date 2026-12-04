@@ -94,7 +94,9 @@ DecorGlyph = Literal["question", "exclaim", "sparkle", "arrow", "confetti"]
 Slot = Literal[
     "auto", "above_head", "beside_left", "beside_right", "top_left", "top_right", "chest"
 ]
-SceneLayout = Literal["card_top", "paper", "phone"]
+SceneLayout = Literal["card_top", "paper", "phone", "backdrop"]
+# Знаков в описании фона сцены `backdrop` — столько уходит в запрос картинки.
+BACKDROP_PROMPT_MAX = 200
 SceneItemKind = Literal["photo", "map", "chip", "sticker"]
 # Переход — короткое движение ВИДЕО на склейке или на начале фразы
 # (`core/transitions.py`): наезд, въезд сбоку, вспышка, тряска.
@@ -176,6 +178,10 @@ class Scene(BaseModel):
     - `card_top` — говорящий в скруглённой карточке наверху, под ним доска.
     - `paper` — лист в клетку, говорящий в карточке сбоку, содержимое рядом.
     - `phone` — видео в рамке телефона поверх размытой копии кадра.
+    - `backdrop` — смена фона: говорящий остаётся на месте, вырезанный по
+      силуэту, а за ним вместо комнаты — нарисованная картинка места, о котором
+      он говорит (образец владельца 04.12.2026: «здесь будет очень крутой
+      дизайн» — и за спиной уже готовый интерьер). Содержимого у неё нет.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -185,6 +191,10 @@ class Scene(BaseModel):
     word_to: int  # и заканчивается на конце этого
     heading: str | None = Field(default=None, max_length=SCENE_HEADING_MAX)
     items: list[SceneItem] = Field(default_factory=list, max_length=SCENE_ITEMS_MAX)
+    # Только у `backdrop`: что нарисовать за говорящим — пишет модель.
+    backdrop: str | None = Field(default=None, max_length=BACKDROP_PROMPT_MAX)
+    # Файл нарисованного фона. Заполняет Python (`visuals.draw_backdrops`), не LLM.
+    asset: str | None = None
 
 
 class Transition(BaseModel):
@@ -374,6 +384,8 @@ class PlanSceneBg:
     """
 
     kind: str  # paper | board | gradient | still
+    # У `still` с готовым `asset` (фон сцены `backdrop`) картинка идёт как есть;
+    # без него рендер снимает и размывает кадр ролика сам (`overlays.stage_assets`).
     color: str = "#000000"
     color2: str = "#000000"
     grid: float = 0.0

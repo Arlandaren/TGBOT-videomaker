@@ -77,7 +77,7 @@
     "accent_scale": 2.1,
     "shout_scale": 2.3,
     "shout_rotate": 0.0,
-    "word_in_ms": 260,
+    "word_in_ms": 160,
     "word_lead_ms": 100,
     "word_rise_px": 18,
     "word_blur_px": 12,

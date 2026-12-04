@@ -2252,7 +2252,7 @@ def test_spotlight_sets_the_accent_word_alone_and_in_capitals():
 
 
 def test_a_slow_reveal_starts_ahead_of_the_sound():
-    """Слово Spotlight проявляется 0.26 с: начни оно в момент звука, читалось бы
+    """Слово Spotlight проявляется не мгновенно: начни оно в момент звука, читалось бы
     позже речи. Проявление стартует раньше на `word_lead_ms`; темы без
     опережения стоят как стояли."""
     from src.core.render_plan import REVEAL_LEAD_MAX, block_windows, reveal_lead
@@ -2260,6 +2260,9 @@ def test_a_slow_reveal_starts_ahead_of_the_sound():
     spot, pulse = load_preset("spotlight"), load_preset("pulse")
     lead = reveal_lead(spot)
     assert 0.05 <= lead <= REVEAL_LEAD_MAX and reveal_lead(pulse) == 0.0
+    # Тестовый ролик 04.12.2026: при проявлении 0.26 с слово читалось через
+    # 0.15–0.2 с после звука. Оно обязано встать целиком не позже 0.1 с после.
+    assert spot.animation.word_in_ms / 1000 - lead <= 0.1
     edl = sample_edl(captions=[CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(3)])])
     led = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=spot)
     plain = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=pulse)

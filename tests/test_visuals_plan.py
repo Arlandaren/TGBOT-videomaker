@@ -1147,6 +1147,27 @@ def test_taste_thins_a_valid_sheet_numbers_first_decor_last():
     assert planner.tasteful(got, edl) == got, "повторное прореживание лист не меняет"
 
 
+def test_transitions_are_thinned_to_one_in_ten_seconds():
+    """Владелец, 04.12.2026: переходов слишком много (было 10 на 48 с) — «реже»."""
+    edl = story()
+    dense = sanitize_visuals(
+        Visuals(
+            transitions=[
+                {"word_idx": w, "kind": k}
+                for w, k in ((6, "punch"), (12, "slide_left"), (18, "flash"), (24, "slide_right"),
+                             (30, "punch"), (38, "flash"), (48, "punch"))
+            ]
+        ),
+        edl,
+    )
+    got = planner.tasteful(dense, edl)
+    starts = [window_of_edl(edl)(t.word_idx)[0] for t in got.transitions]
+    assert 2 <= len(got.transitions) < len(dense.transitions)
+    assert all(b - a >= planner.TASTE_TRANSITION_GAP for a, b in zip(starts, starts[1:]))
+    assert validate_visuals(edl, got) == []
+    assert planner.tasteful(got, edl) == got
+
+
 async def test_answer_over_the_caps_is_trimmed_without_a_retry():
     edl = story()
     answer = {
@@ -1273,7 +1294,7 @@ async def test_an_empty_answer_is_filled_with_numbers_only():
     got = await plan_visuals(story(), llm=llm, cfg=flag())
     assert got.overlays and {o.kind for o in got.overlays} == {"chip"}
     assert set(texts(got)) <= set(texts(fallback_visuals(story())))
-    assert got.transitions == fallback_visuals(story()).transitions
+    assert got.transitions == free(story()).transitions
     assert len(llm.fake.calls) == 1
 
 

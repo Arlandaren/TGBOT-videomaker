@@ -950,6 +950,9 @@ TASTE_MAX = 6  # элементов на ролик
 TASTE_GAP = 3.0  # между входами двух элементов, с
 TASTE_DECOR_MAX = 2  # россыпей знаков на ролик
 TASTE_SCENE_MAX = 1  # сцен на ролик: сцена забирает кадр у говорящего
+# Владелец уточнил в тот же день: «вырезает кадр слишком часто» — это про
+# переходы (наезд, въезд сбоку, вспышка): их было 10 на 48 с.
+TASTE_TRANSITION_GAP = 10.0  # между двумя переходами листа, с
 _TASTE_ORDER = {"chip": 0, "sticker": 1, "decor": 2}
 
 
@@ -986,16 +989,46 @@ def tasteful(sheet: Visuals, edl: EDL) -> Visuals:
         kept.append((start, i, overlay))
         decor += overlay.kind == "decor"
     kept.sort(key=lambda c: c[:2])
-    if len(kept) == len(sheet.overlays) and len(sheet.scenes) <= TASTE_SCENE_MAX:
+    transitions = _rare_transitions(sheet.transitions, edl)
+    if (
+        len(kept) == len(sheet.overlays)
+        and len(sheet.scenes) <= TASTE_SCENE_MAX
+        and len(transitions) == len(sheet.transitions)
+    ):
         return sheet
     return _number_seeds(
         sheet.model_copy(
             update={
                 "overlays": [o for _, _, o in kept],
                 "scenes": list(sheet.scenes[:TASTE_SCENE_MAX]),
+                "transitions": transitions,
             }
         )
     )
+
+
+def _rare_transitions(transitions: Sequence[Transition], edl: EDL) -> list[Transition]:
+    """Переходы не чаще раза в `TASTE_TRANSITION_GAP` секунд.
+
+    Первыми остаются те, что стоят на настоящей склейке: там кадр и так
+    дёргается, и переход делает рывок движением. Среди равных — ранние.
+    """
+    window_of = window_of_edl(edl)
+    on_cut = {idx for idx, _ in cut_words(edl)}
+    pool = sorted(
+        (
+            (t.word_idx not in on_cut, window[0], i, t)
+            for i, t in enumerate(transitions)
+            if (window := window_of(t.word_idx)) is not None
+        ),
+        key=lambda c: c[:3],
+    )
+    kept: list[tuple[float, int, Transition]] = []
+    for _, start, i, item in pool:
+        if any(abs(start - other) < TASTE_TRANSITION_GAP - 1e-6 for other, _, _ in kept):
+            continue
+        kept.append((start, i, item))
+    return [t for _, _, t in sorted(kept, key=lambda c: c[:2])]
 
 
 def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
@@ -1034,6 +1067,7 @@ def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
         "chip_life": f"{OVERLAY_DEFAULT_LIFE['chip']:g}",
         "sticker_life": f"{OVERLAY_DEFAULT_LIFE['sticker']:g}",
         "decor_life": f"{OVERLAY_DEFAULT_LIFE['decor']:g}",
+        "transition_gap": f"{TASTE_TRANSITION_GAP:g}",
         "stickers": sticker_table(),
     }
 
@@ -1404,7 +1438,8 @@ def transitions_only(edl: EDL) -> Visuals:
     try:
         if not edl.words:
             return Visuals()
-        return sanitize_visuals(Visuals(transitions=fallback_transitions(edl)), edl)
+        sheet = sanitize_visuals(Visuals(transitions=fallback_transitions(edl)), edl)
+        return tasteful(sheet, edl)
     except Exception:  # noqa: BLE001 — переходы не имеют права уронить ролик
         log.exception("переходы: расстановка упала — ролик выйдет без них")
         return Visuals()

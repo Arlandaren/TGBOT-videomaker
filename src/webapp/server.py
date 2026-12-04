@@ -1811,6 +1811,83 @@ async def save_settings(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+# Ролик по описанию: каждый разбор — платный вызов модели (доли цента), поэтому
+# их не больше стольких в час на человека. Счёт — в памяти процесса: после
+# перезапуска он обнуляется, и это не страшно.
+WISH_PER_HOUR = 10
+WISH_KEY = web.AppKey("wish_calls", dict)
+
+
+def _wish_allowed(calls: dict[int, list[float]], user_id: int, *, now: float | None = None) -> bool:
+    """Можно ли этому человеку ещё один разбор; если да — он записан."""
+    now = time.time() if now is None else now
+    recent = [at for at in calls.get(user_id, []) if now - at < 3600]
+    if len(recent) >= WISH_PER_HOUR:
+        calls[user_id] = recent
+        return False
+    recent.append(now)
+    calls[user_id] = recent
+    return True
+
+
+async def read_wish(request: web.Request) -> web.Response:
+    """«Опишите ролик»: текст человека → настройки, которые приложение покажет.
+
+    Ничего не сохраняет и ничего не списывает: приложение переставляет галочки,
+    тему и цвет у себя, человек видит «понял так» и правит руками, если нужно.
+    В задачу настройки попадут обычным путём — вместе с загрузкой.
+    """
+    from src.core.wish import WISH_MAX, clean_text, summary
+    from src.llm.client import LLMClient
+    from src.pipeline.wish import understand
+
+    cfg = request.app[CFG_KEY]
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return await _fail(request, 400, "api.wish_empty")
+    text = clean_text(body.get("text"), WISH_MAX)
+    if not text:
+        return await _fail(request, 400, "api.wish_empty")
+    user = await _db_user(request)
+    lang = lang_of(user)
+    request[LANG_KEY] = lang
+    if user.is_blocked:
+        return await _fail(request, 403, "api.blocked")
+    presets = available()
+    preset = str(body.get("preset") or "")
+    if preset not in presets:
+        return await _fail(request, 400, "api.unknown_style")
+    # Пожелание прошлого разбора в новый не идёт: описание заменяет его целиком.
+    current = JobOptions.for_new_job(body.get("options") or {}).model_copy(update={"wish": ""})
+    if not _wish_allowed(request.app[WISH_KEY], user.id):
+        return await _fail(request, 429, "api.wish_limit")
+
+    llm = LLMClient(cfg=cfg)
+    try:
+        got = await understand(
+            text, llm=llm, current=current, preset=preset, presets=presets,
+            switches=["cut", *available_switches(cfg)], cfg=cfg,
+        )
+    finally:
+        await llm.aclose()
+    if got is None:
+        return await _fail(request, 502, "api.wish_failed")
+    options = got.options(current)
+    return web.json_response(
+        {
+            "options": options.model_dump(),
+            "preset": got.preset or preset,
+            "accent": options.accent,
+            "wish": got.note,
+            "summary": summary(got, lang),
+            "unsupported": got.refused(lang),
+        }
+    )
+
+
 async def set_language(request: web.Request) -> web.Response:
     """Смена языка из приложения. Тот же выбор, что кнопками в чате, — и кнопка меню тоже."""
     from src.bot.handlers.common import apply_menu_button
@@ -2011,6 +2088,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app[BOT_KEY] = bot
     app[CFG_KEY] = cfg
     app[MUSIC_CHECKS_KEY] = {}
+    app[WISH_KEY] = {}
     app.router.add_get("/", index)
     app.router.add_static("/static/", STATIC)
     app[THUMB_LOCK_KEY] = asyncio.Lock()
@@ -2027,6 +2105,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_post("/api/jobs/{job_id}/send", job_send)
     app.router.add_get("/api/jobs/{job_id}/scenes", job_scenes)
     app.router.add_post("/api/jobs/{job_id}/edit", job_edit)
+    app.router.add_post("/api/wish", read_wish)
     app.router.add_post("/api/edit-media", edit_media)
     app.router.add_post("/api/covers", cover_create)
     app.router.add_get("/cover/{job_id}.jpg", cover_image)

@@ -92,6 +92,50 @@ async def _resolve_source(bot: Bot, file_id: str, dst: Path) -> tuple[Path | Non
     return dst, None
 
 
+async def caption_wish(caption: str | None, db_user: object) -> tuple[JobOptions, str, object | None]:
+    """Подпись к видео — описание ролика: настройки этого ролика и что понято.
+
+    Настройки из приложения остаются основой; подпись меняет их только для
+    этого ролика и в профиль не пишется. Подписи нет, модель недоступна или не
+    разобрала — ролик идёт с обычными настройками, третьим значением `None`.
+    Вызов платный (доли цента), но за ним сразу идёт платный ролик, и «один
+    ролик в работе» не даёт слать подписи пачкой.
+    """
+    from src.core.options import available_switches
+    from src.llm.client import LLMClient
+    from src.pipeline.wish import understand
+
+    options = JobOptions.for_new_job(db_user.settings)  # type: ignore[attr-defined]
+    preset = db_user.preset  # type: ignore[attr-defined]
+    if not (caption or "").strip():
+        return options, preset, None
+    llm = LLMClient(cfg=settings)
+    try:
+        got = await understand(
+            caption or "", llm=llm, current=options, preset=preset, presets=available(),
+            switches=["cut", *available_switches(settings)], cfg=settings,
+        )
+    except Exception:  # noqa: BLE001 — подпись не повод не принять ролик
+        log.exception("подпись к видео не разобрана")
+        got = None
+    finally:
+        await llm.aclose()
+    if got is None:
+        return options, preset, None
+    return got.options(options), got.preset or preset, got
+
+
+def wish_reply(got: object, lang: str) -> str:
+    """«Понял так… Этого пока не умею…» — ответ на подпись к видео."""
+    from src.core.wish import summary
+
+    lines, refused = summary(got, lang), got.refused(lang)  # type: ignore[arg-type,attr-defined]
+    parts = [t("wish.understood", lang, lines=", ".join(lines)) if lines else t("wish.same", lang)]
+    if refused:
+        parts.append(t("wish.refused", lang, lines=", ".join(refused)))
+    return "\n".join(parts)
+
+
 @router.message(F.video | F.document | F.video_note)
 async def on_video(message: Message, bot: Bot) -> None:
     user = message.from_user
@@ -140,6 +184,10 @@ async def on_video(message: Message, bot: Bot) -> None:
         )
         return
 
+    # Подпись к видео читается как описание ролика — после всех отказов выше:
+    # за разбор платим только когда ролик действительно пойдёт в работу.
+    options, preset, understood = await caption_wish(getattr(message, "caption", None), db_user)
+
     # Пейволл один на оба входа: иначе оплату в приложении обходили бы простой
     # отправкой файла в чат. Владельцы из ADMIN_IDS не платят, а в бесплатном
     # режиме (`FREE_VIDEOS`) не платит никто.
@@ -149,12 +197,13 @@ async def on_video(message: Message, bot: Bot) -> None:
             source_file_id=media.file_id,
             source_key=None,
             source_size=getattr(media, "file_size", None),
-            preset=db_user.preset,
+            preset=preset,
             chat_id=message.chat.id,
             # Выбор, сделанный в приложении, действует и на ролик из чата: входа
             # два, а пользователь один. Тему чат и так брал из профиля, а цвет
             # до сих пор молча сбрасывался на умолчание. Шрифт задаёт тема.
-            options=JobOptions.for_new_job(db_user.settings).model_dump(),
+            # Подпись к видео поверх этого выбора — только для этого ролика.
+            options=options.model_dump(),
             charge=settings.charges(is_admin=db_user.is_admin),
         )
     except repo.InsufficientBalance:
@@ -164,6 +213,9 @@ async def on_video(message: Message, bot: Bot) -> None:
         )
         return
 
+    if understood is not None:
+        # Отдельным сообщением: следующее бот переписывает ходом монтажа.
+        await message.answer(wish_reply(understood, lang))
     status = await message.answer(t("video.accepted", lang))
     await repo.update_job(job.id, status_message_id=status.message_id)
 

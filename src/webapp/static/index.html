@@ -366,6 +366,17 @@
                      шрифта нет: он перекрывал шрифт у всех стилей разом, и стили
                      выглядели одинаково. -->
                 <div class="dscroll" id="design-scroll">
+                  <!-- Ролик по описанию: человек пишет словами, модель
+                       переставляет настройки ниже (`/api/wish`). Всё, что она
+                       поставила, видно в карточках и правится руками. -->
+                  <div class="card wish">
+                    <label class="wish__label" for="wish-text" data-i18n="wish.title">Опишите ролик словами</label>
+                    <textarea class="ed-area wish__area" id="wish-text" rows="3" maxlength="500" enterkeyhint="done" data-i18n-placeholder="wish.placeholder"></textarea>
+                    <p class="muted small" data-i18n="wish.hint">ИИ сам включит нужные настройки ниже — их можно поправить руками.</p>
+                    <button class="btn-soft wish__go" id="wish-go" type="button" data-i18n="wish.go">Настроить по описанию</button>
+                    <div class="wish__result" id="wish-result" hidden></div>
+                  </div>
+
                   <div class="card picker">
                     <div class="picker__head"><h2 data-i18n="card.captions">Субтитры</h2></div>
                     <div class="strip">

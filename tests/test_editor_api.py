@@ -437,3 +437,72 @@ async def test_a_reel_without_its_own_captions_opens_with_scenes_over_its_speech
     made = log.created[0]["edl"]
     assert [[cw["word_idx"] for cw in b["words"]] for b in made["captions"]] == [[0, 1, 2, 3]]
     assert len(made["cuts"]) == 2
+
+
+# ------------------------------------------------------------------ ролик по описанию
+
+
+@pytest.fixture
+def wish_model(monkeypatch):
+    """Двойник модели: что спросили и что она «ответила». Платных вызовов нет."""
+    from src.core.wish import Understood
+    from src.pipeline import wish as mod
+
+    seen = SimpleNamespace(calls=[], answer=Understood(switches={"music": True, "broll": False}, preset="glass",
+                                                        accent="amber", note="Начни с цены",
+                                                        unsupported=["поменять голос"]))
+
+    async def understand(text, **kw):
+        seen.calls.append((text, kw))
+        return seen.answer
+
+    monkeypatch.setattr(mod, "understand", understand)
+    return seen
+
+
+async def test_a_description_becomes_settings_the_app_can_show(stand, wish_model):
+    client, log = stand
+    body = {"text": "  без картинок,\n с музыкой, жёлтый текст ", "preset": "spotlight",
+            "options": {"broll": True, "wish": "старое пожелание"}}
+    r = await client.post("/api/wish", json=body, headers=auth())
+    assert r.status == 200, await r.text()
+    got = await r.json()
+    assert got["options"]["music"] is True and got["options"]["broll"] is False
+    assert got["preset"] == "glass" and got["accent"] == "amber" and got["wish"] == "Начни с цены"
+    assert got["options"]["wish"] == "Начни с цены"
+    assert got["summary"][0] == "стиль субтитров — «Крупные субтитры»" and "без картинок" in got["summary"]
+    assert got["unsupported"] == ["поменять голос"]
+    text, kw = wish_model.calls[0]
+    assert text == "без картинок, с музыкой, жёлтый текст" and kw["preset"] == "spotlight"
+    assert kw["current"].wish == "", "прошлое пожелание в новый разбор не идёт"
+    # Разбор ничего не создаёт и не списывает.
+    assert log.created == [] and log.queued == []
+
+
+async def test_a_description_is_refused_before_the_model_when_it_cannot_help(stand, wish_model):
+    client, log = stand
+    for body in ({"text": "   ", "preset": "glass"}, {"preset": "glass"}, {"text": "ярко", "preset": "нет такого"}):
+        assert (await client.post("/api/wish", json=body, headers=auth())).status == 400
+    log.blocked = True
+    assert (await client.post("/api/wish", json={"text": "ярко", "preset": "glass"}, headers=auth())).status == 403
+    assert wish_model.calls == []
+
+
+async def test_the_model_that_did_not_answer_changes_nothing(stand, wish_model):
+    client, _ = stand
+    wish_model.answer = None
+    r = await client.post("/api/wish", json={"text": "ярко", "preset": "glass"}, headers=auth())
+    assert r.status == 502 and "вручную" in (await r.json())["error"]
+
+
+async def test_descriptions_are_limited_per_person_per_hour(stand, wish_model):
+    from src.webapp.server import WISH_PER_HOUR
+
+    client, _ = stand
+    body = {"text": "ярко", "preset": "glass"}
+    for _ in range(WISH_PER_HOUR):
+        assert (await client.post("/api/wish", json=body, headers=auth())).status == 200
+    assert (await client.post("/api/wish", json=body, headers=auth())).status == 429
+    assert len(wish_model.calls) == WISH_PER_HOUR
+    # Счёт у каждого свой.
+    assert (await client.post("/api/wish", json=body, headers=auth(7))).status == 200

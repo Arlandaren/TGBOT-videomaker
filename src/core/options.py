@@ -218,6 +218,15 @@ class JobOptions(BaseModel):
     # с листа (`apply_captions`): ролик идёт с нарезкой, звуком и графикой, но
     # без текста речи. Заголовок-титр — отдельная галочка `title`.
     captions: bool = Field(default=True, description="субтитры по речи")
+    # Пожелание человека режиссёру своими словами («начни с цены, акцент на
+    # гарантии») — то из описания ролика, что галочками не выразить
+    # (`core/wish.py`). Уходит в промпт режиссёра; пусто — режиссёр решает сам.
+    wish: str = ""
+
+    @field_validator("wish", mode="before")
+    @classmethod
+    def _short_wish(cls, v: Any) -> str:
+        return " ".join(v.split())[:300].strip() if isinstance(v, str) else ""
 
     @field_validator("accent")
     @classmethod

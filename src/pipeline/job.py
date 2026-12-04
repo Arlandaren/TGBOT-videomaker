@@ -323,6 +323,7 @@ async def process_video(
             preset=preset,
             cfg=cfg,
             report=directed,
+            wish=options.wish,
         )
         mark("direct", t)
         errors = validate_edl(edl)

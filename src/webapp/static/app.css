@@ -1046,6 +1046,16 @@ html.is-editor .screens { padding-left: 0; padding-right: 0; }
 .ed-row__value { min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ed-row[disabled] { opacity: 0.45; cursor: default; }
 
+/* Ролик по описанию: поле, кнопка и «понял так». */
+.card.wish { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; }
+.wish__label { font-size: 16px; font-weight: 800; }
+.wish__area { font-size: 15px; font-weight: 600; line-height: 1.35; }
+.wish__go { align-self: stretch; min-height: 44px; text-align: center; }
+.wish__go:disabled { opacity: 0.5; }
+.wish__result { display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.4; }
+.wish__result b { font-weight: 800; }
+.wish__result .is-cant { color: var(--muted); }
+
 /* Листы правок. */
 .ed-area, .ed-input {
   width: 100%; padding: 12px 14px; border-radius: 14px; background: var(--card-2); border: 1px solid var(--line);

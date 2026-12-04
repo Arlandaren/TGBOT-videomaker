@@ -1205,8 +1205,12 @@ async def direct(
     preset: str | None = None,
     cfg: Settings | None = None,
     report: dict[str, Any] | None = None,
+    wish: str = "",
 ) -> EDL:
     """Главный вход M2: транскрипт → EDL.
+
+    `wish` — пожелание автора своими словами (`JobOptions.wish`): модель
+    выполняет его в пределах правил листа. Фолбэк его не читает.
 
     Порядок: вызов LLM → валидация → один ретрай с текстом ошибки → фолбэк (§3).
 
@@ -1238,6 +1242,7 @@ async def direct(
         "quiet_min_words": str(BLOCK_QUIET_MIN_WORDS),
         "quiet_max_words": str(BLOCK_MAX_WORDS),
         "words_table": words_table(words),
+        "wish": wish.strip() or "нет",
     }
 
     correction: str | None = None

@@ -32,6 +32,11 @@ const I18N = {
     "edit.style": "Стиль субтитров", "edit.font": "Шрифт", "edit.color": "Цвет выделения",
     "edit.sound": "Звук", "edit.frame": "Кадр", "edit.graphics": "Графика",
     "card.captions": "Субтитры",
+    "wish.title": "Опишите ролик словами", "wish.go": "Настроить по описанию", "wish.busy": "Читаю описание…",
+    "wish.placeholder": "Например: динамично, без музыки, субтитры жёлтые, картинок не надо, начни с самой сильной фразы",
+    "wish.hint": "ИИ сам включит нужные настройки ниже — их можно поправить руками.",
+    "wish.got": "Понял так:", "wish.cant": "Этого пока не умею:", "wish.same": "Настройки уже такие, как вы описали.",
+    "wish.empty": "Сначала напишите, каким должен быть ролик",
     "music.title": "Музыка по ссылке", "music.placeholder": "Ссылка на рилс, TikTok или файл", "music.paste": "Вставить",
     "music.checking": "Достаём звук…", "music.ready": "Трек {t}", "music.clear": "Убрать музыку",
     "music.hint": "Звук по ссылке тихо заиграет под вашей речью",
@@ -200,6 +205,11 @@ const I18N = {
     "edit.style": "Caption style", "edit.font": "Typeface", "edit.color": "Highlight colour",
     "edit.sound": "Sound", "edit.frame": "Frame", "edit.graphics": "Graphics",
     "card.captions": "Captions",
+    "wish.title": "Describe the reel in words", "wish.go": "Set up from the description", "wish.busy": "Reading the description…",
+    "wish.placeholder": "For example: dynamic, no music, yellow captions, no pictures, start with the strongest line",
+    "wish.hint": "The AI turns on the right settings below — you can adjust them by hand.",
+    "wish.got": "Got it:", "wish.cant": "Can't do this yet:", "wish.same": "The settings already match your description.",
+    "wish.empty": "First write how the reel should look",
     "music.title": "Music from a link", "music.placeholder": "Reel, TikTok or file link", "music.paste": "Paste",
     "music.checking": "Getting the sound…", "music.ready": "Track {t}", "music.clear": "Remove music",
     "music.hint": "The sound plays quietly under your voice",
@@ -1070,6 +1080,59 @@ function renderOptions() {
   renderLayout();
 }
 
+// Ролик по описанию: текст человека читает модель на сервере (`/api/wish`) и
+// возвращает настройки. Они встают в те же галочки, тему и цвет, что человек
+// ставит руками, — ничего скрытого, кроме пожелания режиссёру (`options.wish`),
+// и оно показано строкой «понял так».
+const wish = { busy: false, got: null };
+
+function renderWish() {
+  const btn = $("#wish-go");
+  btn.disabled = wish.busy;
+  btn.textContent = tr(wish.busy ? "wish.busy" : "wish.go");
+  const box = $("#wish-result");
+  const got = wish.got;
+  box.hidden = !got;
+  if (!got) return;
+  const parts = [];
+  if (got.summary.length) parts.push(el("div", {}, [el("b", { text: `${tr("wish.got")} ` }), got.summary.join(", ")]));
+  if (got.unsupported.length) parts.push(el("div", { class: "is-cant" }, [el("b", { text: `${tr("wish.cant")} ` }), got.unsupported.join(", ")]));
+  if (!parts.length) parts.push(el("div", { class: "is-cant", text: tr("wish.same") }));
+  box.replaceChildren(...parts);
+}
+
+async function applyWish() {
+  if (wish.busy) return;
+  const text = $("#wish-text").value.trim();
+  if (!text) { haptic("warning"); toast(tr("wish.empty")); return; }
+  wish.busy = true;
+  renderWish();
+  try {
+    const got = await api("/api/wish", {
+      method: "POST",
+      body: { text, preset: state.preset, options: { ...state.options, accent: state.accent } },
+    });
+    for (const [key, value] of Object.entries(got.options)) {
+      if (typeof value === "boolean" && key in state.options) state.options[key] = value;
+    }
+    state.options.wish = got.wish || "";
+    if (state.boot.presets.some((p) => p.name === got.preset)) state.preset = got.preset;
+    state.accent = got.accent || state.accent;
+    wish.got = got;
+    haptic("success");
+    renderPresets();
+    renderAccents();
+    renderOptions();
+    preview.render();
+  } catch (e) {
+    haptic("warning");
+    popup(tr("err.title"), e.message);
+  } finally {
+    wish.busy = false;
+    renderWish();
+  }
+}
+
 // Какие переключатели видны. Сервер прислал те, что у него что-то меняют
 // (`boot.switches`): галочка, которая ничего не меняет, хуже отсутствующей. А в
 // «Двух видео» нет картинок по смыслу, графики, переходов и полосы прогресса —
@@ -1494,6 +1557,15 @@ function initEdit() {
   for (const box of $$("[data-option]")) {
     box.addEventListener("change", () => { state.options[box.dataset.option] = box.checked; haptic(); });
   }
+  $("#wish-go").addEventListener("click", applyWish);
+  // Описание стёрли — пожелание режиссёру уходит вместе с ним: иначе оно
+  // молча поехало бы в ролик, хотя на экране его уже нет.
+  $("#wish-text").addEventListener("input", () => {
+    if ($("#wish-text").value.trim()) return;
+    state.options.wish = "";
+    wish.got = null;
+    renderWish();
+  });
   for (const btn of $$("[data-help]")) {
     btn.addEventListener("click", () => popup(...tr(`help.${btn.dataset.help}`)));
   }
@@ -1960,7 +2032,13 @@ async function uploadAndStart() {
   // собирается без музыки — ждать её кнопка не обязана.
   if (state.music.status === "ready" && state.music.id) body.music_id = state.music.id;
   try {
-    return await api(`/api/uploads/${ids[0]}/finish`, { method: "POST", body });
+    const made = await api(`/api/uploads/${ids[0]}/finish`, { method: "POST", body });
+    // Описание писали под этот ролик: следующий начинается с чистого поля.
+    state.options.wish = "";
+    wish.got = null;
+    $("#wish-text").value = "";
+    renderWish();
+    return made;
   } finally {
     // Удачный `finish` забрал приёмы себе, неудачный их стёр (или они
     // недогружены — 409): в любом случае следующее нажатие заливает заново.

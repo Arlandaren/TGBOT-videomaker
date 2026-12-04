@@ -745,6 +745,18 @@ CUTOUT_FRAME_S = 1.5
 # Сцене, на которую осталось меньше `CUTOUT_LEAST_S`, остаётся окно.
 CUTOUT_BUDGET_S = 180.0
 CUTOUT_LEAST_S = 40.0
+# Вырезанный человек растёт, пока не упрётся в заголовок, пункты сцены или край
+# кадра: окно листа рассчитано на прямоугольник видео с фоном, и человек в нём
+# выходил мелким (четверть ширины кадра). Крупнее исходного видео не делаем —
+# дальше начинается мыло; шаг перебора — `CUTOUT_GROW_STEP`.
+CUTOUT_GROW_MAX = 2.0
+CUTOUT_GROW_STEP = 0.05
+# Человек не выше этой доли кадра и не ближе этих долей к его краям и к
+# содержимому сцены.
+CUTOUT_GROW_TALL = 0.62
+CUTOUT_GROW_EDGE = 0.02
+CUTOUT_GROW_TOP = 0.05
+CUTOUT_GROW_GAP = 0.02
 
 
 def cutout_enabled() -> bool:
@@ -826,15 +838,105 @@ def run_cutout(request: dict[str, Any], *, estimator: Estimator | None = None) -
         return keys[j] * (1.0 - t) + keys[j + 1] * t
 
     mask_size = (max(2, round(frame[0] * MASK_SCALE)), max(2, round(frame[1] * MASK_SCALE)))
+    # Где человек стоит в кадре (доли): по этому прямоугольнику сцена решает,
+    # насколько его можно увеличить. Средняя маска, а не каждая: взмах руки на
+    # три кадра не должен делать человека «шире».
+    seen = np.mean(keys, axis=0) > 0.25
+    cols, rows = np.flatnonzero(seen.any(axis=0)), np.flatnonzero(seen.any(axis=1))
+    box = None
+    if len(cols) and len(rows):
+        mh, mw = seen.shape
+        box = [round(float(cols[0]) / mw, 4), round(float(rows[0]) / mh, 4),
+               round(float(cols[-1] + 1) / mw, 4), round(float(rows[-1] + 1) / mh, 4)]
     shutil.rmtree(out_dir, ignore_errors=True)
     write_person_masks(
         [at(k) for k in range(count)], out_dir, list(range(first, last + 1)), mask_size
     )
     return {
         "ok": True, "dir": str(out_dir), "first": first, "last": last,
-        "share": round(share, 3), "seconds": round(time.perf_counter() - t0, 2),
+        "share": round(share, 3), "box": box, "seconds": round(time.perf_counter() - t0, 2),
         "decode": round(t_decoded - t0, 2), "model": round(t_model - t_decoded, 2),
     }
+
+
+def grow_cutout(scene: dict[str, Any], box: Sequence[float] | None, frame: tuple[int, int]) -> float:
+    """Увеличить вырезанного человека в сцене; во сколько раз вышло.
+
+    `box` — где человек стоит в кадре видео (доли, `run_cutout`). Низ человека
+    остаётся на месте (под ним субтитр и плашки), растёт он вверх и в стороны,
+    пока его прямоугольник не подойдёт к заголовку, пункту сцены или краю
+    кадра. Окно сцены растёт вместе с ним и обрезается кадром: фона в нём уже
+    нет, поэтому поверх содержимого может лечь только пустота.
+    """
+    import math
+
+    if not box or len(box) != 4:
+        return 1.0
+    width, height = frame
+    win = scene["window"]
+    wx, wy, ww, wh = (float(win[k]) for k in ("x", "y", "width", "height"))
+    scale, tx, ty = float(scene["scale"]), float(scene["tx"]), float(scene["ty"])
+    vx, vy = wx + tx, wy + ty  # угол блока видео на экране
+    # Человек на экране: то, что от него видно в окне.
+    px0 = max(wx, vx + scale * width * box[0])
+    px1 = min(wx + ww, vx + scale * width * box[2])
+    py0 = max(wy, vy + scale * height * box[1])
+    py1 = min(wy + wh, vy + scale * height * box[3])
+    if px1 - px0 < 2 or py1 - py0 < 2:
+        return 1.0
+    gap = CUTOUT_GROW_GAP * width
+    busy = [
+        (float(r["x"]) - gap, float(r["y"]) - gap,
+         float(r["x"]) + float(r["width"]) + gap, float(r["y"]) + float(r["height"]) + gap)
+        for item in [scene.get("heading"), *(scene.get("items") or [])]
+        if isinstance(item, dict) and isinstance(r := item.get("rect"), dict)
+    ]
+    edge = CUTOUT_GROW_EDGE * width
+    top = CUTOUT_GROW_TOP * height
+
+    def fits(x0: float, y0: float, x1: float, y1: float) -> bool:
+        if x0 < edge or x1 > width - edge or y0 < top:
+            return False
+        return not any(x0 < b[2] and b[0] < x1 and y0 < b[3] and b[1] < y1 for b in busy)
+
+    limit = min(CUTOUT_GROW_MAX, 1.0 / scale, CUTOUT_GROW_TALL * height / (py1 - py0))
+    centre = (px0 + px1) / 2
+    k = math.floor(limit / CUTOUT_GROW_STEP) * CUTOUT_GROW_STEP
+    found = None
+    while k > 1.0 + 1e-9 and found is None:
+        half = k * (px1 - px0) / 2
+        y0 = py1 - k * (py1 - py0)
+        # Сначала на своём месте, потом вплотную к правому краю, потом по центру.
+        for mid in (min(centre, width - edge - half), width - edge - half, width / 2):
+            if fits(mid - half, y0, mid + half, py1):
+                found = (k, mid)
+                break
+        else:
+            k = round(k - CUTOUT_GROW_STEP, 4)
+    if found is None:
+        return 1.0
+    k, mid = found
+
+    # Точка экрана (x, y) переезжает в (mid + k·(x − centre), py1 + k·(y − py1)).
+    def mx(x: float) -> float:
+        return mid + k * (x - centre)
+
+    def my(y: float) -> float:
+        return py1 + k * (y - py1)
+
+    # Окно — внутрь на сотые, масштаб — вверх: щель между видео и окном хуже
+    # потерянной сотой пикселя (то же правило, что в `overlays.video_in`).
+    nx0 = math.ceil(max(0.0, mx(wx)) * 100) / 100
+    ny0 = math.ceil(max(0.0, my(wy)) * 100) / 100
+    nx1 = math.floor(min(float(width), mx(wx + ww)) * 100) / 100
+    ny1 = math.floor(min(float(height), my(wy + wh)) * 100) / 100
+    if nx1 - nx0 < 2 or ny1 - ny0 < 2:
+        return 1.0
+    scene["window"] = {"x": nx0, "y": ny0, "width": round(nx1 - nx0, 2), "height": round(ny1 - ny0, 2)}
+    scene["scale"] = math.ceil(scale * k * 1e4) / 1e4
+    scene["tx"] = min(0.0, math.floor((mx(vx) - nx0) * 100) / 100)
+    scene["ty"] = min(0.0, math.floor((my(vy) - ny0) * 100) / 100)
+    return k
 
 
 def _cutout_child(request: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -937,11 +1039,12 @@ def _cut_out(
         scene["cutout"] = {"dir": str(out_dir), "first": first, "last": last}
         scene["tilt"] = 0.0
         scene["radius"] = 0.0
+        grown = grow_cutout(scene, answer.get("box"), (int(plan.width), int(plan.height)))
         done += 1
         log.info(
-            "вырез спикера: сцена %d, кадры %d-%d, человек %.0f %% кадра, %.1f с "
+            "вырез спикера: сцена %d, кадры %d-%d, человек %.0f %% кадра, крупнее в %.2f, %.1f с "
             "(кадры %.1f, модель %.1f, с запуском %.1f)",
-            index, first, last, float(answer.get("share") or 0) * 100,
+            index, first, last, float(answer.get("share") or 0) * 100, grown,
             float(answer.get("seconds") or 0), float(answer.get("decode") or 0),
             float(answer.get("model") or 0), time.perf_counter() - t0,
         )

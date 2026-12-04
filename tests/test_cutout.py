@@ -159,6 +159,65 @@ def test_masks_travel_to_the_job_folder_as_a_relative_name(clip, tmp_path):
     assert _stage_mask_dir(Path(cut["dir"]), cut["first"], cut["last"], tmp_path / "work", "x") is None
 
 
+# ------------------------------------------------------------------ человек крупнее
+
+
+def person_on_screen(made: dict, box: list[float]) -> tuple[float, float, float, float]:
+    w, h = FRAME
+    win, s = made["window"], made["scale"]
+    vx, vy = win["x"] + made["tx"], win["y"] + made["ty"]
+    return (max(win["x"], vx + s * w * box[0]), max(win["y"], vy + s * h * box[1]),
+            min(win["x"] + win["width"], vx + s * w * box[2]),
+            min(win["y"] + win["height"], vy + s * h * box[3]))
+
+
+BOX = [0.3, 0.2, 0.7, 1.0]
+
+
+def test_the_cut_out_speaker_grows_into_the_free_sheet():
+    made = scene()
+    before = person_on_screen(made, BOX)
+    k = matte.grow_cutout(made, BOX, FRAME)
+    after = person_on_screen(made, BOX)
+    assert k >= 1.5
+    assert (after[2] - after[0]) / (before[2] - before[0]) == pytest.approx(k, rel=0.02)
+    # Низ на месте: под человеком субтитр и плашки.
+    assert after[3] == pytest.approx(before[3], abs=1.0)
+    # Человек и окно — в кадре, видео накрывает окно целиком.
+    w, h = FRAME
+    win = made["window"]
+    assert after[0] >= 0.02 * w - 1 and after[2] <= 0.98 * w + 1 and after[1] >= 0.05 * h - 1
+    assert win["x"] >= 0 and win["y"] >= 0
+    assert win["x"] + win["width"] <= w and win["y"] + win["height"] <= h
+    assert made["tx"] <= 0 and made["ty"] <= 0 and made["scale"] <= 1.0
+    assert made["tx"] + made["scale"] * w >= win["width"]
+    assert made["ty"] + made["scale"] * h >= win["height"]
+
+
+def test_the_speaker_stops_at_the_heading_and_the_items():
+    heading = {"rect": {"x": 30, "y": 150, "width": 480, "height": 60}}
+    sticker = {"rect": {"x": 30, "y": 330, "width": 190, "height": 190}}
+    free, busy = scene(), scene(heading=heading, items=[sticker])
+    k_free, k_busy = matte.grow_cutout(free, BOX, FRAME), matte.grow_cutout(busy, BOX, FRAME)
+    assert 1.0 < k_busy < k_free
+    x0, y0, x1, y1 = person_on_screen(busy, BOX)
+    for item in (heading, sticker):
+        r = item["rect"]
+        apart = (x0 >= r["x"] + r["width"] or x1 <= r["x"]
+                 or y0 >= r["y"] + r["height"] or y1 <= r["y"])
+        assert apart, "человек лёг на содержимое сцены"
+
+
+def test_without_room_or_without_a_box_the_scene_stays_as_it_was():
+    for made, box in (
+        (scene(), None),
+        (scene(heading={"rect": {"x": 0, "y": 0, "width": 540, "height": 960}}), BOX),
+    ):
+        was = {k: made[k] for k in ("window", "scale", "tx", "ty")}
+        assert matte.grow_cutout(made, box, FRAME) == 1.0
+        assert {k: made[k] for k in was} == was
+
+
 # ------------------------------------------------------------------ быстрая сборка
 
 
@@ -178,10 +237,11 @@ def test_the_painter_puts_only_the_person_on_the_sheet(clip, tmp_path):
              np.full((h // 2, w // 2), 128, np.uint8))
     y, _, _ = painter._in_scene(*video, 30, sheet)  # покой сцены
 
-    win = plan.meta["visuals"]["scenes"][0]["window"]
+    made = plan.meta["visuals"]["scenes"][0]
+    win = made["window"]
     cy = int(win["y"] + win["height"] * 0.45)
-    # Левая половина кадра видео (человек) стоит в окне: x кадра 270 → 240 − 22 + 270·0.6.
-    edge = win["x"] + (-22.0) + 0.6 * (w / 2)
+    # Левая половина кадра видео (человек) стоит в окне: до середины блока видео.
+    edge = win["x"] + made["tx"] + made["scale"] * (w / 2)
     person = y[cy, int(win["x"] + 40) : int(edge - 12)]
     beside = y[cy, int(edge + 12) : int(win["x"] + win["width"] - 40)]
     assert person.max() <= 45, "человек — пиксели видео"

@@ -79,7 +79,10 @@ def _stage_masks(behind: PlanBehind, assets_dir: Path) -> str | None:
 
     Имена файлов — номера кадров (`matte.write_masks`), их и ждёт рендерер.
     """
-    return _stage_mask_dir(Path(behind.dir), behind.first, behind.last, assets_dir, "matte-title")
+    src = Path(behind.dir)
+    # У титра папка одна, у блоков за головой — по папке на блок.
+    name = "matte-title" if src.name == "title" else f"matte-{src.name}"
+    return _stage_mask_dir(src, behind.first, behind.last, assets_dir, name)
 
 
 def _stage_mask_dir(src: Path, first: int, last: int, assets_dir: Path, name: str) -> str | None:

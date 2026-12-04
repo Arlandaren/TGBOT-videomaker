@@ -1774,6 +1774,25 @@ def build_plan(
             plan_preset = ps.model_copy(deep=True)
             plan_preset.caption.title_card = card_used
 
+    # Обычные блоки за головой (`matte.measure_blocks`): блок поднимается со
+    # своего места внизу на подобранный по маске сдвиг и получает маску «не
+    # человек». Решение годится только блоку с тем же кадром начала.
+    for decision in (behind.blocks if behind is not None else ()):
+        if not decision.on:
+            continue
+        for block in blocks:
+            if (
+                block.rect is None
+                or block.title_card
+                or block.behind is not None
+                or math.floor(block.start * fps + 0.5) != decision.first
+            ):
+                continue
+            block.rect = replace(block.rect, y=block.rect.y + decision.dy)
+            block.position = "top"
+            block.behind = PlanBehind(dir=decision.dir, first=decision.first, last=decision.last)
+            break
+
     return RenderPlan(
         version=1,
         fps=fps,

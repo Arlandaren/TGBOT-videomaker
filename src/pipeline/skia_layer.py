@@ -546,7 +546,9 @@ def owns_block(plan: RenderPlan, b: PlanBlock) -> bool:
     """Блок, который Skia рисует так же, как браузер."""
     if b.rect is None or not b.lines:
         return False
-    if b.title_card or b.pill is not None or b.icon is not None or b.behind is not None:
+    # Титр за головой рисует браузер (у титра своя вёрстка), обычный блок за
+    # головой — здесь: маска кадра ложится на готовый слой блока (`_mask`).
+    if b.title_card or b.pill is not None or b.icon is not None:
         return False
     if b.panel:
         return False
@@ -1434,6 +1436,8 @@ class SkiaLayer:
                            float(a["spring_stiffness"]))
         self.tail = _block_out_frames(plan.preset, self.fps)
         self._spans = {i: self._block_span(i) for i in self.block_ids}
+        self._behind = {i: plan.blocks[i].behind for i in self.block_ids
+                        if plan.blocks[i].behind is not None}
         self._sticker_spans = [(i, o, self._sticker_span(o)) for i, o in stickers]
         # Всё, из чего слой собирается заново в другом процессе (`LayerPool`).
         self.spec = {"plan": plan, "assets_dir": self.assets_dir, "fonts_dir": fonts_dir,
@@ -1485,7 +1489,7 @@ class SkiaLayer:
             gone = {i for i, span in self._spans.items() if span.stop < frame and i in self._layouts}
             for i in gone:
                 del self._layouts[i]
-            for key in [k for k in self._sprites if k[0] in ("w", "p") and k[1] in gone]:
+            for key in [k for k in self._sprites if k[0] in ("w", "p", "m") and k[1] in gone]:
                 del self._sprites[key]
 
     # --- кадр
@@ -1504,7 +1508,43 @@ class SkiaLayer:
         for i in self.block_ids:
             if frame in self._spans[i]:
                 self._block_ops(i, frame, ops, groups)
-        return self._compose(ops, groups)
+        return self._compose(ops, groups, frame)
+
+    # --- блок за головой
+
+    def _load_mask(self, folder: str, n: int) -> np.ndarray | None:
+        """Маска «не человек» кадра `n` (`matte.write_masks`): float32 0..1."""
+        from PIL import Image
+
+        path = Path(folder)
+        if not path.is_absolute():
+            path = self.assets_dir / path
+        try:
+            with Image.open(path / f"{n:05d}.png") as im:
+                return np.asarray(im.getchannel("A"), dtype=np.float32) / 255
+        except (OSError, ValueError):
+            return None  # без маски блок рисуется поверх, как у браузера
+
+    def _mask(self, i: int, frame: int, box: tuple[int, int, int, int]) -> np.ndarray | None:
+        """Маска блока `i` в прямоугольнике `box` кадра — то же, что
+        `behindStyle` в Behind.tsx: вне отрезка держится крайняя маска, а сама
+        маска снята ДО камеры и едет вместе с видео (`fastrender.motion_at`)."""
+        behind = self._behind.get(i)
+        if behind is None:
+            return None
+        n = min(behind.last, max(behind.first, frame))
+        full = self._sprite(("m", i, n), lambda: self._load_mask(behind.dir, n))
+        if full is None:
+            return None
+        from src.pipeline.fastrender import motion_at  # он импортирует этот модуль
+
+        mo = motion_at(self.plan, frame)
+        mh, mw = full.shape
+        m = (_t(-box[0], -box[1]) @ _t(mo.tx, mo.ty) @ _s(mo.scale)
+             @ np.diag([self.w / mw, self.h / mh, 1.0]))
+        return self.cv2.warpAffine(
+            full, m[:2].astype(np.float32), (box[2] - box[0], box[3] - box[1]),
+            flags=self.cv2.INTER_LINEAR, borderMode=self.cv2.BORDER_REPLICATE)
 
     def _bbox(self, op: _Op) -> tuple[int, int, int, int] | None:
         sp = op.sprite
@@ -1540,7 +1580,8 @@ class SkiaLayer:
         planes *= op.alpha / 255
         return planes
 
-    def _compose(self, ops: list[_Op], groups: dict[int, float]) -> list[tuple[int, int, np.ndarray]]:
+    def _compose(self, ops: list[_Op], groups: dict[int, float],
+                 frame: int = 0) -> list[tuple[int, int, np.ndarray]]:
         placed = [(op, self._bbox(op)) for op in ops if op.alpha > 0]
         placed = [(op, box) for op, box in placed if box is not None]
         if not placed:
@@ -1566,11 +1607,11 @@ class SkiaLayer:
             clusters[keep].append(k)
             b = boxes[keep]
             boxes[keep] = [min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3])]
-        return [self._tile([placed[k] for k in sorted(members)], groups)
+        return [self._tile([placed[k] for k in sorted(members)], groups, frame)
                 for members in clusters]
 
     def _tile(self, placed: list[tuple[_Op, tuple[int, int, int, int]]],
-              groups: dict[int, float]) -> tuple[int, int, np.ndarray]:
+              groups: dict[int, float], frame: int = 0) -> tuple[int, int, np.ndarray]:
         x0 = min(b[0] for _o, b in placed) // 2 * 2
         y0 = min(b[1] for _o, b in placed) // 2 * 2
         x1 = min(self.w, (max(b[2] for _o, b in placed) + 1) // 2 * 2)
@@ -1590,6 +1631,9 @@ class SkiaLayer:
             nonlocal buf, current
             if buf is not None and current is not None:
                 buf *= groups[current]
+                mask = self._mask(current, frame, buf_box)
+                if mask is not None:
+                    buf *= mask
                 over(tile, buf, buf_box[0] - x0, buf_box[1] - y0)
             buf, current = None, None
 
@@ -1711,7 +1755,8 @@ class SkiaLayer:
         bm = bm @ _t(cx, cy + offset_y) @ _s(zoom) @ _t(-cx, -cy)
 
         # Прозрачность блока — группой, как CSS `opacity` на контейнере.
-        group = i if presence < 1 else -1
+        # Блок за головой — тоже группой: маска ложится на блок целиком.
+        group = i if presence < 1 or i in self._behind else -1
         if group >= 0:
             groups[i] = presence
         panel = preset["panel"]

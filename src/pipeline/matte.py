@@ -37,6 +37,7 @@ from src.core.behind import (
     Coverage,
     TitleBoxes,
     pick_shift,
+    block_boxes,
     span_frames,
     title_boxes,
     verdict,
@@ -122,6 +123,48 @@ def decode_span(
     frame = width * height * 3
     got = len(raw) // frame
     return np.frombuffer(raw[: got * frame], dtype=np.uint8).reshape(got, height, width, 3)
+
+
+def dump_spans(
+    video: str | Path, spans: Sequence[tuple[int, int]], out: Path, *,
+    size: tuple[int, int] = (0, 0), threads: int = 0, timeout: float = DECODE_TIMEOUT,
+) -> None:
+    """Кадры нескольких отрезков ленивого видео подряд в один файл rgb24.
+
+    Отрезки идут по возрастанию и не пересекаются. Проход обрывается после
+    последнего нужного кадра.
+    """
+    from src.pipeline.lazy import load_lazy
+
+    lazy = load_lazy(video)
+    if lazy is None:
+        raise RuntimeError("dump_spans: видео не ленивое")
+    width, height = size if size[0] > 0 else MODEL_SIZE
+    pick = "+".join(rf"between(n\,{a}\,{b})" for a, b in spans)
+    count = sum(b - a + 1 for a, b in spans)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y"]
+    if threads > 0:
+        cmd += ["-threads", str(threads)]
+    cmd += [
+        *lazy.inputs(f"scale={width}:{height}:flags=area", "[matte]", pick=pick),
+        "-fps_mode", "passthrough", "-frames:v", str(count),
+        "-f", "rawvideo", "-pix_fmt", "rgb24", str(out),
+    ]
+    subprocess.run(cmd, check=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def read_span(raw: str | Path, offset: int, count: int, size: tuple[int, int]) -> np.ndarray:
+    """Кадры из файла `dump_spans`: `count` штук с номера `offset`."""
+    width, height = size
+    frame = width * height * 3
+    have = Path(raw).stat().st_size // frame
+    got = max(0, min(count, have - offset))
+    if got == 0:
+        return np.zeros((0, height, width, 3), dtype=np.uint8)
+    data = np.fromfile(raw, dtype=np.uint8, count=got * frame, offset=offset * frame)
+    return data.reshape(got, height, width, 3)
 
 
 # --------------------------------------------------------------------------- модель
@@ -237,6 +280,19 @@ def write_masks(
         mask.save(out_dir / f"{n:05d}.png", optimize=False)
 
 
+def _between(mattes: np.ndarray, keys: Sequence[int], count: int) -> np.ndarray:
+    """Маски всех `count` кадров по маскам опорных: между опорными — линейно."""
+    out = np.empty((count, *mattes.shape[1:]), dtype=np.float32)
+    for n in range(count):
+        k = int(np.searchsorted(keys, n, side="right")) - 1
+        if k >= len(keys) - 1:
+            out[n] = mattes[-1]
+            continue
+        t = (n - keys[k]) / (keys[k + 1] - keys[k])
+        out[n] = mattes[k] * (1 - t) + mattes[k + 1] * t
+    return out
+
+
 # --------------------------------------------------------------------------- дочерний процесс
 
 
@@ -259,10 +315,17 @@ def run_request(request: dict[str, Any], *, estimator: Estimator | None = None) 
         )
 
     size = tuple(request.get("size") or MODEL_SIZE)
-    frames = decode_span(
-        request["video"], first, last, (int(size[0]), int(size[1])),
-        threads=int(request.get("ffmpeg_threads", 0)),
-    )
+    if request.get("raw"):
+        # Кадры уже сняты общим проходом (`measure_blocks`, ленивое видео).
+        frames = read_span(
+            request["raw"], int(request.get("offset", 0)), last - first + 1,
+            (int(size[0]), int(size[1])),
+        )
+    else:
+        frames = decode_span(
+            request["video"], first, last, (int(size[0]), int(size[1])),
+            threads=int(request.get("ffmpeg_threads", 0)),
+        )
     if len(frames) < last - first + 1:
         return refuse(f"видео кончилось раньше титра: {len(frames)} кадров из {last - first + 1}")
 
@@ -271,7 +334,14 @@ def run_request(request: dict[str, Any], *, estimator: Estimator | None = None) 
     )
     # На 60 fps модель идёт через кадр: маска соседнего кадра — та же с точностью,
     # которой не видно, а время вдвое меньше.
-    picked = frames[::step]
+    # Блок субтитров (`blend`): модель идёт по опорным кадрам, между ними маска
+    # плавно переходит — голова на таких блоках стоит (`BLOCK_DRIFT`), а модель
+    # на сервере считает кадр полсекунды.
+    blend = bool(request.get("blend")) and step > 1
+    keys = list(range(0, len(frames), step))
+    if blend and keys[-1] != len(frames) - 1:
+        keys.append(len(frames) - 1)
+    picked = frames[keys]
     mattes = refine(estimate(picked))
 
     table = {
@@ -284,7 +354,8 @@ def run_request(request: dict[str, Any], *, estimator: Estimator | None = None) 
         return refuse(verdict(table.get(at_rest, [])) or "нет подходящего места для титра")
 
     numbers = list(range(first, last + 1))
-    full = np.repeat(mattes, step, axis=0)[: len(numbers)]
+    full = _between(mattes, keys, len(numbers)) if blend else (
+        np.repeat(mattes, step, axis=0)[: len(numbers)])
     mask_size = (max(2, round(frame[0] * MASK_SCALE)), max(2, round(frame[1] * MASK_SCALE)))
     shutil.rmtree(out_dir, ignore_errors=True)
     write_masks(full, out_dir, numbers, mask_size)
@@ -369,11 +440,196 @@ def measure_behind(
     out_dir = Path(work) / "matte" / "title"
     shutil.rmtree(out_dir.parent, ignore_errors=True)
     try:
-        return _measure(edl, Path(video), out_dir, preset, apply_cuts, track, cfg, runner)
+        decision = _measure(edl, Path(video), out_dir, preset, apply_cuts, track, cfg, runner)
     except Exception as e:  # noqa: BLE001 — приём важен, но ролик важнее
         log.warning("титр за головой пропущен: %s", e)
         shutil.rmtree(out_dir.parent, ignore_errors=True)
-        return None
+        decision = None
+    # Обычные блоки — после титра: его отказ стирает всю папку масок.
+    blocks_dir = Path(work) / "matte" / "blocks"
+    try:
+        blocks = measure_blocks(
+            edl, Path(video), blocks_dir, preset, apply_cuts, track, cfg, runner
+        )
+    except Exception as e:  # noqa: BLE001 — то же: ролик важнее приёма
+        log.warning("блоки за головой пропущены: %s", e)
+        shutil.rmtree(blocks_dir, ignore_errors=True)
+        blocks = []
+    if blocks:
+        decision = decision or BehindDecision(reason="титра за головой нет")
+        decision.blocks = blocks
+    return decision
+
+
+# --------------------------------------------------------------------------- блоки за головой
+
+# Темы, где обычный блок субтитров может встать на уровень головы и уйти за
+# неё, как в образце владельца (ролик Brandly, 04.12.2026: «На закате» между
+# головами). Остальным темам приём не заказывали.
+BLOCK_THEMES = frozenset({"spotlight"})
+BLOCKS_MAX = 2  # столько блоков на ролик уходит за голову: каждый — кадры браузера
+BLOCKS_TRIED = 4  # столько кандидатов меряем: каждый замер — секунды модели
+BLOCKS_GAP_S = 6.0  # пауза между такими блоками: приём, а не правило
+BLOCK_MIN_S = 1.0  # короче блок прочитать за головой не успеть
+# Куда целимся: низ большого слова на столько его высот ниже макушки.
+BLOCK_SINK = 0.35
+# Вокруг цели пробуем сдвиги, доля высоты кадра.
+BLOCK_SHIFTS = tuple(round(-0.05 + 0.0125 * i, 4) for i in range(9))
+# Лицо не мельче этой доли высоты кадра и не уходит за блок дальше этой доли.
+BLOCK_FACE_MIN = 0.09
+BLOCK_DRIFT = 0.06
+# Сколько кадров в секунду видит модель; остальные маски — переход между ними.
+BLOCK_KEYS_PER_S = 6
+# Макушка выше центра рамки лица на столько её высот (рамка детектора — лицо
+# без волос).
+HEAD_TOP = 0.8
+
+
+def measure_blocks(
+    edl: EDL,
+    video: Path,
+    out_root: Path,
+    preset: Preset | None,
+    apply_cuts: bool,
+    track: FaceTrack | None,
+    cfg: Settings,
+    runner: Callable[[dict[str, Any], float], BehindDecision] | None = None,
+) -> list[BehindDecision]:
+    """Какие обычные блоки субтитров уходят за голову и куда они для этого встают.
+
+    Блок по умолчанию стоит внизу. Кандидат — блок, у которого большое слово на
+    ПОСЛЕДНЕЙ строке (строка под ним легла бы на лицо). Для каждого место
+    подбирается по маске человека тем же судом, что у титра (`behind.verdict`):
+    голова закрывает малую часть слова, верх букв и подпись над ним чисты. Не
+    прошёл — блок остаётся внизу, как был: хуже от приёма ролик не становится.
+    """
+    shutil.rmtree(out_root, ignore_errors=True)
+    theme = preset or load_preset(edl.preset)
+    if not cfg.matte_enabled or theme.name not in BLOCK_THEMES:
+        return []
+    if edl.split_until is not None or track is None:
+        return []
+    if runner is None and not model_ok():
+        return []
+
+    from src.pipeline.lazy import load_lazy, media_info
+
+    info = media_info(video) if load_lazy(video) is not None else probe(video)
+    width, height = info.width, info.height
+    fps = int(round(info.fps)) if info.fps and info.fps > 0 else cfg.render_fps
+    if width <= 0 or height <= 0:
+        return []
+    plan = build_plan(
+        edl, str(video), fps=fps, width=width, height=height, preset=theme,
+        apply_cuts=apply_cuts, cfg=cfg, track=track,
+    )
+    scaled = theme.scaled(height)
+    total = max(1, round(plan.duration * fps))
+    safe_top = scaled.geometry.safe_area_ratio * height
+
+    # 1. Кандидаты — без модели: вёрстка, вставки, трек лица.
+    wanted: list[tuple[float, float, dict[str, Any]]] = []
+    busy_until = -1
+    for index, block in enumerate(plan.blocks):
+        if len(wanted) >= BLOCKS_TRIED:
+            break
+        if index == 0 or block.rect is None or block.position != "bottom":
+            continue
+        if block.title_card or block.pill or block.icon or block.panel or block.quiet:
+            continue
+        if block.end - block.start < BLOCK_MIN_S:
+            continue
+        if any(pic.start < block.end and pic.end > block.start for pic in plan.broll):
+            continue
+        found = block_boxes(block, scaled, (width, height))
+        if found is None or found.big_line != found.lines - 1:
+            continue
+        boxes = found.boxes
+        first, last = span_frames(block.start, block.end, fps, scaled)
+        last = min(last, total - 1)
+        if first <= busy_until:
+            continue  # хвост прошлого кандидата: кадры в общем файле идут подряд
+        points = [track.at(f) for f in range(first, last + 1)]
+        if any(p is None or p.conf < FACE_MIN_CONF for p in points):
+            continue
+        xs = sorted(p.cx for p in points)  # type: ignore[union-attr]
+        ys = [p.cy for p in points]  # type: ignore[union-attr]
+        hs = sorted(p.h for p in points)  # type: ignore[union-attr]
+        if hs[len(hs) // 2] < BLOCK_FACE_MIN:
+            continue  # общий план: голова мельче слова, прятать его не за что
+        if xs[-1] - xs[0] > BLOCK_DRIFT or max(ys) - min(ys) > BLOCK_DRIFT:
+            continue  # человек ходит: слово то закрыто целиком, то открыто
+        if abs(xs[len(xs) // 2] * width - (boxes.big.x + boxes.big.width / 2)) > boxes.big.width / 2:
+            continue  # голова в стороне от слова: блок стоит по центру кадра
+        tops = sorted((p.cy - HEAD_TOP * p.h) * height for p in points)  # type: ignore[union-attr]
+        head_top = tops[len(tops) // 2]
+        centre = head_top + BLOCK_SINK * boxes.big.height - (boxes.big.y + boxes.big.height)
+        ink_top = min(boxes.big.y, boxes.small.y if boxes.small else boxes.big.y)
+        if ink_top + centre < safe_top:
+            continue  # крупный план: над макушкой блоку нет места
+        shifts = [
+            round(centre + s * height, 2) for s in BLOCK_SHIFTS
+            if ink_top + centre + s * height >= safe_top
+        ]
+        busy_until = last
+        wanted.append((block.start, block.end, {
+            "video": str(video),
+            "first": first,
+            "last": last,
+            "step": max(1, round(fps / BLOCK_KEYS_PER_S)),
+            "blend": True,
+            "frame": [width, height],
+            "big": _xywh(boxes.big),
+            "small": _xywh(boxes.small) if boxes.small else None,
+            "letters": boxes.letters,
+            "shifts": shifts,
+            "out_dir": str(out_root / f"{first:05d}"),
+            "threads": cfg.matte_threads,
+            "ffmpeg_threads": cfg.ffmpeg_threads,
+        }))
+    if not wanted:
+        return []
+
+    # 2. Ленивое видео: кадры всех кандидатов — ОДНИМ проходом по исходнику.
+    # Перемотки у графа нарезки нет, и свой проход на каждый блок — это
+    # исходник, раскодированный столько раз, сколько кандидатов.
+    raw: Path | None = None
+    if runner is None and load_lazy(video) is not None:
+        raw = out_root / "frames.rgb"
+        offset = 0
+        for _s, _e, request in wanted:
+            request["raw"], request["offset"] = str(raw), offset
+            offset += request["last"] - request["first"] + 1
+        dump_spans(
+            video, [(r["first"], r["last"]) for _s, _e, r in wanted], raw,
+            threads=cfg.ffmpeg_threads, timeout=max(DECODE_TIMEOUT, 2 * cfg.matte_timeout),
+        )
+
+    # 3. Замер: модель и суд по маске.
+    done: list[BehindDecision] = []
+    free_from = 0.0
+    try:
+        for start, end, request in wanted:
+            if len(done) >= BLOCKS_MAX:
+                break
+            if start < free_from:
+                continue
+            decision = (runner or _in_child)(request, cfg.matte_timeout)
+            if decision.on:
+                log.info(
+                    "блок за головой: кадры %d-%d, сдвиг %+.0f px, закрыто %.0f %%, %.1f с",
+                    decision.first, decision.last, decision.dy, (decision.cover or 0) * 100,
+                    decision.seconds or 0.0,
+                )
+                done.append(decision)
+                free_from = end + BLOCKS_GAP_S
+            else:
+                log.info("блок за головой: %.1f с остаётся внизу — %s", start, decision.reason)
+                shutil.rmtree(request["out_dir"], ignore_errors=True)
+    finally:
+        if raw is not None:
+            raw.unlink(missing_ok=True)
+    return done
 
 
 def _measure(

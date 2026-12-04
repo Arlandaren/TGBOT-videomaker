@@ -27,11 +27,15 @@ from pydantic import BaseModel, ConfigDict
 
 from src.core.geometry import (
     Rect,
+    accent_metrics_for,
     line_box_height,
     line_gap,
     line_rise,
+    line_size,
     measure_line,
+    measure_word,
     metrics_for,
+    space_width,
     SizedWord,
 )
 
@@ -173,6 +177,82 @@ def title_boxes(block: Any, card_preset: Any, frame: tuple[int, int]) -> TitleBo
     return TitleBoxes(big=big, small=small, letters=letters)
 
 
+class BlockBoxes(NamedTuple):
+    """Чернила обычного блока субтитров и то, на какой строке стоит большое слово."""
+
+    boxes: TitleBoxes
+    big_line: int  # номер строки большого слова
+    lines: int
+
+
+def block_boxes(block: Any, preset: Any, frame: tuple[int, int]) -> BlockBoxes | None:
+    """Коробки чернил ОБЫЧНОГО блока: большое слово — выделенное, остальное — подпись.
+
+    То же, что `title_boxes`, но для блока темы с парой шрифтов: выделенное
+    слово меряется своим шрифтом (ширина, высота прописной, базовая линия), а
+    строки центрируются в прямоугольнике блока, а не в кадре. `None` — в блоке
+    нет выделенного слова: уходить за голову нечему.
+    """
+    metrics = metrics_for(preset)
+    own = accent_metrics_for(preset)
+    fs = float(preset.font.size)
+    lh = float(preset.caption.line_height)
+    ls = preset.font.letter_spacing
+    ws = getattr(preset.font, "word_spacing", 0.0) or 0.0
+    half = (metrics.ascender + metrics.descender) / (2 * metrics.units_per_em)
+    panel = preset.panel
+    top = block.rect.y + ((panel.padding_y + panel.border_width) if panel.enabled else 0.0)
+    gap = line_gap(preset)
+
+    inks: list[tuple[Rect, list[Any], bool]] = []
+    for line in block.lines:
+        if not line:
+            continue
+        sizes = [w.size or fs for w in line]
+        loud = [getattr(w, "emphasis", "none") in ("accent", "shout") for w in line]
+        faces = [own if own is not None and flag else None for flag in loud]
+        widths = [
+            measure_word(w.text, s, metrics=f or metrics, letter_spacing=ls, spacing_size=fs,
+                         word_spacing=ws)
+            for w, s, f in zip(line, sizes, faces)
+        ]
+        space = space_width(line_size(sizes), metrics=metrics, letter_spacing=ls, word_spacing=ws)
+        wide = sum(widths) + space * (len(line) - 1)
+        if any(faces):
+            box = line_box_height(sizes, preset, metrics=metrics, fonts=faces)
+            rise = max(
+                [fs * (lh / 2 + half)]
+                + [
+                    s * (lh / 2 + ((f.ascender + f.descender) / (2 * f.units_per_em) if f else half))
+                    for s, f in zip(sizes, faces)
+                ]
+            )
+        else:
+            box = line_box_height(sizes, preset, metrics=metrics)
+            rise = line_rise(sizes, preset, metrics=metrics)
+        face = own if any(faces) else metrics
+        tall = (face.cap_height or face.ascender) / face.units_per_em * max(sizes)
+        x = block.rect.x + (block.rect.width - wide) / 2
+        inks.append((Rect(x, top + rise - tall, wide, tall), line, any(loud)))
+        top += box + gap
+
+    marked = [i for i, (_, _, flag) in enumerate(inks) if flag]
+    if not marked:
+        return None
+    big_at = max(marked, key=lambda i: inks[i][0].height)
+    big, big_line, _ = inks[big_at]
+    rest = [ink for i, (ink, _, _) in enumerate(inks) if i != big_at]
+    small = None
+    if rest:
+        x0 = min(r.x for r in rest)
+        y0 = min(r.y for r in rest)
+        x1 = max(r.x + r.width for r in rest)
+        y1 = max(r.y + r.height for r in rest)
+        small = Rect(x0, y0, x1 - x0, y1 - y0)
+    letters = max(1, sum(len(w.text) for w in big_line if w.text))
+    return BlockBoxes(TitleBoxes(big=big, small=small, letters=letters), big_at, len(inks))
+
+
 class BehindDecision(BaseModel):
     """Итог замера: уходит ли титр за голову, и если да — как.
 
@@ -192,6 +272,11 @@ class BehindDecision(BaseModel):
     # Медианная доля большого слова, закрытая головой, и время замера — в лог.
     cover: float | None = None
     seconds: float | None = None
+    # Обычные блоки субтитров, ушедшие за голову (`matte.measure_blocks`): у
+    # каждого свои маски, свой отрезок кадров и свой сдвиг от места блока внизу
+    # до уровня головы. У решения про титр список едет попутчиком — так он
+    # доходит до `build_plan` тем же путём, без новой проводки через задачу.
+    blocks: list["BehindDecision"] = []
 
     @property
     def on(self) -> bool:

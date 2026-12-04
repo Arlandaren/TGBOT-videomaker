@@ -1145,7 +1145,10 @@ export const Captions: React.FC<{
         // округления, иначе прямоугольник плана и бокс в кадре разойдутся.
         // Плашка стоит ровно в своём прямоугольнике: место стопки выбрано под
         // лицо, а не под край кадра, и безопасную зону Python уже учёл.
-        const spot = block.pill && block.rect ? block.rect : null;
+        // Блок за головой стоит там же, где его мерила маска: место — число из
+        // плана, а не полоса темы (`matte.measure_blocks`). Титр ставит тема.
+        const spot =
+          (block.pill || (block.behind && !block.title_card)) && block.rect ? block.rect : null;
         const left = spot
           ? spot.x
           : quiet && quiet.edge === "left"

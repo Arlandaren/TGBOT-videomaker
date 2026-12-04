@@ -214,6 +214,10 @@ class JobOptions(BaseModel):
     # остальных, и появляться в нём без спроса не должна. Свой трек по ссылке
     # главнее подобранного.
     music: bool = Field(default=False, description="фоновая музыка, подобранная под смысл ролика")
+    # Субтитры целиком (просьба владельца 04.12.2026). Выключены — блоки снимаются
+    # с листа (`apply_captions`): ролик идёт с нарезкой, звуком и графикой, но
+    # без текста речи. Заголовок-титр — отдельная галочка `title`.
+    captions: bool = Field(default=True, description="субтитры по речи")
 
     @field_validator("accent")
     @classmethod
@@ -261,7 +265,7 @@ class JobOptions(BaseModel):
 REMEMBERED: tuple[str, ...] = (
     "sfx", "broll", "camera",
     "studio", "tracking", "transitions", "visuals", "title", "progress", "grade", "smooth",
-    "music",
+    "music", "captions",
 )
 
 
@@ -297,6 +301,7 @@ def available_switches(cfg: Any) -> list[str]:
         "smooth": cfg.output_fps > 0,
         # Подбирать не из чего, пока в библиотеке нет ни одного разрешённого трека.
         "music": cfg.audio_post_enabled and _has_music(cfg),
+        "captions": True,
     }
     return [name for name in REMEMBERED if works[name]]
 
@@ -329,6 +334,20 @@ def job_settings(cfg: Any, options: JobOptions) -> Any:
         # Телефон снимает в 30 — рендер рисует вдвое меньше кадров.
         off["output_fps"] = 0
     return cfg.model_copy(update=off) if off else cfg
+
+
+def apply_captions(edl: Any, captions: bool) -> None:
+    """Галочка «Субтитры» выключена — блоки снимаются с листа. Правит лист на месте.
+
+    Именно лист, а не рендер: перерендер и правка получают ровно лист и обязаны
+    дать тот же ролик без текста. `source_captions` говорит валидатору, что
+    слова без блоков здесь не ошибка, — тот же флаг, что у вшитых субтитров
+    исходника (`broll.plan_and_fetch`).
+    """
+    if captions:
+        return
+    edl.captions = []
+    edl.source_captions = True
 
 
 def apply_grade(preset: Preset, grade: bool) -> Preset:

@@ -406,3 +406,26 @@ def test_a_chosen_font_never_sets_words_far_apart(key: str):
         )
         assert gap <= 0.30 + 1e-9, f"{theme} + {key}: зазор {gap:.3f} em"
         assert preset.font.word_spacing <= 0
+
+
+def test_the_captions_switch_takes_the_blocks_off_the_sheet():
+    """Галочка «Субтитры» (04.12.2026). Включена по умолчанию и у старых задач;
+    выключена — блоков в листе нет, и лист при этом остаётся верным: перерендер
+    получает ровно его и обязан собрать ролик без текста."""
+    from src.core.edl import EDL, validate_edl
+    from src.core.options import apply_captions
+    from tests.test_broll_fetch import _captioned_edl
+
+    assert JobOptions.from_stored(None).captions is True
+    assert JobOptions.for_new_job({}).captions is True
+    assert "captions" in REMEMBERED
+    assert "captions" in available_switches(Settings(_env_file=None))
+
+    edl = _captioned_edl()
+    blocks = len(edl.captions)
+    apply_captions(edl, True)
+    assert len(edl.captions) == blocks > 0 and edl.source_captions is False
+
+    apply_captions(edl, JobOptions.for_new_job({"captions": False}).captions)
+    assert edl.captions == [] and validate_edl(edl) == []
+    assert validate_edl(EDL.model_validate_json(edl.model_dump_json())) == []

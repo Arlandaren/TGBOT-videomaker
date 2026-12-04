@@ -18,7 +18,14 @@ from typing import Any, Awaitable, Callable
 
 from src.core.config import Settings, settings as default_settings
 from src.core.edl import EDL, validate_edl
-from src.core.options import JobOptions, apply_accent, apply_font, apply_grade, job_settings
+from src.core.options import (
+    JobOptions,
+    apply_accent,
+    apply_captions,
+    apply_font,
+    apply_grade,
+    job_settings,
+)
 from src.core.preset import load_preset
 from src.core.camera import filmed_plan
 from src.core.render_plan import block_windows
@@ -328,6 +335,9 @@ async def process_video(
         # Шрифт — в ЛИСТ, а не только в стиль: перерендер получает ровно лист,
         # и выбор, оставшийся в опциях задачи, до него бы не доехал (инвариант 4).
         edl.font = options.font
+        # Галочка «Субтитры»: до графики и звука — щелчки на блоках и обход
+        # субтитра плашками считаются уже по листу без текста.
+        apply_captions(edl, options.captions)
         style = apply_grade(
             apply_font(
                 apply_accent(load_preset(preset or edl.preset), options.accent), options.font

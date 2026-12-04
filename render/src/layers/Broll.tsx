@@ -126,6 +126,15 @@ const INSET_POP = 0.72;
  */
 const CARD_POP = 0.9;
 const CARD_RISE = 0.02;
+/**
+ * Стеклянная карточка (`item.glass`): картинка — вырезка без фона, рамка
+ * прозрачная, сквозь неё виден размытый кадр. Образец владельца (ролик Brandly,
+ * 04.12.2026): карточка проступает за три-четыре кадра и при этом чуть
+ * ОСЕДАЕТ — с 1.06 до 1, без подъёма и без расфокуса картинки; уходит резом.
+ */
+const GLASS_POP = 1.06;
+const GLASS_FILL = 0.06;
+const GLASS_EDGE = 0.42;
 const BACKDROP_BLUR = 0.022;
 const BACKDROP_BRIGHTNESS = 0.55;
 
@@ -256,6 +265,8 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
     chrome = isFull ? 0 : k;
   } else if (isFull) {
     scale = push;
+  } else if (isCard && item.glass) {
+    scale = interpolate(enter, [0, 1], [GLASS_POP, 1]);
   } else if (isCard) {
     scale = interpolate(enter, [0, 1], [CARD_POP, 1]) + bump;
     shiftY = interpolate(enter, [0, 1], [height * CARD_RISE, 0]);
@@ -266,7 +277,10 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
     scale = interpolate(enter, [0, 1], [INSET_POP, 1]) + bump;
   }
 
-  const border = preset.panel.border_width * 2 * chrome;
+  const glass = isCard && item.glass === true;
+  const border = glass
+    ? Math.max(2, Math.round(height * 0.0016))
+    : preset.panel.border_width * 2 * chrome;
 
   /**
    * Ken Burns (М3): картинка едет всю свою жизнь, от появления до ухода.
@@ -318,8 +332,11 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
           transform: `translate(${shiftX}px, ${shiftY}px) scale(${scale})`,
           borderRadius: radius * chrome,
           overflow: "hidden",
-          boxShadow: `0 ${height * 0.012}px ${height * 0.03}px rgba(0,0,0,${0.45 * chrome})`,
-          border: `${border}px solid rgba(255,255,255,${0.16 * chrome})`,
+          boxShadow: glass
+            ? undefined
+            : `0 ${height * 0.012}px ${height * 0.03}px rgba(0,0,0,${0.45 * chrome})`,
+          background: glass ? `rgba(255,255,255,${GLASS_FILL})` : undefined,
+          border: `${border}px solid rgba(255,255,255,${glass ? GLASS_EDGE : 0.16 * chrome})`,
           // Remotion инжектит `box-sizing` только в Player: без этого рамка
           // прибавлялась к размеру и прямоугольник расходился с посчитанным.
           boxSizing: "border-box",
@@ -332,8 +349,10 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
             inset: 0,
             transform: `translateY(${kbShift}px) scale(${kbScale})`,
             // Ноль — фильтра нет вовсе: размытие стоит отрисовки, и платить за
-            // него после входа незачем.
-            filter: blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : undefined,
+            // него после входа незачем. Карточке расфокус не положен вовсе: в
+            // образце её картинка резкая с первого кадра, а размытый слой под
+            // скруглением давал вертикальный шов посередине карточки.
+            filter: blur > 0.05 && !isCard ? `blur(${blur.toFixed(2)}px)` : undefined,
             willChange: "transform",
           }}
         >
@@ -381,14 +400,27 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
             // в кадре обычно лежит в верхней трети.
             <Img
               src={staticFile(item.asset)}
-              style={{
-                position: "absolute",
-                inset: 0,
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                objectPosition: "center 30%",
-              }}
+              style={
+                glass
+                  ? {
+                      // Вырезка вписана целиком и с полями: рамка — стекло
+                      // вокруг предмета, а не кадрирование фотографии.
+                      position: "absolute",
+                      left: "5%",
+                      top: "4%",
+                      width: "90%",
+                      height: "92%",
+                      objectFit: "contain",
+                    }
+                  : {
+                      position: "absolute",
+                      inset: 0,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                      objectPosition: "center 30%",
+                    }
+              }
             />
           )}
         </div>

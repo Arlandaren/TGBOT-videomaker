@@ -554,6 +554,11 @@ async def fetch_asset(
     if not imagegen.ready(cfg):
         return None
     cache_dir.mkdir(parents=True, exist_ok=True)
+    if glass_wanted(item, cfg):
+        cut = await fetch_glass(client, item, cache_dir, cfg)
+        if cut is not None:
+            return cut
+        # Вырезки нет (отказ модели, пустая картинка) — обычное фото в карточке.
     key = cache_key(
         item.query,
         item.prompt,
@@ -569,6 +574,102 @@ async def fetch_asset(
     if not data:
         return None
     cached.write_bytes(data)
+    return Asset(cached)
+
+
+# Вырезка для стеклянной карточки. Тот же стиль, что у фото-стикера
+# (`visuals.STICKER_IMAGE_PROMPT`), но сюжет — как у вставки: сцена с людьми
+# допустима (в образце в рамке танцующая пара), фона нет вовсе.
+GLASS_PROMPT = (
+    "{subject}. Photorealistic photo cutout of the subject only, isolated, whole subject in "
+    "frame with a small margin, sharp focus, soft even lighting, rich natural colors, "
+    "no background, no floor, no ground shadow, no text, no letters, no logo, "
+    "transparent background"
+)
+# Поля вокруг предмета после обрезки по контуру, доля большей стороны.
+GLASS_MARGIN = 0.03
+# Вырезка уже этой пропорции (ширина/высота) в карточку не годится: рамка
+# вышла бы полоской. Шире — допускается, квадрат карточке идёт.
+GLASS_MIN_ASPECT = 0.45
+
+
+def glass_wanted(item: Broll, cfg: Settings) -> bool:
+    """Рисовать ли вставку вырезкой: карточка, включено и есть чем."""
+    return bool(
+        cfg.broll_glass_cards
+        and item.anchor == "card"
+        and cfg.image_provider == "openai"
+        and cfg.openai_api_key
+    )
+
+
+def trim_cutout(data: bytes) -> bytes | None:
+    """Вырезка модели → PNG, обрезанный по контуру предмета с малыми полями.
+
+    `None` — фон не прозрачный (модель просьбу не выполнила), предмета нет или
+    он слишком узкий: тогда карточке достаётся обычное фото.
+    """
+    import io
+
+    from PIL import Image
+
+    try:
+        im = Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:  # noqa: BLE001 — битая картинка это «вырезки нет»
+        return None
+    alpha = im.getchannel("A")
+    box = alpha.point(lambda v: 255 if v > 16 else 0).getbbox()
+    if box is None:
+        return None
+    clear = sum(1 for v in alpha.resize((48, 48)).getdata() if v < 32) / (48 * 48)
+    if clear < 0.15:
+        return None
+    pad = round(max(box[2] - box[0], box[3] - box[1]) * GLASS_MARGIN)
+    box = (max(0, box[0] - pad), max(0, box[1] - pad),
+           min(im.width, box[2] + pad), min(im.height, box[3] + pad))
+    cut = im.crop(box)
+    if cut.width / cut.height < GLASS_MIN_ASPECT:
+        return None
+    out = io.BytesIO()
+    cut.save(out, format="PNG")
+    return out.getvalue()
+
+
+async def fetch_glass(
+    client: httpx.AsyncClient, item: Broll, cache_dir: Path, cfg: Settings
+) -> Asset | None:
+    """Вырезка предмета на прозрачном фоне: из кеша или один вызов модели."""
+    from src.llm.images_openai import generate_openai
+
+    key = cache_key(
+        item.query, item.prompt, imagegen.size_tag(cfg),
+        model=imagegen.image_model(cfg), style="glass-cutout",
+    )
+    cached = cache_dir / f"{key}.png"
+    if cached.exists() and cached.stat().st_size > 1024:
+        log.debug("b-roll (вырезка) из кеша: %s", item.query)
+        return Asset(cached)
+    subject = (item.prompt or item.query).strip().rstrip(".")
+    try:
+        raw = await generate_openai(
+            client,
+            GLASS_PROMPT.format(subject=subject),
+            api_key=cfg.openai_api_key,
+            model=imagegen.image_model(cfg),
+            size=cfg.openai_image_size,
+            quality=cfg.openai_image_quality,
+            transparent=True,
+            base_url=cfg.openai_base_url,
+        )
+    except Exception as err:  # noqa: BLE001 — вырезка необязательна, есть обычное фото
+        log.warning("вырезка %r не нарисована (%s: %s)", item.query, type(err).__name__, err)
+        return None
+    ready = await asyncio.to_thread(trim_cutout, raw) if raw else None
+    if ready is None:
+        log.info("вырезка %r не вышла — карточка будет обычным фото", item.query)
+        return None
+    cached.write_bytes(ready)
+    log.info("b-roll: вырезка для стеклянной карточки — %r", item.query)
     return Asset(cached)
 
 

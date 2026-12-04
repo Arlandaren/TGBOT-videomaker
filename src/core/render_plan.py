@@ -225,6 +225,27 @@ class PlanBroll:
     # пропорции без неё обрезается, нарисованная вертикаль 9:16 с ней — только
     # портится.
     aspect: float | None = None
+    # Картинка — вырезка на прозрачном фоне (`broll.GLASS_PROMPT`): карточка
+    # рисуется стеклянной рамкой, сквозь которую виден размытый кадр, как в
+    # образце владельца (ролик Brandly, 04.12.2026), а не непрозрачным фото.
+    glass: bool = False
+
+
+def has_alpha(path: str | None) -> bool:
+    """Есть ли у картинки заметная прозрачность: PNG с альфой, а не фото."""
+    if not path or not str(path).lower().endswith((".png", ".webp")):
+        return False
+    try:
+        from PIL import Image
+
+        with Image.open(path) as im:
+            if im.mode not in ("RGBA", "LA"):
+                return False
+            alpha = im.getchannel("A").resize((32, 32))
+            clear = sum(1 for v in alpha.getdata() if v < 32)
+            return clear >= 32 * 32 * 0.15
+    except Exception:  # noqa: BLE001 — нечитаемый файл это «не стекло»
+        return False
 
 
 @dataclass(slots=True)
@@ -282,6 +303,7 @@ class RenderPlan:
                     rect=_rect_from(x.get("rect")),
                     kb_dir=int(x.get("kb_dir", 1) or 1),
                     aspect=(float(x["aspect"]) if x.get("aspect") else None),
+                    glass=bool(x.get("glass", False)),
                 )
                 for x in data.get("broll", [])
             ],
@@ -328,6 +350,7 @@ class RenderPlan:
                     "rect": x.rect.to_dict() if x.rect else None,
                     "kb_dir": x.kb_dir,
                     "aspect": (round(x.aspect, 4) if x.aspect else None),
+                    "glass": x.glass,
                 }
                 for x in self.broll
             ],
@@ -1458,6 +1481,7 @@ def build_plan(
                 ),
                 kb_dir=1 if getattr(b, "kb_dir", 1) >= 0 else -1,
                 aspect=getattr(b, "asset_aspect", None),
+                glass=has_alpha(getattr(b, "asset", None)),
             )
         )
 

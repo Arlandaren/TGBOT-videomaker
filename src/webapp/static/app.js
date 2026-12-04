@@ -108,7 +108,8 @@ const I18N = {
     "ed.position": "Расположение текста", "ed.size": "Размер текста",
     "ed.pos.auto": "Как в ролике", "ed.pos.top": "Сверху", "ed.pos.center": "По центру", "ed.pos.bottom": "Снизу",
     "ed.size.s": "Маленький", "ed.size.m": "Средний", "ed.size.l": "Крупный",
-    "ed.save": "Сохранить", "ed.done": "Готово", "ed.no_text": "Без текста", "ed.no_scenes": "В этом ролике нет сцен с текстом",
+    "ed.save": "Сохранить", "ed.done": "Готово", "ed.no_text": "Без текста", "ed.no_scenes": "В этом ролике нет речи — сцен для правки нет",
+    "ed.speech": "Речь · текста в кадре нет", "ed.show_text": "Текст в кадре", "ed.show.on": "показан", "ed.show.off": "скрыт",
     "ed.cut_hint": "Нажмите на слова, которые нужно убрать из ролика — и из кадра, и из звука.",
     "ed.upload": "Загрузить фото", "ed.uploading": "Загружаю фото…", "ed.remove_pic": "Убрать картинку",
     "ed.media_hint": "Фото появится карточкой поверх видео, пока звучит эта сцена.",
@@ -275,7 +276,8 @@ const I18N = {
     "ed.position": "Text position", "ed.size": "Text size",
     "ed.pos.auto": "As in the reel", "ed.pos.top": "Top", "ed.pos.center": "Centre", "ed.pos.bottom": "Bottom",
     "ed.size.s": "Small", "ed.size.m": "Medium", "ed.size.l": "Large",
-    "ed.save": "Save", "ed.done": "Done", "ed.no_text": "No text", "ed.no_scenes": "This reel has no scenes with text",
+    "ed.save": "Save", "ed.done": "Done", "ed.no_text": "No text", "ed.no_scenes": "This reel has no speech, so there are no scenes to edit",
+    "ed.speech": "Speech · no text on screen", "ed.show_text": "Text on screen", "ed.show.on": "shown", "ed.show.off": "hidden",
     "ed.cut_hint": "Tap the words to remove from the reel — both from the frame and from the sound.",
     "ed.upload": "Upload a photo", "ed.uploading": "Uploading the photo…", "ed.remove_pic": "Remove the picture",
     "ed.media_hint": "The photo appears as a card over the video while this scene is spoken.",
@@ -2506,6 +2508,9 @@ function edScene(n) {
   if (e.media) media = e.media.op === "set" ? { custom: true, word: words[0] ? words[0].text : "" } : null;
   return {
     s, e, cut, words, base,
+    // Скрытая сцена — речь без текста в кадре (вшитые субтитры исходника,
+    // выключенная галочка): текст появится, если его показать или написать.
+    shown: !s.hidden || !!e.show || !!e.text,
     text: e.text !== undefined ? e.text : base,
     position: e.position || s.position,
     size: e.size || s.size,
@@ -2526,6 +2531,18 @@ function edPatch(n, patch) {
     if (e.media && e.media.op === "remove" && !s.media) delete e.media;
     const cut = new Set(e.cut || []);
     const base = s.words.filter((w) => !cut.has(w.idx)).map((w) => w.text).join(" ");
+    if (s.hidden) {
+      // Текст скрытой сцены: тот же, что звучит, — «показать как есть»; свой —
+      // показывается сам; стёртый — сцена снова без текста.
+      if (e.text !== undefined) {
+        const typed = e.text.trim().replace(/\s+/g, " ");
+        if (!typed) { delete e.text; delete e.show; } else if (typed === base) e.show = true; else delete e.show;
+      }
+      if (!e.show) delete e.show;
+      if (!base) delete e.show;
+      // Место и размер есть только у текста, который в кадре.
+      if (!e.show && !e.text) { delete e.position; delete e.size; }
+    }
     if (e.text !== undefined && e.text.trim().replace(/\s+/g, " ") === base) delete e.text;
     if (Object.keys(e).length) editor.edits.scenes[s.i] = e;
     else delete editor.edits.scenes[s.i];
@@ -2648,7 +2665,9 @@ function renderEdPreview() {
   box.dataset.size = v.size;
   const text = $("#ed-preview-text");
   const accent = edAccentColor();
-  if (v.e.text !== undefined) {
+  if (!v.shown) {
+    text.replaceChildren(tr("ed.no_text"));
+  } else if (v.e.text !== undefined) {
     text.replaceChildren(v.text || tr("ed.no_text"));
   } else {
     text.replaceChildren(...v.words.flatMap((w, k) => [
@@ -2683,7 +2702,7 @@ function renderEdLine() {
     ...d.scenes.map((s, n) => {
       const view = edScene(n);
       return el("i", {
-        class: `ed-seg${view.words.length ? "" : " is-gone"}`,
+        class: `ed-seg${view.words.length ? "" : " is-gone"}${view.shown ? "" : " is-hidden"}`,
         style: `left:${(s.start / total) * 100}%;width:${Math.max(0.6, ((s.end - s.start) / total) * 100)}%`,
       });
     }),
@@ -2742,7 +2761,7 @@ function edRow(label, value, onclick, disabled) {
 function edCard(n) {
   const v = edScene(n);
   const textBox = el("button", { class: "ed-text", type: "button", onclick: () => edTextSheet(n) }, [
-    el("span", { class: `ed-text__value${v.text ? "" : " is-empty"}` },
+    el("span", { class: `ed-text__value${v.text && v.shown ? "" : " is-empty"}` },
       // Выделенное слово — цветом, как в ролике; у переписанного текста выделение расставит сервер.
       v.e.text === undefined && v.words.length
         ? v.words.flatMap((w, k) => [k ? " " : null, el("span", { class: w.em ? "ed-accent" : "", text: w.text })])
@@ -2754,14 +2773,20 @@ function edCard(n) {
     edRow(tr("ed.cut_words"), v.cut.size ? tr("ed.cut_n", { n: v.cut.size }) : "", () => edCutSheet(n)),
     edRow(tr("ed.media"), mediaValue, () => edMediaSheet(n)),
   ];
-  if (v.s.movable) rows.push(edRow(tr("ed.position"), tr(`ed.pos.${v.position}`), () => edChoiceSheet(n, "position", ["auto", "top", "center", "bottom"], "ed.pos.")));
-  rows.push(edRow(tr("ed.size"), tr(`ed.size.${v.size}`), () => edChoiceSheet(n, "size", ["s", "m", "l"], "ed.size.")));
+  if (v.s.hidden) {
+    rows.push(edRow(tr("ed.show_text"), tr(v.shown ? "ed.show.on" : "ed.show.off"),
+      () => edPatch(n, v.shown ? { show: undefined, text: undefined } : { show: true }), !v.words.length));
+  }
+  if (v.shown) {
+    if (v.s.movable) rows.push(edRow(tr("ed.position"), tr(`ed.pos.${v.position}`), () => edChoiceSheet(n, "position", ["auto", "top", "center", "bottom"], "ed.pos.")));
+    rows.push(edRow(tr("ed.size"), tr(`ed.size.${v.size}`), () => edChoiceSheet(n, "size", ["s", "m", "l"], "ed.size.")));
+  }
   return el("div", {
     class: `card ed-card${n === editor.current ? " is-active" : ""}`,
     onclick: () => { if (n !== editor.current) edSetCurrent(n, { seek: true, scroll: true }); },
   }, [
     el("div", { class: "ed-card__label" }, [
-      tr(v.media ? "ed.picture" : "ed.text_scene"),
+      tr(v.media ? "ed.picture" : v.shown ? "ed.text_scene" : "ed.speech"),
       Object.keys(v.e).length ? el("i", { class: "ed-card__mark", text: tr("ed.changed") }) : null,
     ]),
     textBox,

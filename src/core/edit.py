@@ -17,6 +17,11 @@
 * «Вырезать слова» убирает слова из ролика совсем: из кадра и из звука.
 * Правила режиссёра (не больше двух картинок, одно выделенное слово) писались
   для модели. Человеку они не указ, кроме тех, без которых кадр ломается.
+* Речь, у которой своего текста в кадре нет, — тоже сцены, «скрытые»
+  (`_ghosts`). Так бывает у ролика со вшитыми субтитрами исходника, с
+  выключенной галочкой «Субтитры» и после стёртого текста сцены. Без них
+  редактор такого ролика был пуст (04.12.2026), а в скрытой сцене можно всё то
+  же: вырезать слова, поставить фото, показать или написать текст.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from src.core.edl import (
     Broll,
     BrollAnim,
     CaptionBlock,
+    CaptionWord,
     Cut,
     Timeline,
     list_runs,
@@ -52,6 +58,10 @@ MIN_PIECE = 0.08
 MEDIA_MIN, MEDIA_MAX = 1.5, 2.5
 # Между своими картинками — зазор: две карточки разом рендерер не разводит.
 MEDIA_GAP = 0.3
+# Скрытая сцена — до стольких слов подряд; пауза длиннее `GHOST_GAP` или конец
+# фразы начинают новую. Мера та же, что у обычного блока субтитров.
+GHOST_WORDS = 4
+GHOST_GAP = 0.6
 
 
 class EditError(ValueError):
@@ -74,16 +84,57 @@ def _movable(block: CaptionBlock) -> bool:
     return not (block.quiet_register() and len(block.words) > BLOCK_POSTER_MAX_WORDS)
 
 
+def _ghosts(edl: EDL, tl: Timeline) -> list[list[int]]:
+    """Скрытые сцены: слова, которые в ролике звучат, а в блоки субтитров не входят.
+
+    Группа — номера слов подряд. Слово ВНУТРИ блока (между его первым и
+    последним) сюда не идёт, даже если в кадре не показано: его место в блоке,
+    и свой блок на нём нарушил бы порядок слов листа. Группы зависят только от
+    листа, поэтому имя сцены `w<первое слово>` одно и то же при показе и при
+    приёме правок.
+    """
+    covered: set[int] = set()
+    for block in edl.captions:
+        if block.words:
+            covered.update(range(block.words[0].word_idx, block.words[-1].word_idx + 1))
+    groups: list[list[int]] = []
+    current: list[int] = []
+    prev = None
+    for word in edl.words:
+        if word.idx in covered or tl.word_window(word) is None:
+            if current:
+                groups.append(current)
+                current = []
+            prev = None
+            continue
+        if current and prev is not None and (
+            len(current) >= GHOST_WORDS
+            or word.start - prev.end >= GHOST_GAP
+            or prev.text.rstrip()[-1:] in ".!?…"
+        ):
+            groups.append(current)
+            current = []
+        current.append(word.idx)
+        prev = word
+    if current:
+        groups.append(current)
+    return groups
+
+
 def scenes_of(edl: EDL, *, apply_cuts: bool) -> list[dict[str, Any]]:
     """Сцены ролика для редактора, по порядку. Времена — на таймлайне результата.
 
-    `i` — номер блока в листе: им сцена называется в правках. Блок, все слова
+    `i` — имя сцены в правках: номер блока в листе, а у скрытой сцены (речь
+    без текста в кадре, `hidden`) — `w<номер первого слова>`. Блок, все слова
     которого вырезаны нарезкой, сценой не становится — в ролике его нет.
     """
     tl = _timeline(edl, apply_cuts)
     by_idx = {w.idx: w for w in edl.words}
     out: list[dict[str, Any]] = []
-    for bi, block in enumerate(edl.captions):
+    entries: list[tuple[Any, CaptionBlock, bool]] = [(bi, block, False) for bi, block in enumerate(edl.captions)]
+    for group in _ghosts(edl, tl):
+        entries.append((f"w{group[0]}", CaptionBlock(words=[CaptionWord(word_idx=i) for i in group]), True))
+    for bi, block, hidden in entries:
         shown = []
         for cw in block.words:
             word = by_idx.get(cw.word_idx)
@@ -107,6 +158,8 @@ def scenes_of(edl: EDL, *, apply_cuts: bool) -> list[dict[str, Any]]:
                 "position": block.position,
                 "size": block.size,
                 "movable": _movable(block),
+                # Текста этой сцены в кадре нет: карточка показывает речь.
+                "hidden": hidden,
                 "media": (
                     {
                         # Слово, на котором картинка появляется, — подпись «На картинке».
@@ -118,6 +171,7 @@ def scenes_of(edl: EDL, *, apply_cuts: bool) -> list[dict[str, Any]]:
                 ),
             }
         )
+    out.sort(key=lambda scene: scene["start"])
     return out
 
 
@@ -192,8 +246,10 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
     """Правки редактора → новый лист. Исходный лист не меняется.
 
     `edits`: `{"scenes": {"<i>": {"text"?, "cut"?, "position"?, "size"?,
-    "media"?}}, "title"?}`; `media` — `{"op": "remove"}` или
-    `{"op": "set", "key": "<ключ файла>"}`.
+    "media"?, "show"?}}, "title"?}`; `media` — `{"op": "remove"}` или
+    `{"op": "set", "key": "<ключ файла>"}`. `show` понимает только скрытая
+    сцена (`w<слово>`): её текст встаёт в кадр блоком — как звучит или каким
+    его написали в `text`.
 
     Возвращает лист и новое значение «нарезка применяется»: вырезанное слово
     включает нарезку и у ролика, собранного без неё, — тогда режется ТОЛЬКО
@@ -212,15 +268,25 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
     tl = _timeline(new, apply_cuts)
     dropped: set[int] = set()
     custom: list[Broll] = []
+    ghosts = {f"w{group[0]}": group for group in _ghosts(new, tl)}
+    # Скрытые сцены, которым человек дал текст: встанут в лист блоками.
+    born: list[CaptionBlock] = []
 
     for raw_i, change in scenes.items():
-        try:
-            bi = int(raw_i)
-        except (TypeError, ValueError):
-            raise EditError("edit_bad", f"сцена {raw_i!r}") from None
-        if not (0 <= bi < len(new.captions)) or not isinstance(change, dict):
+        if not isinstance(change, dict):
             raise EditError("edit_bad", f"сцена {raw_i!r}")
-        block = new.captions[bi]
+        ghost = ghosts.get(raw_i) if isinstance(raw_i, str) else None
+        if ghost is not None:
+            bi: Any = raw_i
+            block = CaptionBlock(words=[CaptionWord(word_idx=i) for i in ghost])
+        else:
+            try:
+                bi = int(raw_i)
+            except (TypeError, ValueError):
+                raise EditError("edit_bad", f"сцена {raw_i!r}") from None
+            if not (0 <= bi < len(new.captions)):
+                raise EditError("edit_bad", f"сцена {raw_i!r}")
+            block = new.captions[bi]
         ids = [cw.word_idx for cw in block.words]
 
         cut = change.get("cut") or []
@@ -232,6 +298,7 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
         # Слова, которых нет в ролике (попали под нарезку), текстом не правятся.
         live = [cw for cw in left if cw.word_idx in by_idx and tl.word_window(by_idx[cw.word_idx])]
 
+        tokens: list[str] | None = None
         if change.get("text") is not None:
             tokens = _tokens(change["text"], MAX_SCENE_TEXT)
             if not tokens:
@@ -245,6 +312,8 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
                 keep = {cw.word_idx for cw in slots}
                 left = [cw for cw in left if cw.word_idx in keep]
         block.words = left
+        if ghost is not None and block.words and (tokens or (tokens is None and change.get("show") is True)):
+            born.append(block)
 
         place = change.get("position")
         if place is not None:
@@ -297,6 +366,8 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
             else:
                 block.quiet = False
     new.captions = [b for b in new.captions if b.words]
+    if born:
+        new.captions = sorted(new.captions + born, key=lambda b: b.words[0].word_idx)
     for run in list_runs(new.captions):
         if len(run) < LIST_MIN_ITEMS:
             # Список из одного пункта списком не бывает — пункт играет плакатом.

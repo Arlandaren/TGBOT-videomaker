@@ -421,3 +421,19 @@ async def test_a_version_whose_original_is_gone_is_not_offered_the_editor(stand,
     monkeypatch.setattr(mod, "_live_progress", no_live)
     body = await (await client.get("/api/jobs", headers=auth())).json()
     assert body["jobs"][0]["editable"] is False
+
+
+async def test_a_reel_without_its_own_captions_opens_with_scenes_over_its_speech(stand):
+    """Вшитые субтитры исходника: блоков в листе нет, а редактор был пуст (04.12.2026)."""
+    client, log = stand
+    bare = base_edl(captions=[], source_captions=True)
+    log.jobs[JOB_ID] = done_job(edl=json.loads(bare.model_dump_json()))
+    body = await (await client.get(f"/api/jobs/{JOB_ID}/scenes", headers=auth())).json()
+    assert [(s["i"], s["hidden"]) for s in body["scenes"]] == [("w0", True), ("w4", True), ("w8", True)]
+
+    edits = {"scenes": {"w0": {"show": True}, "w4": {"cut": [5]}}}
+    r = await client.post(f"/api/jobs/{JOB_ID}/edit", json={"edits": edits}, headers=auth())
+    assert r.status == 200, await r.text()
+    made = log.created[0]["edl"]
+    assert [[cw["word_idx"] for cw in b["words"]] for b in made["captions"]] == [[0, 1, 2, 3]]
+    assert len(made["cuts"]) == 2

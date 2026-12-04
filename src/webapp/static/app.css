@@ -1002,6 +1002,8 @@ html.is-editor .screens { padding-left: 0; padding-right: 0; }
 :root[data-theme="light"] .ed-seg { background: rgb(0 0 0 / 18%); }
 .ed-seg.is-active { background: var(--text); }
 .ed-seg.is-gone { opacity: 0.35; }
+/* Речь без текста в кадре: отрезок тоньше обычной сцены. */
+.ed-seg.is-hidden { top: 13px; height: 2px; }
 .ed-knob {
   position: absolute; top: 7px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
   background: var(--text); box-shadow: 0 0 0 3px var(--bg);

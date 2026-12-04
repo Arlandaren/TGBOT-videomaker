@@ -274,3 +274,87 @@ def test_cut_lists_must_hold_word_numbers(cut):
     with pytest.raises(EditError) as err:
         apply_edits(edl9(), {"scenes": {"0": {"cut": cut}}}, apply_cuts=True)
     assert err.value.code == "edit_bad"
+
+
+# ------------------------------------------------------------------ скрытые сцены
+
+
+def bare9(**kw):
+    """Тот же ролик без своих субтитров: вшитые в исходник или галочка выключена."""
+    return edl9(captions=[], source_captions=True, **kw)
+
+
+def test_a_reel_without_captions_still_has_scenes_over_all_its_speech():
+    """Редактор такого ролика был пуст: «нет сцен с текстом» (04.12.2026)."""
+    scenes = scenes_of(bare9(), apply_cuts=True)
+    assert [w["idx"] for s in scenes for w in s["words"]] == list(range(9))
+    assert all(s["hidden"] for s in scenes)
+    assert [s["i"] for s in scenes] == ["w0", "w4", "w8"]
+    assert scenes[1]["start"] == pytest.approx(2.0)
+    # У ролика с субтитрами скрытых сцен нет, а обычные так и помечены.
+    assert [s["hidden"] for s in scenes_of(edl9(), apply_cuts=True)] == [False, False, False]
+
+
+def test_a_pause_or_the_end_of_a_phrase_starts_a_new_hidden_scene():
+    ws = words(6)
+    ws[1].text = "конец."
+    ws[3].end, ws[4].start = 1.6, 2.25  # пауза 0.65 с после слова 3
+    scenes = scenes_of(bare9(words=ws), apply_cuts=True)
+    assert [[w["idx"] for w in s["words"]] for s in scenes] == [[0, 1], [2, 3], [4, 5]]
+
+
+def test_a_hidden_scene_can_show_its_speech_as_text():
+    edl = bare9()
+    new, _ = apply_edits(edl, {"scenes": {"w4": {"show": True, "position": "bottom", "size": "l"}}}, apply_cuts=True)
+    assert [[cw.word_idx for cw in b.words] for b in new.captions] == [[4, 5, 6, 7]]
+    assert new.captions[0].position == "bottom" and new.captions[0].size == "l"
+    assert changed(edl, new)
+    # Показанная сцена — обычная, остальная речь по-прежнему скрытая.
+    assert [(s["i"], s["hidden"]) for s in scenes_of(new, apply_cuts=True)] == [("w0", True), (0, False), ("w8", True)]
+
+
+def test_text_written_into_a_hidden_scene_goes_into_the_frame():
+    new, _ = apply_edits(bare9(), {"scenes": {"w0": {"text": "Привет друзья"}, "w8": {"text": "Пока"}}}, apply_cuts=True)
+    assert [[cw.word_idx for cw in b.words] for b in new.captions] == [[0, 3], [8]]
+    assert [new.words[i].text for i in (0, 3, 8)] == ["Привет", "друзья", "Пока"]
+
+
+def test_a_hidden_scene_left_alone_or_emptied_adds_no_text():
+    edl = bare9()
+    for change in ({"size": "l"}, {"text": ""}, {"show": False}):
+        new, _ = apply_edits(edl, {"scenes": {"w0": change}}, apply_cuts=True)
+        assert new.captions == []
+
+
+def test_words_can_be_cut_from_a_hidden_scene_and_a_picture_put_on_it():
+    edl = bare9(cuts=[Cut(src_in=0.0, src_out=4.9, reason="keep")])
+    new, cut_on = apply_edits(
+        edl, {"scenes": {"w0": {"cut": [1]}, "w4": {"media": {"op": "set", "key": "edit-media/1/a.jpg"}}}}, apply_cuts=True
+    )
+    assert cut_on and new.captions == []
+    assert new.out_duration == pytest.approx(4.4)
+    assert [(b.word_idx, b.asset_key) for b in new.broll] == [(4, "edit-media/1/a.jpg")]
+    # Слова чужой сцены вырезать нельзя и здесь.
+    with pytest.raises(EditError):
+        apply_edits(edl, {"scenes": {"w0": {"cut": [5]}}}, apply_cuts=True)
+
+
+def test_an_unknown_hidden_scene_is_refused():
+    with pytest.raises(EditError) as err:
+        apply_edits(bare9(), {"scenes": {"w1": {"show": True}}}, apply_cuts=True)
+    assert err.value.code == "edit_bad"
+
+
+def test_a_scene_whose_text_was_erased_comes_back_as_a_hidden_one():
+    erased, _ = apply_edits(edl9(), {"scenes": {"1": {"text": ""}}}, apply_cuts=True)
+    scenes = scenes_of(erased, apply_cuts=True)
+    assert [(s["i"], s["hidden"]) for s in scenes] == [(0, False), ("w3", True), (1, False)]
+    back, _ = apply_edits(erased, {"scenes": {"w3": {"show": True}}}, apply_cuts=True)
+    assert [[cw.word_idx for cw in b.words] for b in back.captions] == [[0, 1, 2], [3, 4, 5], [6, 7, 8]]
+
+
+def test_a_reel_with_shown_hidden_scenes_still_builds_a_plan():
+    from src.core.edl import validate_edl
+
+    new, _ = apply_edits(bare9(), {"scenes": {"w0": {"text": "Раз два"}, "w4": {"show": True}}}, apply_cuts=True)
+    assert validate_edl(new) == []

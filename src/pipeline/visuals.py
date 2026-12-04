@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -937,6 +938,66 @@ def sticker_table() -> str:
     return "\n".join(", ".join(cells[k : k + 6]) for k in range(0, len(cells), 6))
 
 
+# --------------------------------------------------------------------------- мера
+#
+# Правила листа (`core/overlay_models.py`) говорят, что кадр ВЫДЕРЖИТ; мера —
+# сколько расстановщик СТАВИТ. Владелец 04.12.2026 на живом ролике (10 элементов
+# и сцена на 48 с): «местами ненужные стикеры и картинки», «вырезает кадр
+# слишком часто». Правила не тронуты, чтобы сохранённые листы перерендеривались
+# как были; новые листы прореживает `tasteful`.
+TASTE_WINDOW = 8.0  # не чаще одного элемента на столько секунд ролика
+TASTE_MAX = 6  # элементов на ролик
+TASTE_GAP = 3.0  # между входами двух элементов, с
+TASTE_DECOR_MAX = 2  # россыпей знаков на ролик
+TASTE_SCENE_MAX = 1  # сцен на ролик: сцена забирает кадр у говорящего
+_TASTE_ORDER = {"chip": 0, "sticker": 1, "decor": 2}
+
+
+def taste_cap(duration: float) -> int:
+    """Сколько элементов расстановщик ставит в ролик такой длины."""
+    return min(TASTE_MAX, overlay_cap(duration), max(0, math.ceil(duration / TASTE_WINDOW)))
+
+
+def tasteful(sheet: Visuals, edl: EDL) -> Visuals:
+    """Лист, прореженный до меры: числа остаются первыми, декор — последним.
+
+    Вход уже чист по правилам (`sanitize_visuals`); здесь только убавляется,
+    поэтому результат правилам тоже отвечает. Переходы не трогаются.
+    """
+    window_of = window_of_edl(edl)
+    cap = taste_cap(edl.timeline().duration)
+    pool = sorted(
+        (
+            (_TASTE_ORDER.get(o.kind, 9), window[0], i, o)
+            for i, o in enumerate(sheet.overlays)
+            if (window := window_of(o.word_idx)) is not None
+        ),
+        key=lambda c: c[:3],
+    )
+    kept: list[tuple[float, int, Overlay]] = []
+    decor = 0
+    for _, start, i, overlay in pool:
+        if len(kept) >= cap:
+            break
+        if overlay.kind == "decor" and decor >= TASTE_DECOR_MAX:
+            continue
+        if any(abs(start - other) < TASTE_GAP - 1e-6 for other, _, _ in kept):
+            continue
+        kept.append((start, i, overlay))
+        decor += overlay.kind == "decor"
+    kept.sort(key=lambda c: c[:2])
+    if len(kept) == len(sheet.overlays) and len(sheet.scenes) <= TASTE_SCENE_MAX:
+        return sheet
+    return _number_seeds(
+        sheet.model_copy(
+            update={
+                "overlays": [o for _, _, o in kept],
+                "scenes": list(sheet.scenes[:TASTE_SCENE_MAX]),
+            }
+        )
+    )
+
+
 def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
     """Значения для `plan_visuals.md`: потолки этого ролика, занятые места, транскрипт."""
     cfg = cfg or default_settings
@@ -944,10 +1005,11 @@ def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
     scenes = scene_cap(duration, split=getattr(edl, "split_until", None) is not None)
     if duration < SCENE_HEAD + SCENE_MIN + SCENE_TAIL:
         scenes = 0  # сцене физически негде встать: голова, минимум и хвост длиннее ролика
+    scenes = min(scenes, TASTE_SCENE_MAX)
     return {
         "language": getattr(cfg, "whisper_language", "") or "auto",
         "duration": f"{duration:.1f}",
-        "max_overlays": str(overlay_cap(duration)),
+        "max_overlays": str(taste_cap(duration)),
         "max_scenes": str(scenes),
         "busy": _busy_text(edl),
         "cut_words": ", ".join(str(idx) for idx, _ in cut_words(edl)) or "нет",
@@ -957,11 +1019,11 @@ def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
         "chip_text_max": str(CHIP_TEXT_MAX),
         "heading_max": str(SCENE_HEADING_MAX),
         "scene_items_max": str(SCENE_ITEMS_MAX),
-        "overlay_max": str(OVERLAY_MAX),
-        "overlay_window": f"{OVERLAY_WINDOW:g}",
-        "overlay_gap": f"{OVERLAY_MIN_GAP:g}",
+        "overlay_max": str(min(TASTE_MAX, OVERLAY_MAX)),
+        "overlay_window": f"{max(TASTE_WINDOW, OVERLAY_WINDOW):g}",
+        "overlay_gap": f"{max(TASTE_GAP, OVERLAY_MIN_GAP):g}",
         "overlay_visible": str(OVERLAY_MAX_VISIBLE),
-        "scene_max": str(SCENE_MAX),
+        "scene_max": str(min(TASTE_SCENE_MAX, SCENE_MAX)),
         "scene_window": f"{SCENE_WINDOW:g}",
         "scene_min": f"{SCENE_MIN:g}",
         "scene_max_len": f"{SCENE_MAX_LEN:g}",
@@ -1380,13 +1442,21 @@ async def plan_visuals(
             # Пустой лист модели тоже добирается расстановщиком: на проде
             # (20.11.2026) модель после повтора сдалась пустым ответом, и ролик
             # ушёл без графики вовсе, хотя цены и стикеры в речи были.
+            answered = sheet is not None
             sheet = fallback_visuals(edl)
+            if answered:
+                # Но режиссёр ролик ВИДЕЛ и поводов не нашёл: от словаря берём
+                # только числа — они факт. Стикеры и знаки по одному слову,
+                # расставленные поверх его «не нужно», и есть лишние картинки.
+                sheet = sheet.model_copy(
+                    update={"overlays": [o for o in sheet.overlays if o.kind == "chip"]}
+                )
         elif not sheet.transitions:
             # Модель расставила графику, а переходы оставила программе.
             sheet = sheet.model_copy(update={"transitions": fallback_transitions(edl)})
         # Последняя чистка — гарантия шага, а не недоверие к себе: что бы ни
         # случилось выше, наружу уходит лист, к которому у правил нет вопросов.
-        sheet = sanitize_visuals(sheet, edl)
+        sheet = tasteful(sanitize_visuals(sheet, edl), edl)
         # Рисуем ПОСЛЕ чистки: платить за картинку элемента, который правила
         # всё равно снимут, незачем.
         return await draw_stickers(sheet, cfg)

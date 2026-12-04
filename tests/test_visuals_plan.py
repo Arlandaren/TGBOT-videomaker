@@ -144,6 +144,11 @@ def sheet(*overlays: Overlay, scenes: list[Scene] | None = None) -> Visuals:
     return Visuals(overlays=list(overlays), scenes=scenes or [])
 
 
+def free(edl: EDL) -> Visuals:
+    """Что шаг отдаёт без модели: бесплатный расстановщик, прореженный до меры."""
+    return planner.tasteful(fallback_visuals(edl), edl)
+
+
 def texts(visuals: Visuals) -> list[str | None]:
     return [o.text for o in visuals.overlays if o.kind == "chip"]
 
@@ -976,8 +981,9 @@ def test_rendered_prompt_names_every_sticker_and_every_limit_of_the_reel():
     assert "{{" not in system and "{{" not in user
     for key, emoji in sticker_index().items():
         assert f"`{key}` {emoji}" in system
-    assert "Потолок элементов (`overlays`): 12" in user
-    assert "Потолок сцен (`scenes`): 2" in user
+    # Мера расстановщика (`TASTE_*`), а не потолок правил: 28 с — это 4 элемента и сцена.
+    assert "Потолок элементов (`overlays`): 4" in user
+    assert "Потолок сцен (`scenes`): 1" in user
     assert "слова 44–47 — вставка" in user and "слова 31–34 — список" in user
 
 
@@ -985,7 +991,7 @@ def test_prompt_states_the_honesty_rule_and_forbids_timecodes():
     system = load_prompt(VISUALS_PROMPT).system.lower()
     assert "таймкод" in system and "индекс" in system
     assert "правило честности" in system
-    assert "пустой ответ" in system
+    assert "нормальный ответ" in system, "пустой лист разрешён: лишний стикер хуже пустого места"
 
 
 def _prompt_example() -> tuple[EDL, dict[str, Any]]:
@@ -1122,6 +1128,25 @@ async def test_the_call_uses_the_prompt_file_the_schema_and_the_words_table():
     assert llm.usages[0].prompt == VISUALS_PROMPT and llm.usages[0].tier == VISUALS_TIER
 
 
+def test_taste_thins_a_valid_sheet_numbers_first_decor_last():
+    """Мера: не чаще элемента на 8 с, входы не ближе 3 с, декора не больше двух."""
+    edl = story()
+    full = sanitize_visuals(
+        sheet(
+            decor(0, "question"), sticker(4), chip(10, "9 500 000 ₽"), decor(14), chip(21, "11,5 млн"),
+            chip(26, "21%"), decor(30, "exclaim"), chip(36, "18%"), sticker(43), decor(50),
+        ),
+        edl,
+    )
+    got = planner.tasteful(full, edl)
+    assert validate_visuals(edl, got) == []
+    assert len(full.overlays) > len(got.overlays) == planner.taste_cap(edl.timeline().duration) == 4
+    assert [o.kind for o in got.overlays].count("chip") >= 3, "числа остаются первыми"
+    assert [o.kind for o in got.overlays].count("decor") <= planner.TASTE_DECOR_MAX
+    assert [o.seed for o in got.overlays] == list(range(len(got.overlays)))
+    assert planner.tasteful(got, edl) == got, "повторное прореживание лист не меняет"
+
+
 async def test_answer_over_the_caps_is_trimmed_without_a_retry():
     edl = story()
     answer = {
@@ -1150,13 +1175,15 @@ async def test_answer_over_the_caps_is_trimmed_without_a_retry():
     assert report["from_llm"] is True
     assert validate_visuals(edl, got) == []
     assert len(answer["overlays"]) == 11
-    assert len(got.overlays) == 7
-    assert len(got.scenes) == scene_cap(edl.timeline().duration) == 2
-    # Сцены заняли слова 6–13 и 36–42: плашки на 10 и 36 им уступили, остальные три остались.
-    assert texts(got) == ["3 года", "11,5 млн", "21%"]
-    # Из пяти стикеров уцелели три: остальные стояли на времени сцены.
-    assert [o.word_idx for o in got.overlays if o.kind == "sticker"] == [24, 29, 43]
-    assert "question" in [o.glyph for o in got.overlays]
+    # Правила пропустили бы 7 элементов и 2 сцены; мера оставляет не больше 4 и одну.
+    assert scene_cap(edl.timeline().duration) == 2
+    assert len(got.scenes) == planner.TASTE_SCENE_MAX == 1
+    assert 0 < len(got.overlays) <= planner.taste_cap(edl.timeline().duration) == 4
+    # Числа важнее стикеров: плашки вне сцен идут первыми.
+    assert set(texts(got)) - {None} <= {"3 года", "11,5 млн", "21%"}
+    assert [o.kind for o in got.overlays].count("chip") >= 2
+    starts = [window_of_edl(edl)(o.word_idx)[0] for o in got.overlays]
+    assert all(b - a >= planner.TASTE_GAP for a, b in zip(starts, starts[1:]))
 
 
 async def test_a_number_absent_from_the_transcript_is_dropped_and_the_rest_kept():
@@ -1206,7 +1233,7 @@ async def test_two_malformed_answers_fall_back_without_raising():
     got = await plan_visuals(edl, llm=llm, cfg=flag(), report=report)
     assert len(llm.fake.calls) == 2, "второй провал — фолбэк, не третья попытка"
     assert report["from_llm"] is False
-    assert got == fallback_visuals(edl)
+    assert got == free(edl)
     assert validate_visuals(edl, got) == [] and not got.empty
 
 
@@ -1231,18 +1258,22 @@ async def test_an_answer_with_nothing_usable_is_retried_with_the_rule_errors():
     report: dict[str, Any] = {}
     got = await plan_visuals(edl, llm=twice, cfg=flag(), report=report)
     assert len(twice.fake.calls) == 2 and report["from_llm"] is False
-    assert got == fallback_visuals(edl)
+    assert got == free(edl)
 
 
-async def test_an_empty_answer_is_filled_by_the_free_planner():
-    """Пустой лист модели добирается расстановщиком: ролик без графики — провал.
+async def test_an_empty_answer_is_filled_with_numbers_only():
+    """Пустой лист модели добирается ЧИСЛАМИ: ролик с ценами без плашек — провал.
 
     На проде модель после повтора сдалась пустым ответом, и ролик с ценами в
-    речи ушёл без единой плашки. Повтора за пустой ответ при этом нет.
+    речи ушёл без единой плашки. Но стикеры и знаки по словарю поверх её «не
+    нужно» не ставятся: это и есть «ненужные стикеры» (владелец, 04.12.2026).
+    Повтора за пустой ответ нет.
     """
     llm = client_with({"overlays": [], "scenes": []})
     got = await plan_visuals(story(), llm=llm, cfg=flag())
-    assert got == fallback_visuals(story()) and not got.empty
+    assert got.overlays and {o.kind for o in got.overlays} == {"chip"}
+    assert set(texts(got)) <= set(texts(fallback_visuals(story())))
+    assert got.transitions == fallback_visuals(story()).transitions
     assert len(llm.fake.calls) == 1
 
 
@@ -1251,7 +1282,7 @@ async def test_an_answer_lost_to_excess_only_is_not_retried():
     llm = client_with({"overlays": [], "scenes": [{"layout": "phone", "word_from": 50,
                                                   "word_to": 56}]})
     got = await plan_visuals(story(), llm=llm, cfg=flag())
-    assert got == fallback_visuals(story()) and len(llm.fake.calls) == 1
+    assert {o.kind for o in got.overlays} == {"chip"} and len(llm.fake.calls) == 1
 
 
 async def test_an_unknown_sticker_drops_only_itself():
@@ -1292,7 +1323,7 @@ async def test_provider_failure_falls_back_without_raising():
         llm = client_with(failure)
         report: dict[str, Any] = {}
         got = await plan_visuals(edl, llm=llm, cfg=flag(), report=report)
-        assert got == fallback_visuals(edl)
+        assert got == free(edl)
         assert report["from_llm"] is False and len(llm.fake.calls) == 1
 
 
@@ -1302,14 +1333,14 @@ async def test_truncated_answer_is_not_paid_for_twice():
     llm = LLMClient(cfg=llm_cfg(), provider=provider)
     got = await plan_visuals(story(), llm=llm, cfg=flag())
     assert len(provider.calls) == 1
-    assert got == fallback_visuals(story())
+    assert got == free(story())
 
 
 async def test_without_llm_or_with_the_flag_off_the_provider_is_never_called(
     monkeypatch: pytest.MonkeyPatch,
 ):
     edl = story()
-    expected = fallback_visuals(edl)
+    expected = free(edl)
 
     assert await plan_visuals(edl) == expected, "llm=None — бесплатный расстановщик"
     assert await plan_visuals(edl, llm=None, cfg=flag()) == expected

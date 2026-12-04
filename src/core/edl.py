@@ -24,7 +24,7 @@ from src.core.overlay_models import Visuals
 # Потолок b-roll: не чаще одной картинки на BROLL_WINDOW секунд и не больше
 # BROLL_MAX на ролик. Одна картинка на 8 с — это мельтешение: на 20-секундном
 # ролике их выходило три, и ролик переставал быть про говорящего.
-BROLL_WINDOW = 12.0
+BROLL_WINDOW = 20.0
 BROLL_MAX = 2
 # Сколько слов допустимо в одном блоке субтитров. Регистров ДВА (STYLE_PLAN
 # §1.4.1), и потолок у них разный.
@@ -305,6 +305,10 @@ class EDL(BaseModel):
     words: list[Word]  # заполняет Python, не LLM
     cuts: list[Cut]
     captions: list[CaptionBlock]
+    # В исходнике уже есть вшитые субтитры (ролик смонтирован до нас или снят с
+    # экрана) — свои поверх них не рисуем, `captions` пуст. Флаг лежит в листе:
+    # перерендер обязан дать то же видео и не требовать блоков на каждое слово.
+    source_captions: bool = False
     broll: list[Broll] = []
     sfx: list[Sfx] = []
     music: Music | None = None
@@ -618,7 +622,7 @@ def validate_edl(edl: EDL, *, strict_coverage: bool = True) -> list[str]:
     if any(b <= a for a, b in zip(flat, flat[1:])):
         errors.append("captions: порядок слов нарушен (индексы должны строго возрастать)")
 
-    if strict_coverage:
+    if strict_coverage and not edl.source_captions:
         expected = kept_word_indices(edl)
         missing = [i for i in expected if i not in set(flat)]
         extra = [i for i in flat if i not in set(expected)]

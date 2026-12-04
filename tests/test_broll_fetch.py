@@ -114,19 +114,29 @@ def test_ken_burns_direction_alternates_and_never_random():
     рендерере сломал бы инвариант 4, и перерендер того же листа давал бы другое
     видео.
     """
-    kept = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=8)])
+    kept = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=12)])
     assert [i.kb_dir for i in kept] == [-1, 1]
-    again = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=8)])
+    again = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=12)])
     assert [i.kb_dir for i in again] == [-1, 1]
 
 
-def test_fullscreen_duration_is_readable_but_not_long():
+def test_fullscreen_card_lasts_exactly_one_second():
+    """Вставка закрывает кадр: владелец 04.12.2026 — «нужно 1 сек только».
+
+    Что бы ни попросила модель, полный кадр живёт секунду.
+    """
     short, long = sanitize_items(
-        edl_for_broll(),
-        [raw(duration=0.8), raw(word_idx=8, duration=3.0)],
+        edl_for_broll(24),
+        [raw(duration=0.8), raw(word_idx=12, duration=3.0)],
     )
-    assert short.duration == FULLSCREEN_SECONDS[0]
-    assert long.duration == FULLSCREEN_SECONDS[1]
+    assert FULLSCREEN_SECONDS == (1.0, 1.0)
+    assert short.duration == long.duration == 1.0
+
+
+def test_cards_closer_than_the_window_are_thinned():
+    """Две вставки ближе 20 с — «кадр вырезается слишком часто»: остаётся первая."""
+    kept = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=8)])
+    assert [i.word_idx for i in kept] == [0]
 
 
 def test_flight_to_the_corner_gets_time_to_land():
@@ -220,6 +230,69 @@ async def test_without_a_generator_the_plan_is_not_even_asked(tmp_path):
     )
     got = await plan_and_fetch(edl, tmp_path / "нет.mp4", tmp_path, llm=NoCalls(), cfg=cfg)
     assert got == 0 and edl.broll == []
+
+
+# ------------------------------------------------------------------ чужие субтитры
+
+
+def _captioned_edl() -> EDL:
+    from src.core.edl import CaptionBlock, CaptionWord
+
+    edl = edl_for_broll(4)
+    edl.captions = [CaptionBlock(words=[CaptionWord(word_idx=w.idx) for w in edl.words])]
+    return edl
+
+
+@pytest.mark.parametrize("burned", [True, False])
+async def test_own_captions_are_not_drawn_over_burned_in_ones(tmp_path, monkeypatch, burned):
+    """Владелец, 04.12.2026: «субтитры рисуются поверх других субтитров».
+
+    Исходник был записью экрана с уже вшитыми субтитрами. Вызов, который и так
+    смотрит на кадры, говорит об этом флагом — свои блоки снимаются, а лист
+    остаётся годным для перерендера (покрытие слов блоками с него не требуют).
+    """
+    from src.core.edl import validate_edl
+    from src.pipeline import broll as broll_mod
+    from src.pipeline.broll import BrollPlan, ReelStyle
+
+    async def fake_plan(edl, src, work, **kw):
+        return BrollPlan([], ReelStyle(), [], burned_captions=burned)
+
+    monkeypatch.setattr(broll_mod, "plan_broll", fake_plan)
+    monkeypatch.setattr(broll_mod.imagegen, "ready", lambda cfg: True)
+    edl = _captioned_edl()
+    assert validate_edl(edl) == []
+
+    await plan_and_fetch(edl, tmp_path / "нет.mp4", tmp_path, llm=None, cfg=cfg_without_env())
+
+    assert edl.source_captions is burned
+    assert bool(edl.captions) is not burned
+    assert validate_edl(edl) == []
+    again = EDL.model_validate(edl.model_dump(mode="json"))
+    assert again.source_captions is burned and validate_edl(again) == []
+
+
+def test_a_sheet_without_blocks_is_invalid_unless_the_source_has_captions():
+    edl = _captioned_edl()
+    edl.captions = []
+    assert any("не попали ни в один блок" in e for e in validate_edl_of(edl))
+    edl.source_captions = True
+    assert validate_edl_of(edl) == []
+
+
+def validate_edl_of(edl: EDL) -> list[str]:
+    from src.core.edl import validate_edl
+
+    return validate_edl(edl)
+
+
+def test_the_schema_and_the_prompt_ask_about_burned_in_captions():
+    from src.llm.client import load_prompt
+    from src.llm.schemas import BROLL_SCHEMA
+
+    assert BROLL_SCHEMA["properties"]["burned_captions"]["type"] == "boolean"
+    assert "burned_captions" not in BROLL_SCHEMA["required"], "модель без схемы может его не вернуть"
+    assert "burned_captions" in load_prompt("plan_broll").system
 
 
 # ------------------------------------------------------------------ листы времён стока

@@ -139,9 +139,9 @@ def inset_floor_seconds(fps: int) -> float:
 
 
 # Длительность вставки: (минимум, максимум) в секундах, по типу подачи.
-# Полный кадр меньше 1.5 с не успевает прочитаться, дольше 2.5 — зритель теряет
-# говорящего.
-FULLSCREEN_SECONDS = (1.5, 2.5)
+# Вставка закрывает кадр, поэтому живёт ровно секунду: владелец 04.12.2026 —
+# «вырезает кадр слишком часто, нужно 1 сек только» (было 1.5-2.5 с).
+FULLSCREEN_SECONDS = (1.0, 1.0)
 INSET_SECONDS = (math.ceil(max(inset_floor_seconds(f) for f in FPS_RANGE) * 10) / 10, 3.0)
 
 # Слова, которые нечем проиллюстрировать. Правило «только конкретные референты»
@@ -264,6 +264,8 @@ class BrollPlan:
     items: list[Broll]
     style: ReelStyle
     frames: list[bytes]
+    # На кадрах исходника уже есть вшитые субтитры (`EDL.source_captions`).
+    burned_captions: bool = False
 
 
 # --------------------------------------------------------------------------- кадры
@@ -437,7 +439,7 @@ async def plan_broll(
              len(result.data.get("items") or []), len(items), cap)
     if style:
         log.info("стиль ролика: %s", style.hint())
-    return BrollPlan(items, style, images)
+    return BrollPlan(items, style, images, burned_captions=result.data.get("burned_captions") is True)
 
 
 # --------------------------------------------------------------------------- картинки
@@ -767,6 +769,12 @@ async def plan_and_fetch(
         edl.broll = []
         return 0
     plan = await plan_broll(edl, src, work, llm=llm, info=info, cfg=cfg)
+    if plan.burned_captions and edl.captions:
+        # Свои субтитры легли бы поверх чужих: каша из двух текстов хуже, чем
+        # ролик с одними авторскими.
+        log.info("в исходнике уже есть субтитры — свои не рисуем (%d блоков снято)", len(edl.captions))
+        edl.captions = []
+        edl.source_captions = True
     items = plan.items
     if not items:
         edl.broll = []

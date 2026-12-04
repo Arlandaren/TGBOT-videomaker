@@ -329,7 +329,8 @@ async def test_images_dropped_for_text_only_provider():
     c, p = client([result_of({"items": []})], supports_schema=True)
     p.supports_images = False
     await c.complete("plan_broll",
-                     {"language": "ru", "duration": "10", "max_items": "1", "words_table": "0 раз"},
+                     {"language": "ru", "duration": "10", "max_items": "1", "words_table": "0 раз",
+                      "brief": "нет"},
                      SCHEMAS["plan_broll"], "vision", images=[b"jpegbytes"])
     assert p.calls[0]["images"] == []
 

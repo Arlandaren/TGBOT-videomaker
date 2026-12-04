@@ -297,6 +297,38 @@ class Music(BaseModel):
     duck_db: float = -12.0
 
 
+class Focus(BaseModel):
+    """Главный предмет ролика: как его назвать и где он звучит."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    words: list[int] = []
+
+
+class Brief(BaseModel):
+    """Замысел режиссёра: о чём ролик и что в нём главное.
+
+    Пишет его `direct` первым делом, до блоков: по нему он сам выбирает главные
+    слова субтитров, а следующие вызовы (графика, вставки) получают его текстом
+    и ставят стикер и картинку на главный предмет, а не на первое попавшееся
+    существительное.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    topic: str = ""
+    focus: list[Focus] = []
+
+    def as_prompt(self) -> str:
+        """Замысел строкой для промптов графики и вставок."""
+        lines = [f"тема — {self.topic}" if self.topic else "тема не названа"]
+        for n, item in enumerate(self.focus, 1):
+            where = ", ".join(str(i) for i in item.words) or "не названы"
+            lines.append(f"{n}. {item.name} (слова: {where})")
+        return "\n".join(lines)
+
+
 class EDL(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -340,6 +372,9 @@ class EDL(BaseModel):
     # или с темой, которая титра не просит. Такой лист обязан рендериться ровно
     # как раньше, и рендерится: нет текста — нет блока.
     title: str | None = None
+    # Замысел режиссёра (`Brief`). `None` — лист собран без LLM или до появления
+    # поля: графика и вставки тогда определяют тему сами.
+    brief: Brief | None = None
     # Режим «Два видео»: до этой секунды ВЫХОДНОГО таймлайна кадр поделён —
     # сверху второе видео пользователя, снизу говорящий, — после неё нижнее
     # раскрыто на весь экран. В листе по той же причине, что и `title`:

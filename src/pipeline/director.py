@@ -30,6 +30,8 @@ from src.core.edl import (
     BLOCK_POSTER_MAX_WORDS,
     BLOCK_QUIET_MIN_WORDS,
     EDL,
+    Brief,
+    Focus,
     LIST_ITEM_MAX_WORDS,
     LIST_MAX,
     LIST_MAX_ITEMS,
@@ -796,7 +798,39 @@ def edl_from_plan(
         cuts=cuts,
         captions=captions,
         preset=preset or cfg.default_preset,
+        brief=brief_from_plan(plan.get("brief"), known),
     )
+
+
+# Замысел — подсказка, а не данные ролика: длинное режется, лишнее выпадает.
+BRIEF_TOPIC_MAX = 200
+BRIEF_NAME_MAX = 60
+BRIEF_FOCUS_MAX = 3
+BRIEF_WORDS_MAX = 12
+
+
+def brief_from_plan(raw: Any, known: set[int]) -> Brief | None:
+    """Замысел из ответа модели. Кривой замысел лист не роняет — его просто нет."""
+    if not isinstance(raw, dict):
+        return None
+    topic = " ".join(str(raw.get("topic") or "").split())[:BRIEF_TOPIC_MAX]
+    focus: list[Focus] = []
+    for item in raw.get("focus") or []:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())[:BRIEF_NAME_MAX]
+        if not name:
+            continue
+        idxs = sorted({
+            i for i in item.get("words") or []
+            if isinstance(i, int) and not isinstance(i, bool) and i in known
+        })
+        focus.append(Focus(name=name, words=idxs[:BRIEF_WORDS_MAX]))
+        if len(focus) == BRIEF_FOCUS_MAX:
+            break
+    if not topic and not focus:
+        return None
+    return Brief(topic=topic, focus=focus)
 
 
 def space_out_tricks(captions: list[CaptionBlock]) -> None:
@@ -1243,6 +1277,8 @@ async def direct(
                 len(edl.captions),
                 sum(1 for c in edl.cuts if not c.kept),
             )
+            if edl.brief is not None:
+                log.info("режиссёр: замысел — %s", edl.brief.as_prompt().replace("\n", "; "))
             if report is not None:
                 report["from_llm"] = True
             # Валидируется лист модели как есть (ошибки уходят ей на ретрай), а

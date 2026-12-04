@@ -416,6 +416,8 @@ async def plan_broll(
         "duration": f"{edl.out_duration:.1f}",
         "max_items": str(cap),
         "words_table": words_table(edl.words),
+        "brief": edl.brief.as_prompt() if edl.brief is not None
+        else "нет — определи тему и главный предмет сам",
     }
     try:
         result = await llm.complete(

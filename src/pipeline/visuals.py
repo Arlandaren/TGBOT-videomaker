@@ -1031,6 +1031,12 @@ def _rare_transitions(transitions: Sequence[Transition], edl: EDL) -> list[Trans
     return [t for _, _, t in sorted(kept, key=lambda c: c[:2])]
 
 
+def brief_text(edl: EDL) -> str:
+    """Замысел режиссёра для промптов графики и вставок."""
+    brief = getattr(edl, "brief", None)
+    return brief.as_prompt() if brief is not None else "нет — определи тему и главный предмет сам"
+
+
 def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
     """Значения для `plan_visuals.md`: потолки этого ролика, занятые места, транскрипт."""
     cfg = cfg or default_settings
@@ -1047,6 +1053,7 @@ def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
         "busy": _busy_text(edl),
         "cut_words": ", ".join(str(idx) for idx, _ in cut_words(edl)) or "нет",
         "words_table": timed_words_table(edl),
+        "brief": brief_text(edl),
         # Ниже — постоянные: они одинаковы между роликами и стоят в системной
         # части промпта, поэтому кеш системной части от них не страдает.
         "chip_text_max": str(CHIP_TEXT_MAX),

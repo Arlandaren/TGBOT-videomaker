@@ -25,6 +25,33 @@ DIRECT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "required": ["blocks", "drop_words", "hook_end_word"],
     "properties": {
+        # Первым в схеме намеренно: модель пишет поля по порядку, и блоки с
+        # акцентами она выбирает, уже назвав тему. В `required` его нет: лист
+        # без замысла — рабочий лист, ретрая он не стоит.
+        "brief": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["topic", "focus"],
+            "description": (
+                "Замысел: о чём ролик и 1-3 его главных предмета. Заполняется "
+                "первым, по нему выбираются главные слова блоков."
+            ),
+            "properties": {
+                "topic": {"type": "string"},
+                "focus": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["name", "words"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "words": {"type": "array", "items": {"type": "integer"}},
+                        },
+                    },
+                },
+            },
+        },
         "hook_end_word": {
             "type": ["integer", "null"],
             "description": (

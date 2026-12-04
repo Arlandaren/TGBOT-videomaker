@@ -873,3 +873,64 @@ def test_local_recognition_runs_one_at_a_time():
     with asr_mod._LOCAL_ASR_LOCK:
         with asr_mod._LOCAL_ASR_LOCK:
             pass
+
+
+# ------------------------------------------------------------------ начало слова по звуку
+# ТЗ Cliply 1.0, P0: субтитр появляется вместе со звуком, отклонение до 100 мс.
+
+
+def test_a_late_word_start_moves_back_to_the_sound(tmp_path):
+    """Метка распознавателя опоздала на 0.25 с — слово встаёт на начало звука."""
+    from src.core.edl import Word
+    from src.pipeline.asr import snap_word_onsets
+
+    wav = _wav(tmp_path / "a.wav", [(0.0, 0.5), (1.5, 2.5)])
+    words = [
+        Word(idx=0, text="раз", start=0.0, end=0.5),
+        Word(idx=1, text="два", start=1.75, end=2.1),
+        Word(idx=2, text="три", start=2.1, end=2.5),
+    ]
+    assert snap_word_onsets(words, wav) == 1
+    assert words[1].start == pytest.approx(1.5, abs=0.03)
+    assert (words[2].start, words[2].end) == (2.1, 2.5)  # внутри фразы метки не трогаются
+
+
+def test_an_early_word_start_moves_forward_to_the_sound(tmp_path):
+    from src.core.edl import Word
+    from src.pipeline.asr import snap_word_onsets
+
+    wav = _wav(tmp_path / "a.wav", [(0.0, 0.5), (1.5, 2.5)])
+    words = [
+        Word(idx=0, text="раз", start=0.0, end=0.5),
+        Word(idx=1, text="два", start=1.38, end=2.5),
+    ]
+    assert snap_word_onsets(words, wav) == 1
+    assert words[1].start == pytest.approx(1.5, abs=0.03)
+
+
+def test_snap_never_reorders_or_steals_the_neighbours_sound(tmp_path):
+    from src.core.edl import Word
+    from src.pipeline.asr import snap_word_onsets
+
+    wav = _wav(tmp_path / "a.wav", [(0.0, 0.5), (1.5, 2.5)])
+    words = [
+        Word(idx=0, text="раз", start=0.0, end=1.6),  # растянуто на паузу и на чужой звук
+        Word(idx=1, text="два", start=1.8, end=2.0),  # вход в речь ближе к нему, но занят
+        Word(idx=2, text="три", start=2.0, end=2.5),
+    ]
+    snap_word_onsets(words, wav)
+    for a, b in pairwise(words):
+        assert a.end <= b.start + 1e-6 and a.end > a.start
+    assert words[1].start == 1.8
+
+
+def test_snap_leaves_far_and_flat_recordings_alone(tmp_path):
+    from src.core.edl import Word
+    from src.pipeline.asr import snap_word_onsets
+
+    wav = _wav(tmp_path / "a.wav", [(0.0, 0.5), (1.5, 2.5)])
+    far = [Word(idx=0, text="раз", start=0.0, end=0.5), Word(idx=1, text="два", start=2.1, end=2.5)]
+    assert snap_word_onsets(far, wav) == 0  # 0.6 с до входа в речь — это не его звук
+    flat = _wav(tmp_path / "b.wav", [(0.0, 2.5)])
+    assert snap_word_onsets([Word(idx=0, text="раз", start=0.7, end=1.0)], flat) == 0
+    assert snap_word_onsets([Word(idx=0, text="раз", start=0.7, end=1.0)], tmp_path / "нет.wav") == 0

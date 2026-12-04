@@ -494,7 +494,7 @@ async def process_video(
             # в лист: перерендер соберёт ровно эту склейку.
             edl.split_until = choose_split_until(
                 top_seconds, out_duration,
-                block_windows(edl, apply_cuts=cut_pauses, cfg=cfg),
+                block_windows(edl, apply_cuts=cut_pauses, cfg=cfg, preset=style),
             )
         if edl.split_until is not None:
             staged = await asyncio.to_thread(

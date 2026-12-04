@@ -2222,7 +2222,10 @@ def test_a_block_stays_after_its_last_word_and_the_next_one_waits():
     # Пауза длиннее `sub_hold` — ждать нечего.
     assert held_start(3.0, 5.0, 2.0, conf) == 3.0
     # Короткий блок не появляется после того, как его договорили.
-    assert held_start(2.0, 2.3, 2.0, conf) == pytest.approx(2.15)
+    long_hold = conf.model_copy(update={"sub_hold": 0.35})
+    assert held_start(2.0, 2.3, 2.0, long_hold) == pytest.approx(2.15)
+    # ТЗ Cliply 1.0, P0: блок не отстаёт от своих слов больше чем на 100 мс.
+    assert conf.sub_hold <= 0.1
     # Первый блок ролика и выключенное удержание — как раньше.
     assert held_start(2.0, 4.0, None, conf) == 2.0
     assert held_start(2.0, 4.0, 2.0, conf.model_copy(update={"sub_hold": 0.0})) == 2.0
@@ -2242,3 +2245,28 @@ def test_spotlight_sets_the_accent_word_alone_and_in_capitals():
     assert [[w.text for w in line] for line in spot.blocks[0].lines] == [["сл0"], ["СЛ1"], ["сл2"]]
     other = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=load_preset("slant"))
     assert "сл1" in [w.text for w in other.blocks[0].words]
+
+
+# ------------------------------------------------------------------ опережение проявления
+# ТЗ Cliply 1.0, P0: субтитр появляется вместе со звуком (±100 мс).
+
+
+def test_a_slow_reveal_starts_ahead_of_the_sound():
+    """Слово Spotlight проявляется 0.26 с: начни оно в момент звука, читалось бы
+    позже речи. Проявление стартует раньше на `word_lead_ms`; темы без
+    опережения стоят как стояли."""
+    from src.core.render_plan import REVEAL_LEAD_MAX, block_windows, reveal_lead
+
+    spot, pulse = load_preset("spotlight"), load_preset("pulse")
+    lead = reveal_lead(spot)
+    assert 0.05 <= lead <= REVEAL_LEAD_MAX and reveal_lead(pulse) == 0.0
+    edl = sample_edl(captions=[CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(3)])])
+    led = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=spot)
+    plain = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=pulse)
+    for early, on_time in zip(led.blocks[0].words, plain.blocks[0].words):
+        assert early.start == pytest.approx(max(0.0, on_time.start - lead), abs=1e-3)
+        assert early.start <= early.end
+    assert led.blocks[0].start == pytest.approx(max(0.0, plain.blocks[0].start - lead), abs=1e-3)
+    # Окна блоков, которые считают до плана, сдвинуты так же.
+    assert block_windows(edl, apply_cuts=False, cfg=cfg(), preset=spot)[0][0] == pytest.approx(
+        led.blocks[0].start, abs=1e-3)

@@ -399,6 +399,69 @@ def trim_word_silence(words: list[Word], wav: Path) -> int:
     return changed
 
 
+# ------------------------------------------------------------------ начало слова по звуку
+
+# Субтитр обязан появиться вместе со звуком (ТЗ Cliply 1.0, P0: отклонение не
+# больше 100 мс). Whisper — и API, и локальный — ставит начало слова после паузы
+# неточно: на шести роликах прода 04.12.2026 у 28 % таких слов метка позже звука
+# больше чем на 100 мс (до +300), у 9 % — раньше. Обрезка (`trim_word_silence`)
+# двигает границу только внутрь слова и опоздавшее начало не лечит.
+#
+# Здесь начало слова ставится на фактическое начало речи по той же огибающей:
+# это выравнивание по готовой дорожке там, где оно проверяемо, — на входе в
+# речь после тишины. Внутри слитной фразы энергия границ слов не показывает, и
+# метки распознавателя остаются как есть.
+_SNAP_QUIET = 0.20  # столько тишины перед звуком — это начало речи, а не слог
+_SNAP_REACH = 0.40  # дальше метку не двигаем: это уже другое слово или шум
+_SNAP_MIN = 0.03  # меньшую поправку не видно: полтора кадра огибающей
+
+
+def speech_onsets(mask: np.ndarray, hop: float) -> np.ndarray:
+    """Моменты, где после тишины `_SNAP_QUIET` начинается речь, с."""
+    quiet = max(1, round(_SNAP_QUIET / hop))
+    loud = np.nonzero(mask)[0]
+    out = [
+        i * hop for i in loud
+        if not mask[max(0, i - quiet):i].any() and (i >= quiet or i == loud[0])
+    ]
+    return np.asarray(out, dtype=np.float64)
+
+
+def snap_word_onsets(words: list[Word], wav: Path) -> int:
+    """Поставить начало слова на начало его звука. Правит список на месте.
+
+    Возвращает число сдвинутых слов. Сдвиг — в обе стороны, но не раньше конца
+    предыдущего слова и не позже собственного конца: порядок слов не меняется.
+    """
+    env = _envelope(wav)
+    if env is None or not words:
+        return 0
+    db, hop = env
+    floor, speech = np.percentile(db, [_TRIM_FLOOR_Q, _TRIM_SPEECH_Q])
+    if speech - floor < _TRIM_MIN_RANGE_DB:
+        return 0  # тишины на записи нет — входов в речь не видно
+    threshold = min(float(floor + _TRIM_MIX * (speech - floor)), _TRIM_MAX_DB)
+    onsets = speech_onsets(_loud_mask(db, threshold), hop)
+    if len(onsets) == 0:
+        return 0
+
+    changed = 0
+    for k, w in enumerate(words):
+        at = float(onsets[int(np.abs(onsets - w.start).argmin())])
+        shift = at - w.start
+        if abs(shift) < _SNAP_MIN or abs(shift) > _SNAP_REACH:
+            continue
+        if k and at < words[k - 1].end:
+            continue  # этот звук уже отдан предыдущему слову
+        if k + 1 < len(words) and abs(words[k + 1].start - at) < abs(shift):
+            continue  # вход в речь ближе к следующему слову — он его
+        if at > w.end - _TRIM_MIN_WORD:
+            continue
+        w.start = round(at, 3)
+        changed += 1
+    return changed
+
+
 # ------------------------------------------------------------------ язык и галлюцинации
 
 # Whisper учили на видео с субтитрами, и на музыке, шуме и ЧУЖОМ языке он
@@ -1060,6 +1123,12 @@ def transcribe(
             result.meta["trimmed_words"] = trimmed
             if trimmed:
                 log.info("обрезано тишины на краях слов: %d слов из %d", trimmed, len(result.words))
+        if settings.asr_snap_word_onsets:
+            snapped = snap_word_onsets(result.words, wav)
+            result.meta["snapped_words"] = snapped
+            if snapped:
+                log.info("начало слова поставлено на начало звука: %d слов из %d",
+                         snapped, len(result.words))
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)

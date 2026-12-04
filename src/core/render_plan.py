@@ -855,6 +855,27 @@ def caption_rhythm(
     return out
 
 
+# Слово проявляется не мгновенно (`animation.word_in_ms`: размытие, подъём), и
+# если начать проявление в момент звука, читаемым оно становится на 0.1–0.2 с
+# позже речи. Поэтому тема может начать проявление раньше звука
+# (`animation.word_lead_ms`) — к началу звука слово уже наполовину на месте
+# (ТЗ Cliply 1.0, P0: субтитр расходится с речью не больше чем на 100 мс).
+# Потолок — чтобы слово не опережало речь заметно.
+REVEAL_LEAD_MAX = 0.12
+
+
+def reveal_lead(preset: Any) -> float:
+    """На сколько секунд раньше звука начинает проявляться слово темы."""
+    ms = float(getattr(getattr(preset, "animation", None), "word_lead_ms", 0) or 0)
+    return round(min(REVEAL_LEAD_MAX, max(0.0, ms) / 1000), 3)
+
+
+def led(window: tuple[float, float], lead: float) -> tuple[float, float]:
+    """Окно слова на выходном таймлайне, сдвинутое на опережение проявления."""
+    start = max(0.0, window[0] - lead)
+    return start, max(start, window[1] - lead)
+
+
 def held_start(start: float, speech_end: float, prev_end: float | None, cfg: Settings) -> float:
     """Начало блока с учётом того, что предыдущий обязан ДОСТОЯТЬ.
 
@@ -877,7 +898,8 @@ def held_start(start: float, speech_end: float, prev_end: float | None, cfg: Set
 
 
 def block_windows(
-    edl: EDL, *, apply_cuts: bool = True, cfg: Settings | None = None
+    edl: EDL, *, apply_cuts: bool = True, cfg: Settings | None = None,
+    preset: Preset | None = None,
 ) -> list[tuple[float, float]]:
     """Когда звучит каждый блок субтитров — ровно так, как его поставит `build_plan`.
 
@@ -891,11 +913,12 @@ def block_windows(
     cfg = cfg or default_settings
     tl = edl.timeline() if apply_cuts else Timeline([], edl.source_duration)
     by_idx = {w.idx: w for w in edl.words}
+    lead = reveal_lead(preset or load_preset(edl.preset))
     out: list[list[float]] = []
     prev_end: float | None = None
     for block in edl.captions:
         spans = [
-            win
+            led(win, lead)
             for cw in block.words
             if cw.word_idx in by_idx and (win := tl.word_window(by_idx[cw.word_idx])) is not None
         ]
@@ -1203,6 +1226,8 @@ def build_plan(
                 item.places = {pos: item.places[pos]}
         return chosen
 
+    lead = reveal_lead(ps)
+
     def spoken(block: Any) -> list[PlanWord]:
         """Слова блока на выходном таймлайне; вырезанные и неизвестные выпадают."""
         out: list[PlanWord] = []
@@ -1213,6 +1238,7 @@ def build_plan(
             window = tl.word_window(w)
             if window is None:
                 continue
+            window = led(window, lead)
             loud = str(getattr(cw.emphasis, "value", cw.emphasis)) in ("accent", "shout")
             text = display_text(
                 w.text,

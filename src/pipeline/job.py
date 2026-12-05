@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from src.core import looks
 from src.core.config import Settings, settings as default_settings
 from src.core.edl import EDL, validate_edl
 from src.core.options import (
@@ -323,7 +324,7 @@ async def process_video(
             preset=preset,
             cfg=cfg,
             report=directed,
-            wish=options.wish,
+            wish=looks.brief(options.look, options.wish),
         )
         mark("direct", t)
         errors = validate_edl(edl)

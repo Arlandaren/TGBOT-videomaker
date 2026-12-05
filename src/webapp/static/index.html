@@ -372,6 +372,13 @@
                        Выбор сворачивает другой способ; настройки у них общие. -->
                   <div class="seg seg--wide" id="mode-seg" role="radiogroup"></div>
 
+                  <!-- Шаблоны монтажа (`core/looks.py`): готовый вид одним
+                       нажатием — тема, цвет, приёмы и вид картинок. -->
+                  <div class="card looks" id="looks-card" hidden>
+                    <p class="looks__hint muted small" data-i18n="looks.hint">Готовый стиль одним нажатием. Детали можно поправить во вкладке «Вручную».</p>
+                    <div class="looks__list" id="looks-list" role="radiogroup" data-i18n-aria="mode.look"></div>
+                  </div>
+
                   <div class="card wish" id="wish-card">
                     <label class="wish__label" for="wish-text" data-i18n="wish.title">Опишите ролик словами</label>
                     <textarea class="ed-area wish__area" id="wish-text" rows="3" maxlength="500" enterkeyhint="done" data-i18n-placeholder="wish.placeholder"></textarea>

@@ -35,7 +35,9 @@ const I18N = {
     "wish.title": "Опишите ролик словами", "wish.go": "Настроить по описанию", "wish.busy": "Читаю описание…",
     "wish.placeholder": "Например: динамично, без музыки, субтитры жёлтые, картинок не надо, начни с самой сильной фразы",
     "wish.hint": "ИИ сам включит нужные настройки — их видно и можно поправить во вкладке «Вручную».",
-    "mode.ai": "Описать ИИ", "mode.manual": "Вручную",
+    "mode.ai": "Описать ИИ", "mode.manual": "Вручную", "mode.look": "Шаблон",
+    "looks.hint": "Готовый стиль одним нажатием. Детали можно поправить во вкладке «Вручную».",
+    "looks.on": "Шаблон «{name}» применён",
     "wish.got": "Понял так:", "wish.cant": "Этого пока не умею:", "wish.same": "Настройки уже такие, как вы описали.",
     "wish.empty": "Сначала напишите, каким должен быть ролик",
     "music.title": "Музыка по ссылке", "music.placeholder": "Ссылка на рилс, TikTok или файл", "music.paste": "Вставить",
@@ -211,7 +213,9 @@ const I18N = {
     "wish.title": "Describe the reel in words", "wish.go": "Set up from the description", "wish.busy": "Reading the description…",
     "wish.placeholder": "For example: dynamic, no music, yellow captions, no pictures, start with the strongest line",
     "wish.hint": "The AI turns on the right settings — see and adjust them in the “Manual” tab.",
-    "mode.ai": "Describe to AI", "mode.manual": "Manual",
+    "mode.ai": "Describe to AI", "mode.manual": "Manual", "mode.look": "Template",
+    "looks.hint": "A ready-made style in one tap. Fine-tune it on the “Manual” tab.",
+    "looks.on": "Template “{name}” applied",
     "wish.got": "Got it:", "wish.cant": "Can't do this yet:", "wish.same": "The settings already match your description.",
     "wish.empty": "First write how the reel should look",
     "music.title": "Music from a link", "music.placeholder": "Reel, TikTok or file link", "music.paste": "Paste",
@@ -1098,13 +1102,62 @@ const wish = { busy: false, got: null };
 // помнится между заходами.
 const MODE_KEY = "reelbot:setup-mode";
 
+const MODES = [["look", "mode.look"], ["ai", "mode.ai"], ["manual", "mode.manual"]];
+
+// Без шаблонов на сервере (старый сервер, ни одной их темы) вкладки «Шаблон» нет.
+function hasLooks() { return !!(state.boot && state.boot.looks && state.boot.looks.length); }
+
 function loadMode() {
-  try { return localStorage.getItem(MODE_KEY) === "manual" ? "manual" : "ai"; } catch (_) { return "ai"; }
+  let saved = null;
+  try { saved = localStorage.getItem(MODE_KEY); } catch (_) { /* приватный режим */ }
+  if (saved === "manual" || saved === "ai") return saved;
+  return hasLooks() ? "look" : "ai";
+}
+
+// Шаблон монтажа: тема, цвет и галочки встают разом, а ключ едет с роликом —
+// по нему сервер берёт вид картинок и подачу для режиссёра (`core/looks.py`).
+// Повторное нажатие снимает шаблон; выставленные им настройки остаются.
+function applyLook(look) {
+  if (state.options.look === look.key) {
+    state.options.look = "";
+  } else {
+    state.options.look = look.key;
+    if (state.boot.presets.some((p) => p.name === look.preset)) state.preset = look.preset;
+    if (state.boot.accents.some((a) => a.key === look.accent)) state.accent = look.accent;
+    for (const [key, value] of Object.entries(look.switches || {})) {
+      if (key in state.options && typeof value === "boolean") state.options[key] = value;
+    }
+    toast(tr("looks.on", { name: look.title }));
+  }
+  haptic("success");
+  renderLooks();
+  renderOptions();
+  preview.render();
+}
+
+function renderLooks() {
+  if (!hasLooks()) return;
+  $("#looks-list").replaceChildren(...state.boot.looks.map((look) => {
+    const on = state.options.look === look.key;
+    const [bg, ink] = look.swatch || ["#15171C", "#FFFFFF"];
+    return el("button", {
+      type: "button", role: "radio", class: `look${on ? " is-active" : ""}`,
+      "aria-checked": on ? "true" : "false",
+      onclick: () => applyLook(look),
+    }, [
+      el("span", { class: "look__swatch", style: `background:${bg};color:${ink}`, text: "Aa", "aria-hidden": "true" }),
+      el("span", { class: "look__text" }, [
+        el("b", { class: "look__title", text: look.title }),
+        el("span", { class: "look__blurb", text: look.blurb }),
+      ]),
+    ]);
+  }));
 }
 
 function renderMode() {
-  const mode = state.mode || (state.mode = loadMode());
-  $("#mode-seg").replaceChildren(...[["ai", "mode.ai"], ["manual", "mode.manual"]].map(([value, key]) =>
+  let mode = state.mode || (state.mode = loadMode());
+  if (mode === "look" && !hasLooks()) mode = state.mode = "ai";
+  $("#mode-seg").replaceChildren(...MODES.filter(([value]) => value !== "look" || hasLooks()).map(([value, key]) =>
     el("button", {
       type: "button", role: "radio", class: value === mode ? "is-active" : "",
       "aria-checked": value === mode ? "true" : "false", text: tr(key),
@@ -1117,6 +1170,8 @@ function renderMode() {
       },
     })));
   $("#wish-card").hidden = mode !== "ai";
+  $("#looks-card").hidden = mode !== "look";
+  if (mode === "look") renderLooks();
   const manual = $("#manual-group");
   const opened = manual.hidden && mode === "manual";
   manual.hidden = mode !== "manual";
@@ -3819,7 +3874,7 @@ async function main() {
   const b = state.boot;
   applyStaticTexts();
   state.preset = b.presets.some((p) => p.name === b.user.preset) ? b.user.preset : (b.presets[0] || {}).name;
-  state.options = { ...b.defaults };
+  state.options = { ...b.defaults, look: "" };
   state.layout = loadLayout();
   // Запомненный выбор важнее умолчания: тема уже так и работает (`user.preset`),
   // а цвет до сих пор сбрасывался на каждом открытии приложения.

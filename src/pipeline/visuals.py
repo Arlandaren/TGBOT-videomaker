@@ -1424,6 +1424,17 @@ def backdrop_cap(cfg: Any = None) -> int:
     return max(0, int(getattr(cfg, "visuals_backdrops_max", 0) or 0))
 
 
+def _image_look(cfg: Any) -> str:
+    """Вид картинок по шаблону монтажа (`core/looks.py`); пусто — шаблона нет."""
+    return (getattr(cfg, "image_look", "") or "").strip()
+
+
+def backdrop_prompt(subject: str, cfg: Any) -> str:
+    look = _image_look(cfg)
+    base = BACKDROP_IMAGE_PROMPT.format(subject=subject.strip().rstrip("."))
+    return f"{base} Colour and light: {look}." if look else base
+
+
 def backdrop_cache_path(subject: str, cfg: Any) -> Path:
     """Файл фона в кеше: одно и то же описание второй раз не оплачивается."""
     from src.llm import images
@@ -1431,7 +1442,7 @@ def backdrop_cache_path(subject: str, cfg: Any) -> Path:
     key = hashlib.sha1(
         "|".join(
             (subject.strip().lower(), images.image_model(cfg), cfg.openai_image_quality,
-             BACKDROP_IMAGE_SIZE, BACKDROP_IMAGE_PROMPT)
+             BACKDROP_IMAGE_SIZE, BACKDROP_IMAGE_PROMPT, _image_look(cfg))
         ).encode("utf-8")
     ).hexdigest()[:20]
     return Path(cfg.work_dir) / "backdrop-cache" / f"{key}.jpg"
@@ -1483,7 +1494,7 @@ async def draw_backdrops(sheet: Visuals, cfg: Any = None) -> Visuals:
                     if not (cached.exists() and cached.stat().st_size > 1024):
                         raw = await generate_openai(
                             client,
-                            BACKDROP_IMAGE_PROMPT.format(subject=subject.rstrip(".")),
+                            backdrop_prompt(subject, cfg),
                             api_key=cfg.openai_api_key.strip(),
                             model=images.image_model(cfg)
                             if cfg.image_provider == "openai"

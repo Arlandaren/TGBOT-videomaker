@@ -226,6 +226,17 @@ class JobOptions(BaseModel):
     # гарантии») — то из описания ролика, что галочками не выразить
     # (`core/wish.py`). Уходит в промпт режиссёра; пусто — режиссёр решает сам.
     wish: str = ""
+    # Шаблон монтажа (`core/looks.py`): от него в задаче остаётся ключ — по нему
+    # берутся вид картинок и подача для режиссёра. Тема, цвет и галочки шаблона
+    # уже разложены приложением по своим полям. Пусто — без шаблона.
+    look: str = ""
+
+    @field_validator("look", mode="before")
+    @classmethod
+    def _known_look(cls, v: Any) -> str:
+        from src.core.looks import known
+
+        return known(v)
 
     @field_validator("wish", mode="before")
     @classmethod
@@ -334,6 +345,12 @@ def job_settings(cfg: Any, options: JobOptions) -> Any:
     выключила бы графику у всех следующих роликов.
     """
     off: dict[str, Any] = {}
+    if options.look:
+        from src.core.looks import picture_of
+
+        # Не «выключение», а вид картинок: сервер его не задаёт, и перекрывать нечего.
+        if picture_of(options.look):
+            off["image_look"] = picture_of(options.look)
     if not options.studio:
         # Голос как записан: остаётся только выравнивание громкости.
         off.update(voice_studio=False, voice_highpass_hz=0.0, voice_denoise_db=0.0)

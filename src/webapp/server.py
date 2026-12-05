@@ -37,6 +37,7 @@ from aiogram.types import LabeledPrice
 from aiohttp import web
 
 from src.core.config import CLAIMED_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings
+from src.core import looks
 from src.core.geometry import load_metrics, metrics_for, space_width
 from src.core.i18n import LANGS, error_text, lang_of, stage_title, t, tokens_text
 from src.core.options import ACCENTS, FONTS, JobOptions, available_switches, theme_label
@@ -593,6 +594,11 @@ async def bootstrap(request: web.Request) -> web.Response:
             # записано именем бота в Telegram: эти два места и расходились.
             "bot_name": cfg.brand_name or me.first_name,
             "presets": presets,
+            # Шаблоны монтажа: только те, чья тема есть на сервере, и с теми
+            # галочками, которые здесь что-то меняют.
+            "looks": looks.views(
+                lang, presets=[p["name"] for p in presets], switches=available_switches(cfg)
+            ),
             "accents": [
                 {"key": k, "title": titles.get(lang, titles["ru"]), "color": color}
                 for k, (titles, color) in ACCENTS.items()

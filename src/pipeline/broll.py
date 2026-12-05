@@ -437,6 +437,11 @@ async def plan_broll(
 
     items = sanitize_items(edl, result.data.get("items") or [])
     style = ReelStyle.from_raw(result.data.get("style"))
+    look = (getattr(cfg, "image_look", "") or "").strip()
+    if look:
+        # Шаблон монтажа задаёт вид картинок сам: памятка с кадров ролика тянула
+        # бы «Неон» и «Кино» обратно к цветам комнаты, где снято видео.
+        style = ReelStyle(mood=look[:120])
     log.info("b-roll: модель предложила %d, оставлено %d (потолок %d)",
              len(result.data.get("items") or []), len(items), cap)
     if style:

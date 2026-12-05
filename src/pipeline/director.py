@@ -125,6 +125,79 @@ def hesitation_indices(words: Sequence[Word], cfg: Settings | None = None) -> se
     }
 
 
+# Запинки: куски, которые режиссёр назвал сбивчивыми. Модель здесь судит о
+# смысле («начал фразу, бросил, сказал заново»), а мера — наша: каждый вырез —
+# видимый скачок кадра, и без потолков ролик снова стал бы рваным (см.
+# `edl_from_plan`: ровно из-за этого выброс слов у модели когда-то отобрали).
+STUMBLE_MAX_WORDS = 8  # длиннее — это уже не запинка, а мысль
+STUMBLE_MAX_S = 5.0
+STUMBLE_WINDOW = 6.0  # не больше одного выреза на столько секунд ролика
+STUMBLE_MAX = 8
+STUMBLE_KEEP_S = 1.2  # между двумя вырезами остаётся хотя бы столько речи
+STUMBLE_SHARE = 0.2  # всего вырезается не больше этой доли речи
+# Слово, в котором распознавание не уверено, помечается в транскрипте: модель
+# не слышит звук, и «невнятно» для неё — только эта пометка.
+UNCLEAR_PROB = 0.4
+
+
+def stumble_cap(source_duration: float, cfg: Settings | None = None) -> int:
+    cfg = cfg or default_settings
+    if not getattr(cfg, "cut_stumbles", True):
+        return 0
+    return min(STUMBLE_MAX, max(1, math.ceil(source_duration / STUMBLE_WINDOW)))
+
+
+def stumble_indices(
+    words: Sequence[Word],
+    raw: Any,
+    source_duration: float,
+    *,
+    protect: Iterable[int] = (),
+    cfg: Settings | None = None,
+) -> set[int]:
+    """Слова запинок, которые режем: заявки модели, прошедшие меру.
+
+    Заявка — `{"from": i, "to": j}`, кусок подряд идущих слов. Отклоняется
+    длинная, задевающая защищённое слово (конец хука), стоящая вплотную к
+    предыдущему вырезу и всё, что сверх потолков числа и доли. Идём по порядку
+    ролика: первые запинки зритель видит раньше, им и место.
+    """
+    cap = stumble_cap(source_duration, cfg)
+    if cap <= 0 or not isinstance(raw, list) or not words:
+        return set()
+    order = {w.idx: n for n, w in enumerate(words)}
+    guarded = set(protect)
+    asked: list[tuple[int, int]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        a, b = item.get("from"), item.get("to")
+        if isinstance(a, int) and isinstance(b, int) and a in order and b in order and a <= b:
+            asked.append((order[a], order[b]))
+    speech = max(0.0, words[-1].end - words[0].start)
+    budget = speech * STUMBLE_SHARE
+    out: set[int] = set()
+    taken, spent, last_end = 0, 0.0, None
+    for a, b in sorted(set(asked)):
+        if taken >= cap:
+            break
+        piece = words[a : b + 1]
+        length = piece[-1].end - piece[0].start
+        if len(piece) > STUMBLE_MAX_WORDS or length > STUMBLE_MAX_S:
+            continue
+        if len(piece) == len(words) or any(w.idx in guarded for w in piece):
+            continue
+        if last_end is not None and piece[0].start - last_end < STUMBLE_KEEP_S:
+            continue
+        if spent + length > budget:
+            continue
+        out.update(w.idx for w in piece)
+        taken, spent, last_end = taken + 1, spent + length, piece[-1].end
+    if asked:
+        log.info("режиссёр: запинок названо %d, вырезано %d (%.1f с)", len(asked), taken, spent)
+    return out
+
+
 def assign_framing(cuts: Sequence[Cut]) -> None:
     """Проставляет крупность оставленным кускам. На месте, по готовым резам.
 
@@ -658,6 +731,23 @@ def edl_from_plan(
     hook_end = plan.get("hook_end_word")
     hook_end = int(hook_end) if isinstance(hook_end, int) and hook_end in known else None
 
+    # Запинки — второе, что режется, и тоже не на слово модели: её заявки
+    # проходят меру (`stumble_indices`). Слова отклонённой заявки остаются в
+    # кадре и возвращаются в субтитры ниже, как и непринятый `drop_words`.
+    named = {
+        w.idx
+        for item in plan.get("stumbles") or []
+        if isinstance(item, dict) and isinstance(item.get("from"), int) and isinstance(item.get("to"), int)
+        for w in words
+        if item["from"] <= w.idx <= item["to"]
+    }
+    stumbles = stumble_indices(
+        words, plan.get("stumbles"), source_duration,
+        protect=() if hook_end is None else (hook_end,), cfg=cfg,
+    )
+    drop = drop | stumbles
+    ignored = (ignored | named) - drop
+
     cuts = build_cuts(words, source_duration, drop=drop, hook_end_word=hook_end, cfg=cfg)
 
     captions: list[CaptionBlock] = []
@@ -757,7 +847,8 @@ def edl_from_plan(
     # это битый ответ, и его чинит ретрай (`direct`), а не мы. Молча дописав
     # забытое, мы бы выключили единственную проверку, которая ловит модель на
     # потере текста.
-    restored = sorted(i for i in ignored if _is_kept(by_idx[i], cuts))
+    placed = {cw.word_idx for b in captions for cw in b.words}
+    restored = sorted(i for i in ignored if i not in placed and _is_kept(by_idx[i], cuts))
     if restored:
         captions = cover_missing(captions, restored, by_idx)
 
@@ -1036,8 +1127,14 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
 # --------------------------------------------------------------------------- вход
 
 
-def words_table(words: Sequence[Word], *, gap_threshold: float = 0.35) -> str:
-    """Транскрипт для промпта: индекс, слово, заметная пауза после него."""
+def words_table(
+    words: Sequence[Word], *, gap_threshold: float = 0.35, unclear: float | None = None
+) -> str:
+    """Транскрипт для промпта: индекс, слово, заметная пауза после него.
+
+    `unclear` — порог уверенности распознавания: слово ниже него помечается
+    «невнятно» (режиссёру, для запинок). Без порога пометок нет.
+    """
     lines: list[str] = []
     for i, w in enumerate(words):
         gap = ""
@@ -1045,6 +1142,8 @@ def words_table(words: Sequence[Word], *, gap_threshold: float = 0.35) -> str:
             d = words[i + 1].start - w.end
             if d >= gap_threshold:
                 gap = f"   ‹пауза {d:.1f}с›"
+        if unclear is not None and w.prob < unclear:
+            gap = f"   ‹невнятно›{gap}"
         lines.append(f"{w.idx:4d} {w.text}{gap}")
     return "\n".join(lines)
 
@@ -1206,8 +1305,12 @@ async def direct(
     cfg: Settings | None = None,
     report: dict[str, Any] | None = None,
     wish: str = "",
+    stumbles: bool = True,
 ) -> EDL:
     """Главный вход M2: транскрипт → EDL.
+
+    `stumbles` — можно ли вырезать запинки (галочка нарезки ролика): без неё
+    модель их не называет, а названные не режутся.
 
     `wish` — пожелание автора своими словами (`JobOptions.wish`): модель
     выполняет его в пределах правил листа. Фолбэк его не читает.
@@ -1241,7 +1344,8 @@ async def direct(
         "max_words_per_block": str(min(cfg.sub_max_words + 1, BLOCK_POSTER_MAX_WORDS)),
         "quiet_min_words": str(BLOCK_QUIET_MIN_WORDS),
         "quiet_max_words": str(BLOCK_MAX_WORDS),
-        "words_table": words_table(words),
+        "words_table": words_table(words, unclear=UNCLEAR_PROB if stumbles else None),
+        "max_stumbles": str(stumble_cap(source_duration, cfg) if stumbles else 0),
         "wish": wish.strip() or "нет",
     }
 
@@ -1273,7 +1377,8 @@ async def direct(
             correction = str(e)
             continue
 
-        edl = edl_from_plan(words, source_duration, result.data, preset=preset, cfg=cfg)
+        plan = result.data if stumbles else {**result.data, "stumbles": []}
+        edl = edl_from_plan(words, source_duration, plan, preset=preset, cfg=cfg)
         errors = validate_edl(edl)
         if not errors:
             log.info(

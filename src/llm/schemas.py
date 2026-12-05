@@ -67,6 +67,23 @@ DIRECT_SCHEMA: dict[str, Any] = {
                 "повторы). Только слова, без которых смысл не меняется."
             ),
         },
+        # Не в `required`: лист без запинок — обычный лист.
+        "stumbles": {
+            "type": "array",
+            "description": (
+                "Запинки: куски подряд идущих слов, где человек сбился, повторил "
+                "начало фразы или мямлит. Вырезаются целиком."
+            ),
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["from", "to"],
+                "properties": {
+                    "from": {"type": "integer", "description": "Индекс первого слова куска."},
+                    "to": {"type": "integer", "description": "Индекс последнего слова куска."},
+                },
+            },
+        },
         "blocks": {
             "type": "array",
             "minItems": 1,

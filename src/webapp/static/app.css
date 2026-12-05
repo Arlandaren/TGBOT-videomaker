@@ -1495,7 +1495,6 @@ html.is-design .tabbar { display: none; }
 html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 .via-chat { align-self: center; justify-content: center; min-height: 38px; margin-top: 2px; }
 .via-chat svg { color: #2db547; }
-\n
 /* Шаблоны монтажа: карточка-строка с образцом цвета. */
 .card.looks { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
 .looks__hint { margin: 0 4px; }
@@ -1512,3 +1511,68 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 .look__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .look__title { font-size: 16px; font-weight: 800; }
 .look__blurb { font-size: 13px; line-height: 1.3; color: var(--muted); }
+/* Демо-ролик превью: говорящий человечек (SVG в index.html) и приёмы поверх. */
+.preview__bg { background: #1d1a24; }
+.pv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pv-ink { fill: var(--pv-accent, #f3d28f); transition: fill 0.25s linear; }
+.pv-room, .pv-place { transition: opacity 0.35s ease; }
+.pv-place { opacity: 0; }
+.preview.fx-backdrop .pv-place { opacity: 1; }
+.preview.fx-backdrop .pv-room { opacity: 0; }
+.pv-man { animation: pv-bob 1.7s ease-in-out infinite alternate; }
+.pv-head { transform-origin: 180px 256px; animation: pv-nod 3.4s ease-in-out infinite; }
+.pv-mouth { transform-origin: 180px 238px; animation: pv-talk 1.12s linear infinite; }
+.pv-eyes { transform-origin: 180px 212px; animation: pv-blink 4.2s linear infinite; }
+.pv-brows { animation: pv-brow 3.4s ease-in-out infinite; }
+.pv-arm--l { transform-origin: 150px 300px; animation: pv-arm-l 2.3s ease-in-out infinite alternate; }
+.pv-fore--l { transform-origin: 112px 356px; animation: pv-fore-l 1.15s ease-in-out infinite alternate; }
+.pv-arm--r { transform-origin: 210px 300px; animation: pv-arm-r 2.9s ease-in-out infinite alternate; }
+.pv-fore--r { transform-origin: 248px 356px; animation: pv-fore-r 1.45s ease-in-out infinite alternate; }
+@keyframes pv-bob { from { transform: translateY(0); } to { transform: translateY(-5px); } }
+@keyframes pv-nod { 0%, 100% { transform: rotate(-2.5deg); } 35% { transform: rotate(3deg); } 70% { transform: rotate(-1deg) translateY(2px); } }
+@keyframes pv-talk {
+  0% { transform: scale(1, 0.25); } 12% { transform: scale(0.9, 1.15); } 24% { transform: scale(1.1, 0.5); }
+  38% { transform: scale(0.8, 1.3); } 52% { transform: scale(1.15, 0.3); } 66% { transform: scale(0.95, 1); }
+  80% { transform: scale(1.05, 0.6); } 100% { transform: scale(1, 0.25); }
+}
+@keyframes pv-blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.08); } }
+@keyframes pv-brow { 0%, 100% { transform: translateY(0); } 35% { transform: translateY(-4px); } }
+@keyframes pv-arm-l { from { transform: rotate(-6deg); } to { transform: rotate(20deg); } }
+@keyframes pv-fore-l { from { transform: rotate(-14deg); } to { transform: rotate(26deg); } }
+@keyframes pv-arm-r { from { transform: rotate(8deg); } to { transform: rotate(-18deg); } }
+@keyframes pv-fore-r { from { transform: rotate(16deg); } to { transform: rotate(-24deg); } }
+.preview.is-paused .pv *, .preview.is-paused .pv-fx * { animation-play-state: paused; }
+
+.pv-fx { position: absolute; inset: 0; pointer-events: none; }
+.preview.fx-nocap .preview__caption { visibility: hidden; }
+.pv-progress { position: absolute; left: 0; right: 0; top: 0; height: 4px; background: rgb(255 255 255 / 18%); opacity: 0; }
+.pv-progress i { display: block; height: 100%; width: 0; background: var(--pv-accent, #f3d28f); transition: width 0.28s linear; }
+.preview.fx-progress .pv-progress { opacity: 1; }
+.pv-label {
+  position: absolute; left: 0; right: 0; top: 7%; text-align: center; font-size: 10px; font-weight: 800;
+  letter-spacing: 0.16em; text-transform: uppercase; color: #fff; text-shadow: 0 1px 6px rgb(0 0 0 / 60%);
+  opacity: 0; transition: opacity 0.3s ease;
+}
+.preview.fx-backdrop .pv-label { opacity: 0.92; }
+.pv-sticker, .pv-chip, .pv-card, .pv-music { position: absolute; opacity: 0; transform: scale(0.4); transition: opacity 0.18s ease, transform 0.26s cubic-bezier(0.2, 1.5, 0.4, 1); }
+.pv-sticker { right: 9%; top: 15%; font-size: 46px; line-height: 1; filter: drop-shadow(0 4px 10px rgb(0 0 0 / 45%)); transform: scale(0.4) rotate(-18deg); }
+.pv-chip {
+  left: 7%; top: 19%; padding: 7px 12px; border-radius: 12px; background: rgb(255 255 255 / 94%); color: #15131a;
+  font-size: 14px; font-weight: 800; box-shadow: 0 6px 18px rgb(0 0 0 / 35%); transform: scale(0.4) rotate(6deg);
+}
+.preview.fx-sticker .pv-sticker { opacity: 1; transform: scale(1) rotate(10deg); }
+.preview.fx-sticker .pv-chip { opacity: 1; transform: scale(1) rotate(-5deg); transition-delay: 0.12s; }
+.pv-card {
+  left: 14%; right: 14%; top: 9%; aspect-ratio: 4 / 5; border-radius: 18px; overflow: hidden;
+  box-shadow: 0 14px 34px rgb(0 0 0 / 55%); border: 3px solid rgb(255 255 255 / 92%); transform: scale(0.7) translateY(12px);
+}
+.pv-card svg { display: block; width: 100%; height: 100%; }
+.preview.fx-card .pv-card { opacity: 1; transform: scale(1) rotate(-2deg); }
+.preview.fx-card .pv { filter: blur(5px) brightness(0.7); }
+.pv { transition: filter 0.25s ease; }
+.pv-music {
+  right: 12px; bottom: 12px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  background: rgb(10 10 14 / 55%); color: #fff; font-size: 16px; font-weight: 800;
+}
+.preview.fx-music .pv-music { opacity: 1; transform: scale(1); animation: pv-bob 0.6s ease-in-out infinite alternate; }
+@media (prefers-reduced-motion: reduce) { .pv *, .pv-fx * { animation: none !important; } }

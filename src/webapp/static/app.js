@@ -21,6 +21,7 @@ const I18N = {
     "notif.done": "Ролик готов", "notif.failed": "Ролик не получился", "notif.failed_sub": "Токены вернулись на баланс",
     "home.empty": "Роликов пока нет", "home.empty_sub": "Первый ролик появится здесь",
     "preview.pause": "Пауза", "preview.play": "Воспроизвести",
+    "preview.place": "Новый фон", "preview.chip": "×2 охват",
     "preview.s1": ["это", "пример", "субтитров", "в", "стиле"],
     "preview.s2": ["паузы", "уже", "вырезаны"],
     "preview.s3": ["и", "кадр", "по центру", "лица"],
@@ -199,6 +200,7 @@ const I18N = {
     "notif.done": "Your reel is ready", "notif.failed": "The reel failed", "notif.failed_sub": "The tokens went back to your balance",
     "home.empty": "No videos yet", "home.empty_sub": "Your first reel will show up here",
     "preview.pause": "Pause", "preview.play": "Play",
+    "preview.place": "New background", "preview.chip": "×2 reach",
     "preview.s1": ["this", "is", "captions", "in", "style"],
     "preview.s2": ["pauses", "are", "gone"],
     "preview.s3": ["and", "the frame", "follows", "the face"],
@@ -748,6 +750,7 @@ const preview = {
     const shown = this.step % 10; // 0..9: слова загораются по одному, потом блок гаснет
     const { k, base } = this.size(p);
 
+    this.fx(Math.floor(this.step / 10) % scenes.length, shown, accent);
     box.replaceChildren();
     box.style.color = p.colors.text;
     box.style.fontSize = `${base}px`;
@@ -827,6 +830,26 @@ const preview = {
       }
     }
     $("#preview-tag").textContent = p.label || p.title;
+  },
+  // Приёмы на демо-кадре: что включено галочками, то и видно. Сцена 1 — стикер и
+  // плашка графики, сцена 2 — смена фона, сцена 3 — картинка-вставка. Это
+  // обещание «примерно так», а не раскладка ролика: место и время графики в
+  // настоящем ролике выбирает модель.
+  fx(scene, shown, accent) {
+    const root = $("#preview");
+    const o = state.options || {};
+    const split = state.layout === "split";
+    const on = (cls, yes) => root.classList.toggle(cls, !!yes);
+    const mid = shown >= 2 && shown <= 8;
+    root.style.setProperty("--pv-accent", accent);
+    on("fx-sticker", !split && o.visuals && scene === 0 && mid);
+    on("fx-backdrop", !split && o.visuals && o.backdrop && scene === 1 && shown >= 1 && shown <= 8);
+    on("fx-card", !split && o.broll && scene === 2 && shown >= 3 && shown <= 7);
+    on("fx-progress", !split && o.progress);
+    on("fx-music", o.music);
+    on("fx-nocap", o.captions === false);
+    const total = 30;
+    $("#pv-progress-fill").style.width = `${Math.round(((this.step % total) + 1) / total * 100)}%`;
   },
   tick() {
     this.step += 1;

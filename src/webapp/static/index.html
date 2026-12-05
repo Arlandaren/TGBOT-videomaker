@@ -348,7 +348,99 @@
               <div class="design__stage">
                 <div class="preview-wrap" id="preview-wrap">
                   <div class="preview" id="preview">
-                    <div class="preview__bg"></div>
+                    <div class="preview__bg">
+                      <!-- Демо-ролик превью: нарисованный говорящий человечек. Не
+                           видео — SVG с CSS-анимацией: ничего не грузится и не
+                           стоит трафика, а цвет футболки берётся у выбранного
+                           акцента (`--pv-accent`, ставит app.js). -->
+                      <svg class="pv" viewBox="0 0 360 640" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="pv-wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3340"/><stop offset="1" stop-color="#1d1a24"/></linearGradient>
+                          <linearGradient id="pv-floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2530"/><stop offset="1" stop-color="#121016"/></linearGradient>
+                          <linearGradient id="pv-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b1e5c"/><stop offset=".45" stop-color="#c2477a"/><stop offset=".72" stop-color="#ff9d5c"/><stop offset="1" stop-color="#ffd08a"/></linearGradient>
+                          <linearGradient id="pv-sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a4b86"/><stop offset="1" stop-color="#1c1836"/></linearGradient>
+                          <radialGradient id="pv-glow"><stop offset="0" stop-color="#fff3d6" stop-opacity=".55"/><stop offset="1" stop-color="#fff3d6" stop-opacity="0"/></radialGradient>
+                        </defs>
+                        <g class="pv-room">
+                          <rect width="360" height="640" fill="url(#pv-wall)"/>
+                          <rect y="520" width="360" height="120" fill="url(#pv-floor)"/>
+                          <rect y="518" width="360" height="3" fill="#4a4353"/>
+                          <!-- окно -->
+                          <rect x="232" y="70" width="96" height="130" rx="8" fill="#51607a"/>
+                          <rect x="238" y="76" width="84" height="118" rx="5" fill="#8fb4d9"/>
+                          <path d="M238 160 l22 -26 18 18 20 -30 24 34 v38 h-84z" fill="#6f96bd"/>
+                          <rect x="278" y="76" width="4" height="118" fill="#51607a"/><rect x="238" y="132" width="84" height="4" fill="#51607a"/>
+                          <!-- полка с книгами -->
+                          <rect x="24" y="150" width="108" height="6" rx="3" fill="#6b5a4a"/>
+                          <rect x="34" y="112" width="12" height="38" rx="2" fill="#e0685a"/><rect x="48" y="104" width="10" height="46" rx="2" fill="#e8c36a"/>
+                          <rect x="60" y="118" width="14" height="32" rx="2" fill="#6fb3a4"/><rect x="77" y="108" width="9" height="42" rx="2" fill="#b79cff"/>
+                          <path d="M100 150 v-14 q0 -8 8 -8 t8 8 v14z" fill="#d9d2c4"/><path d="M108 128 q-12 -18 -4 -30 q10 10 4 30z M108 128 q12 -14 16 -26 q-16 2 -16 26z" fill="#5fae6e"/>
+                          <!-- кольцевая лампа -->
+                          <circle cx="62" cy="300" r="60" fill="url(#pv-glow)"/>
+                          <circle cx="62" cy="300" r="30" fill="none" stroke="#fff3d6" stroke-width="9"/>
+                          <rect x="59" y="330" width="6" height="190" fill="#55505f"/><path d="M40 522 l22 -16 22 16z" fill="#55505f"/>
+                          <!-- растение -->
+                          <path d="M286 520 h44 l-6 -44 h-32z" fill="#c9764f"/>
+                          <path d="M308 478 q-34 -30 -30 -74 q28 18 30 74z M308 478 q30 -34 30 -84 q-30 24 -30 84z M308 478 q-4 -52 0 -104 q16 50 0 104z" fill="#4f9d62"/>
+                        </g>
+                        <g class="pv-place">
+                          <rect width="360" height="640" fill="url(#pv-sky)"/>
+                          <circle cx="212" cy="352" r="62" fill="#ffe7a8"/>
+                          <rect y="408" width="360" height="232" fill="url(#pv-sea)"/>
+                          <path d="M0 408 h360 v8 h-360z" fill="#ffd08a" opacity=".5"/>
+                          <path d="M150 430 h124 M170 452 h84 M186 474 h52" stroke="#ffd9a0" stroke-width="5" stroke-linecap="round" opacity=".55"/>
+                          <path d="M0 408 l40 -34 34 20 42 -46 52 60z" fill="#3b2a5e"/>
+                          <path d="M0 640 v-110 q90 -30 180 -8 t180 -10 v128z" fill="#e8b98a"/>
+                          <path d="M40 560 q4 -120 22 -190" stroke="#3a2440" stroke-width="9" fill="none" stroke-linecap="round"/>
+                          <path d="M62 370 q-44 -22 -62 12 q34 -12 62 -12z M62 370 q30 -40 74 -18 q-40 0 -74 18z M62 370 q-18 -46 -56 -40 q34 8 56 40z M62 370 q22 -44 60 -44 q-34 14 -60 44z" fill="#2f6b4f"/>
+                        </g>
+                        <ellipse cx="180" cy="566" rx="74" ry="11" fill="#000" opacity=".35"/>
+                        <g class="pv-man">
+                          <!-- ноги и кеды -->
+                          <path d="M166 404 L158 552 M194 404 L204 552" stroke="#f4f2f8" stroke-width="13" stroke-linecap="round" fill="none"/>
+                          <path d="M138 562 q0 -14 20 -14 h8 q6 0 6 8 v6z M192 562 v-6 q0 -8 6 -8 h8 q20 0 20 14z" class="pv-ink"/>
+                          <!-- левая рука (от зрителя) -->
+                          <g class="pv-arm pv-arm--l">
+                            <path d="M150 300 L112 356" stroke="#f4f2f8" stroke-width="12" stroke-linecap="round"/>
+                            <g class="pv-fore pv-fore--l"><path d="M112 356 L92 300" stroke="#f4f2f8" stroke-width="12" stroke-linecap="round"/><circle cx="92" cy="296" r="11" fill="#f4f2f8"/></g>
+                          </g>
+                          <g class="pv-arm pv-arm--r">
+                            <path d="M210 300 L248 356" stroke="#f4f2f8" stroke-width="12" stroke-linecap="round"/>
+                            <g class="pv-fore pv-fore--r"><path d="M248 356 L272 304" stroke="#f4f2f8" stroke-width="12" stroke-linecap="round"/><circle cx="273" cy="300" r="11" fill="#f4f2f8"/></g>
+                          </g>
+                          <!-- футболка: цвет акцента -->
+                          <path d="M146 282 q34 -16 68 0 l10 22 q-8 10 -14 8 v96 q-30 10 -60 0 v-96 q-6 2 -14 -8z" class="pv-ink"/>
+                          <path d="M166 276 q14 12 28 0" stroke="#000" stroke-opacity=".25" stroke-width="5" fill="none" stroke-linecap="round"/>
+                          <circle cx="197" cy="318" r="4.5" fill="#15131a"/><path d="M197 322 q-2 30 -12 44" stroke="#15131a" stroke-width="1.6" fill="none"/>
+                          <!-- шея и голова -->
+                          <rect x="172" y="252" width="16" height="28" rx="7" fill="#f4f2f8"/>
+                          <g class="pv-head">
+                            <circle cx="180" cy="212" r="46" fill="#f4f2f8"/>
+                            <path d="M135 204 q-2 -52 46 -52 q46 0 45 50 q-14 -24 -40 -26 q-30 -2 -51 28z" fill="#1b1a22"/>
+                            <path d="M158 154 q8 -18 30 -12 q-10 2 -12 14z" fill="#1b1a22"/>
+                            <circle cx="150" cy="230" r="7" fill="#ff9aa8" opacity=".45"/><circle cx="210" cy="230" r="7" fill="#ff9aa8" opacity=".45"/>
+                            <g class="pv-eyes"><ellipse cx="163" cy="212" rx="5.5" ry="7" fill="#15131a"/><ellipse cx="197" cy="212" rx="5.5" ry="7" fill="#15131a"/>
+                              <circle cx="165" cy="209" r="1.8" fill="#fff"/><circle cx="199" cy="209" r="1.8" fill="#fff"/></g>
+                            <path class="pv-brows" d="M154 198 q9 -7 18 -2 M188 196 q9 -5 18 2" stroke="#15131a" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+                            <g class="pv-mouth"><ellipse cx="180" cy="238" rx="10" ry="6.5" fill="#15131a"/><ellipse cx="180" cy="241" rx="5" ry="2.6" fill="#ff6b7d"/></g>
+                          </g>
+                        </g>
+                      </svg>
+                    </div>
+                    <!-- Приёмы поверх демо: что включено галочками, то и видно. -->
+                    <div class="pv-fx" aria-hidden="true">
+                      <div class="pv-progress"><i id="pv-progress-fill"></i></div>
+                      <div class="pv-label" data-i18n="preview.place">Новый фон</div>
+                      <div class="pv-sticker">🔥</div>
+                      <div class="pv-chip" data-i18n="preview.chip">×2 охват</div>
+                      <div class="pv-card">
+                        <svg viewBox="0 0 200 250" preserveAspectRatio="xMidYMid slice">
+                          <rect width="200" height="250" fill="#f6c36b"/><circle cx="140" cy="78" r="30" fill="#fff1c9"/>
+                          <path d="M0 170 l50 -60 40 44 44 -70 66 86 v80 h-200z" fill="#e0764f"/><path d="M0 200 q60 -30 110 0 t90 -10 v60 h-200z" fill="#8a3f52"/>
+                        </svg>
+                      </div>
+                      <div class="pv-music">♪</div>
+                    </div>
                     <button class="preview__play" id="preview-play" type="button" data-i18n-aria="preview.pause">
                       <svg viewBox="0 0 24 24" width="16" height="16" class="i-pause"><path d="M7 5h3v14H7zM14 5h3v14h-3z" fill="currentColor"/></svg>
                       <svg viewBox="0 0 24 24" width="16" height="16" class="i-play"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>

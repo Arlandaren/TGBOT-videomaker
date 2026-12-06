@@ -1841,3 +1841,60 @@ async def test_an_unknown_theme_is_not_remembered(booted, monkeypatch):
     resp = await booted.post("/api/settings", headers=auth(), json={"preset": "no-such-theme", "options": {}})
     assert resp.status == 400
     assert touched == []
+
+
+async def test_chunks_sent_side_by_side_land_in_order(client):
+    """Куски одного файла идут в несколько потоков (туннель: один поток 0.65 МБ/с,
+    замер 06.12.2026) и приходят не по порядку. Пришедший раньше очереди ждёт и
+    дописывается встык; `received` — всегда «принято подряд»."""
+    import asyncio as _asyncio
+
+    from src.webapp import server as mod
+
+    body = bytes(range(256)) * 20  # 5120 байт, пять кусков по 1024
+    r = await client.post("/api/uploads", json={"size": len(body), "name": "a.mp4"}, headers=auth())
+    upload_id = (await r.json())["upload_id"]
+    url = f"/api/uploads/{upload_id}"
+    folder = mod._upload_dir(client.server.app[mod.CFG_KEY], upload_id)
+
+    async def put(at: int, ahead: bool = True):
+        r = await client.put(f"{url}?offset={at}" + ("&ahead=1" if ahead else ""),
+                             data=body[at:at + 1024], headers=auth())
+        return r.status, (await r.json()).get("received")
+
+    # Третий и второй кусок пришли раньше первого: приняты, но подряд — ноль.
+    assert await put(2048) == (200, 0)
+    assert await put(1024) == (200, 0)
+    assert (folder / "data").stat().st_size == 0
+    # Без пометки «в несколько потоков» забежавший вперёд кусок — по-прежнему отказ.
+    assert await put(3072, ahead=False) == (409, 0)
+    # Первый встал — за ним сразу дописались оба ждавших.
+    assert await put(0) == (200, 3072)
+    assert not list(folder.glob("part-*"))
+    # Остаток — разом, в любом порядке.
+    got = await _asyncio.gather(put(4096), put(3072))
+    assert max(n for _status, n in got) == len(body)
+    assert (folder / "data").read_bytes() == body
+
+
+async def test_chunks_far_ahead_are_not_stored(client, monkeypatch):
+    """Придержанные куски занимают диск: дальше окна и сверх счёта их не берём."""
+    from src.webapp import server as mod
+
+    monkeypatch.setattr(mod, "UPLOAD_AHEAD_PARTS", 2)
+    cfg = client.server.app[mod.CFG_KEY]
+    step = cfg.webapp_chunk_mb * 1024 * 1024
+    size = min(cfg.webapp_max_upload_mb * 1024 * 1024, 4 * step)
+    r = await client.post("/api/uploads", json={"size": size}, headers=auth())
+    upload_id = (await r.json())["upload_id"]
+    url = f"/api/uploads/{upload_id}"
+
+    r = await client.put(f"{url}?offset=100&ahead=1", data=b"x" * 10, headers=auth())
+    assert r.status == 200
+    r = await client.put(f"{url}?offset=200&ahead=1", data=b"x" * 10, headers=auth())
+    assert r.status == 200
+    r = await client.put(f"{url}?offset=300&ahead=1", data=b"x" * 10, headers=auth())
+    assert r.status == 409 and (await r.json())["received"] == 0
+    if size > 2 * step + 10:
+        r = await client.put(f"{url}?offset={2 * step + 1}&ahead=1", data=b"x", headers=auth())
+        assert r.status == 409

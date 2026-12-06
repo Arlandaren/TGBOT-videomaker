@@ -27,6 +27,7 @@ import re
 import shutil
 import time
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -864,37 +865,92 @@ async def _own_upload(
     return folder, meta
 
 
+# Куски одного файла идут в несколько потоков (`UPLOAD_STREAMS` в app.js): через
+# туннель Mini App один поток даёт 0.65 МБ/с, три — 1.8, шесть — 3.0 (замер
+# 06.12.2026, файл 639 МБ грузился семь с лишним минут). Кусок, пришедший раньше
+# своей очереди, ждёт в `part-<смещение>` и дописывается, когда до него дойдёт
+# `data`: её размер остаётся «принято подряд» — на нём стоят докачка, проверка
+# в `finish` и уборка. Сколько кусков может ждать — потолок на диск и на шалость.
+UPLOAD_AHEAD_PARTS = 8
+_UPLOAD_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _upload_lock(folder: Path) -> asyncio.Lock:
+    lock = _UPLOAD_LOCKS.get(folder.name)
+    if lock is None:
+        lock = _UPLOAD_LOCKS[folder.name] = asyncio.Lock()
+    return lock
+
+
+def _store_chunk(folder: Path, offset: int, chunk: bytes, *, ahead: bool, window: int) -> tuple[int, bool]:
+    """Кладёт кусок в приём. Возвращает (принято подряд, кусок принят).
+
+    Зовётся под замком приёма: два куска разом иначе дописали бы `data` вперемешку.
+    """
+    data_path = folder / "data"
+    have = data_path.stat().st_size
+    end = offset + len(chunk)
+    if end <= have:
+        # Повтор уже принятого куска: ответ потерялся на мобильной сети, а байты дошли.
+        return have, True
+    if offset > have:
+        waiting = sum(1 for _ in folder.glob("part-*"))
+        if not ahead or offset - have > window or waiting >= UPLOAD_AHEAD_PARTS:
+            return have, False
+        tmp = folder / f"tmp-{offset}"
+        tmp.write_bytes(chunk)
+        tmp.replace(folder / f"part-{offset}")
+        return have, True
+    if offset < have:
+        return have, False
+    with data_path.open("ab") as fh:
+        fh.write(chunk)
+        have = end
+        # Следом — всё, что пришло раньше очереди и теперь встало встык.
+        while True:
+            part = folder / f"part-{have}"
+            try:
+                body = part.read_bytes()
+            except OSError:
+                break
+            fh.write(body)
+            have += len(body)
+            part.unlink(missing_ok=True)
+    return have, True
+
+
 async def upload_chunk(request: web.Request) -> web.Response:
     own = await _own_upload(request)
     if isinstance(own, web.Response):
         return own
     folder, meta = own
-    data_path = folder / "data"
-    have = data_path.stat().st_size
+    cfg = request.app[CFG_KEY]
     try:
         offset = int(request.query.get("offset", "-1"))
     except ValueError:
         return await _fail(request, 400, "api.bad_offset")
+    if offset < 0:
+        return await _fail(request, 400, "api.bad_offset")
 
     chunk = await request.read()
-    end = offset + len(chunk)
-    if end > meta["size"]:
+    if offset + len(chunk) > meta["size"]:
         return await _fail(request, 400, "api.chunk_too_far")
-    if end <= have:
-        # Повтор уже принятого куска: ответ потерялся на мобильной сети, а байты дошли.
-        return web.json_response({"received": have})
-    if offset != have:
+    try:
+        async with _upload_lock(folder):
+            have, taken = await asyncio.to_thread(
+                _store_chunk, folder, offset, chunk,
+                ahead=request.query.get("ahead") == "1",
+                window=UPLOAD_AHEAD_PARTS * cfg.webapp_chunk_mb * 1024 * 1024,
+            )
+    except FileNotFoundError:
+        # Приём убрали (отмена, уборщик), пока кусок ехал.
+        return await _fail(request, 404, "api.upload_not_found")
+    if not taken:
         # Клиент и сервер разошлись в том, сколько принято. Ответ говорит, откуда
         # продолжать, — клиент перешлёт с нужного места, а не с нуля.
         return await _fail(request, 409, "api.offset_mismatch", extra={"received": have})
-
-    def append() -> None:
-        with data_path.open("ab") as fh:
-            fh.write(chunk)
-
-    await asyncio.to_thread(append)
-    await asyncio.to_thread(_renew_finished_uploads, request.app[CFG_KEY], meta["user_id"], folder)
-    return web.json_response({"received": end})
+    await asyncio.to_thread(_renew_finished_uploads, cfg, meta["user_id"], folder)
+    return web.json_response({"received": have})
 
 
 async def upload_cancel(request: web.Request) -> web.Response:

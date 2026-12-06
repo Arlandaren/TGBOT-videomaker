@@ -1925,7 +1925,12 @@ function guardClosing(on) {
 function putChunk(path, blob, onSent, job) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    if (job) job.xhr = x;
+    if (job) {
+      // Кусков в полёте несколько — отмена обязана оборвать каждый.
+      job.xhrs = job.xhrs || new Set();
+      job.xhrs.add(x);
+      x.onloadend = () => job.xhrs.delete(x);
+    }
     x.open("PUT", path);
     x.setRequestHeader("Authorization", `tma ${tg ? tg.initData : ""}`);
     x.upload.onprogress = (ev) => onSent(ev.loaded);
@@ -1977,13 +1982,50 @@ async function uploadOne(file, onBytes, job = {}) {
       } catch (e) { await retry(e); continue; }
     }
     if (job.received >= size) return job.id;
-    const at = job.received;
-    onBytes(at);
+    // Куски идут в несколько потоков: через туннель один поток даёт 0.65 МБ/с,
+    // четыре — втрое-вчетверо больше (замер 06.12.2026). Кусок, пришедший
+    // раньше очереди, сервер придерживает (`ahead=1`) и дописывает встык;
+    // `received` в ответе — всегда «принято подряд», с него и идёт докачка.
+    const base = job.received;
+    const flying = new Map(); // смещение → отправлено байт
+    let next = base;
+    let landed = 0; // байты кусков этого захода, принятых сервером
+    let halted = false; // заход сорван: его потоки новых кусков не берут
+    const report = () => {
+      let n = base + landed;
+      for (const sent of flying.values()) n += sent;
+      onBytes(Math.min(size, n));
+    };
+    report();
+    const stream = async () => {
+      for (;;) {
+        if (job.cancelled || halted || next >= size) return;
+        const at = next;
+        const blob = file.slice(at, Math.min(size, at + job.chunk));
+        next = at + blob.size;
+        flying.set(at, 0);
+        try {
+          const res = await putChunk(`/api/uploads/${job.id}?offset=${at}&ahead=1`, blob, (n) => { flying.set(at, n); report(); }, job);
+          job.received = Math.max(job.received, res.received || 0);
+          landed += blob.size;
+        } finally {
+          flying.delete(at);
+        }
+        failures = 0;
+        report();
+      }
+    };
     try {
-      const res = await putChunk(`/api/uploads/${job.id}?offset=${at}`, file.slice(at, Math.min(size, at + job.chunk)), (n) => onBytes(at + n), job);
-      job.received = res.received;
-      failures = 0;
+      const streams = [];
+      for (let i = 0; i < UPLOAD_STREAMS; i += 1) streams.push(stream());
+      // Первый сбой обрывает остальные потоки: дальше решает одно место ниже.
+      await Promise.all(streams.map((p) => p.catch((e) => { halted = true; abortChunks(job); throw e; })));
+      // Все куски ушли, а подряд принято меньше (сервер потерял придержанный
+      // кусок) — следующий круг дошлёт с его числа.
+      if (job.received < size && failures++ > 8) throw new Error(tr("upload.lost"));
     } catch (e) {
+      halted = true;
+      abortChunks(job);
       if (job.cancelled) throw CANCELLED;
       // 409 — сервер принял больше или меньше, чем мы думаем: продолжаем с его числа.
       if (e.status === 409 && e.data && typeof e.data.received === "number") { job.received = e.data.received; continue; }
@@ -1991,6 +2033,17 @@ async function uploadOne(file, onBytes, job = {}) {
       if (e.status === 404) { job.id = null; job.received = 0; continue; }
       await retry(e);
     }
+  }
+}
+
+// Сколько кусков одного файла едет разом. Четыре: по замеру каждый поток
+// добавляет скорость почти целиком, а шесть — предел соединений браузера на
+// один адрес, и запросам самого приложения нужно оставить место.
+const UPLOAD_STREAMS = 4;
+
+function abortChunks(job) {
+  for (const x of [...(job.xhrs || [])]) {
+    try { x.abort(); } catch (_) { /* уже завершён */ }
   }
 }
 
@@ -2042,7 +2095,7 @@ function cancelUpload(file) {
   if (!job) return;
   uploads.delete(file);
   job.cancelled = true;
-  try { job.xhr && job.xhr.abort(); } catch (_) { /* уже завершён */ }
+  abortChunks(job);
   job.promise.then(() => {
     if (job.id) api(`/api/uploads/${job.id}`, { method: "DELETE" }).catch(() => { /* уберёт уборщик */ });
   });

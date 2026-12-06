@@ -1974,7 +1974,9 @@ async function uploadOne(file, onBytes, job = {}) {
     if (job.cancelled) throw CANCELLED;
     if (!job.id) {
       try {
-        const start = await api("/api/uploads", { method: "POST", body: { size, name: file.name } });
+        // Отпечаток: тот же файл, присланный раньше, сервер возьмёт у себя.
+        if (job.fingerprint === undefined) job.fingerprint = await fileFingerprint(file);
+        const start = await api("/api/uploads", { method: "POST", body: { size, name: file.name, fingerprint: job.fingerprint } });
         job.id = start.upload_id;
         job.chunk = start.chunk_bytes;
         job.received = start.received || 0;
@@ -2033,6 +2035,28 @@ async function uploadOne(file, onBytes, job = {}) {
       if (e.status === 404) { job.id = null; job.received = 0; continue; }
       await retry(e);
     }
+  }
+}
+
+// Отпечаток файла — размер и три окна по мегабайту (начало, середина, конец):
+// тот же счёт ведёт сервер (`file_fingerprint`). Не хеш целиком: телефон читал
+// бы гигабайт в память. Нечем считать (старый WebView) — файл грузится как обычно.
+const FINGERPRINT_WINDOW = 1024 * 1024;
+
+async function fileFingerprint(file) {
+  try {
+    const size = file.size;
+    const w = FINGERPRINT_WINDOW;
+    const parts = [new TextEncoder().encode(`${size}:`)];
+    const windows = size <= 3 * w ? [[0, size]] : [0, Math.floor(size / 2), size - w].map((at) => [at, at + w]);
+    for (const [from, to] of windows) parts.push(new Uint8Array(await file.slice(from, to).arrayBuffer()));
+    const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.length; }
+    const digest = await crypto.subtle.digest("SHA-256", all);
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (_) {
+    return null;
   }
 }
 

@@ -1898,3 +1898,72 @@ async def test_chunks_far_ahead_are_not_stored(client, monkeypatch):
     if size > 2 * step + 10:
         r = await client.put(f"{url}?offset={2 * step + 1}&ahead=1", data=b"x", headers=auth())
         assert r.status == 409
+
+
+async def test_a_file_sent_before_is_not_uploaded_again(client, monkeypatch, tmp_path):
+    """Тот же файл для второго ролика (06.12.2026: 639 МБ грузились минуты) берётся
+    из хранилища: приём сразу полон. Сверяет сервер сам, по своему отпечатку, и
+    только среди роликов этого человека."""
+    from types import SimpleNamespace
+
+    from src.webapp import server as mod
+
+    body = bytes(range(256)) * 40
+    stored = tmp_path / "stored.mp4"
+    stored.write_bytes(body)
+    other = tmp_path / "other.mp4"
+    other.write_bytes(bytes(reversed(body)))
+    files = {"k/same": stored, "k/other": other}
+    asked: list[int] = []
+
+    async def user_jobs(user_id, limit=30):
+        asked.append(user_id)
+        return [
+            SimpleNamespace(id="j0", source_key="k/other", source_parts=None, source_size=len(body)),
+            SimpleNamespace(id="j1", source_key="k/gone", source_parts=None, source_size=len(body)),
+            SimpleNamespace(id="j2", source_key="k/same", source_parts=None, source_size=len(body)),
+        ]
+
+    async def download(key, path):
+        if key not in files:
+            raise FileNotFoundError(key)
+        Path(path).write_bytes(files[key].read_bytes())
+        return Path(path)
+
+    monkeypatch.setattr(mod.repo, "user_jobs", user_jobs)
+    monkeypatch.setattr(mod.storage, "download", download)
+    monkeypatch.setattr(mod, "REUSE_CANDIDATES", 3)
+    print_ = mod.file_fingerprint(stored)
+
+    r = await client.post("/api/uploads", json={"size": len(body), "fingerprint": print_}, headers=auth())
+    got = await r.json()
+    assert got["reused"] is True and got["received"] == len(body)
+    folder = mod._upload_dir(client.server.app[mod.CFG_KEY], got["upload_id"])
+    assert (folder / "data").read_bytes() == body
+    assert sorted(p.name for p in folder.iterdir()) == ["data", "meta.json"]
+    assert asked and len(set(asked)) == 1, "искали только у этого человека"
+
+    # Другой файл того же размера — обычная загрузка с нуля.
+    r = await client.post("/api/uploads", json={"size": len(body), "fingerprint": "0" * 64}, headers=auth())
+    got = await r.json()
+    assert got["reused"] is False and got["received"] == 0
+    # Приложение без отпечатка (старое, из кэша) в базу не ходит вовсе.
+    asked.clear()
+    r = await client.post("/api/uploads", json={"size": len(body)}, headers=auth())
+    assert (await r.json())["received"] == 0 and not asked
+
+
+def test_the_fingerprint_reads_three_windows_of_a_big_file(tmp_path, monkeypatch):
+    from src.webapp import server as mod
+
+    monkeypatch.setattr(mod, "FINGERPRINT_WINDOW", 100)
+    a = tmp_path / "a"
+    a.write_bytes(bytes(1000))
+    same = mod.file_fingerprint(a)
+    for at, differs in ((50, True), (520, True), (950, True), (300, False)):
+        b = bytearray(1000)
+        b[at] = 1
+        a.write_bytes(bytes(b))
+        assert (mod.file_fingerprint(a) != same) is differs, at
+    a.write_bytes(bytes(1001))
+    assert mod.file_fingerprint(a) != same, "размер входит в отпечаток"

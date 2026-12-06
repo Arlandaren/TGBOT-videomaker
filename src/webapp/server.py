@@ -795,6 +795,61 @@ async def payments_history(request: web.Request) -> web.Response:
     return web.json_response({"items": items[:50]})
 
 
+# Отпечаток файла: его размер и три окна по мегабайту — начало, середина, конец.
+# Не хеш целиком: телефон читал бы гигабайт в память ради одного числа. Считают
+# его обе стороны (`fileFingerprint` в app.js), и сервер СВОЕМУ счёту верит, а
+# присланному — нет: присланный лишь повод заглянуть в хранилище.
+FINGERPRINT_WINDOW = 1024 * 1024
+_FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
+# Сколько прежних роликов того же размера сверяем: каждый — копия файла на диск.
+REUSE_CANDIDATES = 2
+
+
+def file_fingerprint(path: Path) -> str:
+    size = path.stat().st_size
+    w = FINGERPRINT_WINDOW
+    digest = hashlib.sha256(f"{size}:".encode())
+    with path.open("rb") as fh:
+        if size <= 3 * w:
+            digest.update(fh.read())
+        else:
+            for start in (0, size // 2, size - w):
+                fh.seek(start)
+                digest.update(fh.read(w))
+    return digest.hexdigest()
+
+
+async def _reuse_source(user_id: int, size: int, fingerprint: str, data_path: Path) -> bool:
+    """Тот же файл человек уже присылал — кладём в приём копию из хранилища.
+
+    Просьба владельца 06.12.2026: видео на 639 МБ грузится минуты, а второй
+    ролик из того же файла (другой стиль, другие галочки) грузил его заново.
+    Ищем только среди роликов САМОГО человека: чужой файл по отпечатку никому
+    не выдаётся. Ролик из нескольких кусков не годится — его исходник лежит
+    частями. Сбой здесь ничего не стоит: файл просто загрузится как обычно.
+    """
+    try:
+        jobs = await repo.user_jobs(user_id, limit=30)
+    except Exception as e:  # noqa: BLE001 — без базы приём всё равно работает
+        log.warning("повтор исходника: список роликов не прочитан: %s", e)
+        return False
+    same = [j for j in jobs if j.source_key and not j.source_parts and j.source_size == size]
+    tmp = data_path.with_name("reuse.tmp")
+    for job in same[:REUSE_CANDIDATES]:
+        try:
+            await storage.download(job.source_key, tmp)
+            if await asyncio.to_thread(file_fingerprint, tmp) == fingerprint:
+                tmp.replace(data_path)
+                log.info("приём: файл уже есть (ролик %s) — %d МБ не грузим заново",
+                         job.id, size // (1024 * 1024))
+                return True
+        except Exception as e:  # noqa: BLE001 — файл уже убран по сроку хранения и т. п.
+            log.info("повтор исходника: ролик %s не подошёл: %s", job.id, e)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return False
+
+
 async def upload_start(request: web.Request) -> web.Response:
     cfg = request.app[CFG_KEY]
     user: WebAppUser = request[USER_KEY]
@@ -841,9 +896,18 @@ async def upload_start(request: web.Request) -> web.Response:
         json.dumps({"user_id": user.id, "size": size, "name": str(body.get("name") or "")[:200]}),
         encoding="utf-8",
     )
-    return web.json_response(
-        {"upload_id": upload_id, "chunk_bytes": cfg.webapp_chunk_mb * 1024 * 1024, "received": 0}
+    fingerprint = body.get("fingerprint")
+    reused = (
+        isinstance(fingerprint, str)
+        and bool(_FINGERPRINT.match(fingerprint))
+        and await _reuse_source(user.id, size, fingerprint, folder / "data")
     )
+    return web.json_response({
+        "upload_id": upload_id,
+        "chunk_bytes": cfg.webapp_chunk_mb * 1024 * 1024,
+        "received": size if reused else 0,
+        "reused": reused,
+    })
 
 
 async def _own_upload(

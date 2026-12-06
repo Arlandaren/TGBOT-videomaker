@@ -430,3 +430,34 @@ def test_the_captions_switch_takes_the_blocks_off_the_sheet():
     apply_captions(edl, JobOptions.for_new_job({"captions": False}).captions)
     assert edl.captions == [] and validate_edl(edl) == []
     assert validate_edl(EDL.model_validate_json(edl.model_dump_json())) == []
+
+
+def test_letters_the_theme_font_lacks_switch_the_reel_to_a_font_that_has_them():
+    """Таджикский (06.12.2026): в Jost темы по умолчанию нет ғ ӣ қ ӯ ҳ ҷ — слово
+    вышло бы с дырами. Ролик идёт запасным шрифтом; русский ролик и тема, чей
+    шрифт эти буквы несёт, не меняются."""
+    from src.core.geometry import load_metrics
+    from src.core.options import FALLBACK_FONT, readable_font
+
+    tajik = ["Салом", "дӯстон,", "ҳаёт", "қадр", "ҷавон", "ғалаба", "бӣно"]
+    russian = ["Привет", "друзья,", "ёжик"]
+    spotlight, glass = load_preset("spotlight"), load_preset("glass")
+
+    assert readable_font(spotlight, "theme", russian) == "theme"
+    assert readable_font(spotlight, "theme", tajik) == FALLBACK_FONT
+    assert readable_font(glass, "theme", tajik) == "theme", "Montserrat эти буквы несёт"
+    # Запасной шрифт обязан их нести — иначе замена ничего не чинит.
+    have = set(load_metrics(FONTS[FALLBACK_FONT][1].file).advances)
+    assert set("ғӣқӯҳҷҒӢҚӮҲҶ") <= have
+    # Латиница с диакритикой — не повод менять шрифт всего ролика.
+    assert readable_font(spotlight, "theme", ["café", "naïve"]) == "theme"
+    # Каждая тема на таджикском получает шрифт, которым его можно нарисовать.
+    from pathlib import Path
+
+    import src.core.preset as preset_mod
+
+    themes = sorted(p.stem for p in (Path(preset_mod.__file__).parent / "presets").glob("*.json"))
+    assert "spotlight" in themes
+    for name in themes:
+        font = readable_font(load_preset(name), "theme", tajik)
+        assert readable_font(load_preset(name), font, tajik) == font, name

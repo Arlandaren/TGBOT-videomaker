@@ -26,6 +26,7 @@ from src.core.options import (
     apply_font,
     apply_grade,
     job_settings,
+    readable_font,
 )
 from src.core.preset import load_preset
 from src.core.camera import filmed_plan
@@ -337,13 +338,18 @@ async def process_video(
         edl_from_llm = bool(directed.get("from_llm"))
         # Шрифт — в ЛИСТ, а не только в стиль: перерендер получает ровно лист,
         # и выбор, оставшийся в опциях задачи, до него бы не доехал (инвариант 4).
-        edl.font = options.font
+        # Буквы, которых нет в шрифте темы (таджикские ғ қ ҳ ҷ), — ролик идёт
+        # запасным шрифтом, а не с дырами в словах (`options.readable_font`).
+        base = load_preset(preset or edl.preset)
+        edl.font = readable_font(base, options.font, (w.text for w in words))
+        if edl.font != options.font:
+            log.info("в шрифте темы %s нет букв этой речи — субтитры шрифтом %s", base.name, edl.font)
         # Галочка «Субтитры»: до графики и звука — щелчки на блоках и обход
         # субтитра плашками считаются уже по листу без текста.
         apply_captions(edl, options.captions)
         style = apply_grade(
             apply_font(
-                apply_accent(load_preset(preset or edl.preset), options.accent), options.font
+                apply_accent(base, options.accent), edl.font
             ),
             options.grade,
         )

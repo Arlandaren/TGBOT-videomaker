@@ -491,6 +491,14 @@ LANGUAGE_SWITCH_PROB = 0.8
 LANGUAGE_KEEP_PROB = 0.1
 
 
+# Таджикский и персидский — одна речь в двух письмах, и Whisper таджикскую запись
+# часто называет персидской. Персидский он пишет вязью, которой в шрифтах
+# субтитров нет (`unreadable_share` — ролик уходил в отказ), а таджикский —
+# кириллицей. Поэтому услышанный персидский распознаётся как таджикский
+# (просьба владельца 06.12.2026): читаемые субтитры вместо отказа.
+CYRILLIC_TWIN: dict[str, str] = {"fa": "tg"}
+
+
 def choose_language(
     configured: str | None,
     detected: str | None,
@@ -502,13 +510,14 @@ def choose_language(
     Без настроенного языка — услышанный (прежнее «автоопределение»). С
     настроенным он остаётся, пока запись не говорит уверенно обратное.
     """
+    twin = CYRILLIC_TWIN.get(detected or "", detected)
     if not configured:
-        return detected or None
+        return twin or None
     if not detected or detected == configured:
         return configured
     kept = float((all_probs or {}).get(configured, 0.0))
     if probability >= LANGUAGE_SWITCH_PROB and kept < LANGUAGE_KEEP_PROB:
-        return detected
+        return twin
     return configured
 
 
@@ -834,6 +843,10 @@ def _language_code(name: str | None) -> str:
 
 def _api_retry_language(configured: str | None, heard: str) -> str | None:
     """Язык, на котором надо переспросить API, или None — ответ годится как есть."""
+    if heard in CYRILLIC_TWIN:
+        # Услышан персидский: вязь субтитры не нарисуют — переспрашиваем
+        # кириллицей (второй платный проход, только на таких роликах).
+        return CYRILLIC_TWIN[heard]
     if not configured or not heard or heard == configured:
         return None
     return configured if heard in _CONFUSABLE.get(configured, ()) else None
@@ -1057,6 +1070,10 @@ def _transcribe_openai_impl(wav: Path, *, language: str | None) -> ASRResult:
             elif language and result.language != language:
                 log.info("язык записи — %s, а не настроенный %s: распознаю на нём",
                          result.language, language)
+            if retry:
+                # API мог назвать язык по-своему и на втором проходе — дальше
+                # (корректор, режиссёр) идёт тот, на котором спросили.
+                result.language = retry
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)

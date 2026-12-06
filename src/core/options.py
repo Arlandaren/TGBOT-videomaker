@@ -410,6 +410,50 @@ def apply_accent(preset: Preset, accent: str) -> Preset:
     return clone
 
 
+# Шрифт для речи, буквы которой шрифт темы не несёт. Oswald — нейтральный
+# гротеск с полной расширенной кириллицей; он же вторым шрифтом стоит в теме по
+# умолчанию, так что её большое слово остаётся прежним.
+FALLBACK_FONT = "narrow"
+
+
+def readable_font(preset: Preset, font: str, words: Any) -> str:
+    """Шрифт ролика, которым его слова можно нарисовать: `font` или запасной.
+
+    Таджикские ғ ӣ қ ӯ ҳ ҷ (как и казахские, узбекские) есть не во всех шрифтах
+    тем: в Jost темы по умолчанию их нет вовсе, и слово вышло бы с дырами или
+    буквами чужого шрифта посреди строки. Покрытие читается из выгруженных
+    метрик — тех же, по которым считается раскладка.
+
+    Срабатывает только на буквах кириллицы: латинское «é» в русском ролике —
+    не повод менять шрифт всего ролика.
+    """
+    import unicodedata
+
+    from src.core.geometry import load_metrics
+
+    letters = {
+        ch for w in words for ch in str(w)
+        if ch.isalpha() and unicodedata.name(ch, "").startswith("CYRILLIC")
+    }
+    letters |= {ch.upper() for ch in letters} | {ch.lower() for ch in letters}
+
+    def missing(key: str) -> set[str]:
+        styled = apply_font(preset, key)
+        files = [styled.font.file or ""]
+        if styled.accent_font is not None:
+            files.append(styled.accent_font.file)
+        out: set[str] = set()
+        for file in files:
+            if file:
+                out |= letters - set(load_metrics(file).advances)
+        return out
+
+    lost = missing(font)
+    if not lost or font == FALLBACK_FONT or len(missing(FALLBACK_FONT)) >= len(lost):
+        return font
+    return FALLBACK_FONT
+
+
 def apply_font(preset: Preset, font: str) -> Preset:
     """Пресет с другим шрифтом субтитра. Исходный объект не трогается.
 

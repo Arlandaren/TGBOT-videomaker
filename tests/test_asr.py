@@ -934,3 +934,41 @@ def test_snap_leaves_far_and_flat_recordings_alone(tmp_path):
     flat = _wav(tmp_path / "b.wav", [(0.0, 2.5)])
     assert snap_word_onsets([Word(idx=0, text="раз", start=0.7, end=1.0)], flat) == 0
     assert snap_word_onsets([Word(idx=0, text="раз", start=0.7, end=1.0)], tmp_path / "нет.wav") == 0
+
+
+def test_api_asks_for_tajik_when_it_hears_persian(monkeypatch, tmp_path):
+    """Таджикскую речь Whisper называет персидской и пишет вязью, которой в
+    шрифтах субтитров нет: ролик уходил в отказ. Переспрашиваем кириллицей."""
+    from src.pipeline import asr
+
+    fa = _api_payload("persian", [_api_seg("سلام دوستان", 0.0, 1.0)],
+                      [("سلام", 0.0, 0.4), ("دوستان", 0.5, 0.9)])
+    tg = _api_payload("tajik", [_api_seg("Салом дӯстон.", 0.0, 1.0)],
+                      [("Салом", 0.0, 0.4), ("дӯстон", 0.5, 0.9)])
+    requests = _fake_api(monkeypatch, [(200, fa), (200, tg)])
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
+                                 language="ru", model_name="small")
+    assert got.language == "tg" and [w.text for w in got.words] == ["Салом", "дӯстон."]
+    assert len(requests) == 2 and 'name="language"' in _form(requests[1])
+    assert asr.unreadable_share(got.words) == 0.0
+
+
+def test_tajik_heard_as_tajik_needs_no_second_pass(monkeypatch, tmp_path):
+    from src.pipeline import asr
+
+    tg = _api_payload("tajik", [_api_seg("Салом дӯстон.", 0.0, 1.0)],
+                      [("Салом", 0.0, 0.4), ("дӯстон", 0.5, 0.9)])
+    requests = _fake_api(monkeypatch, [(200, tg)])
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
+                                 language="ru", model_name="small")
+    assert got.language == "tg" and len(requests) == 1
+
+
+def test_the_local_model_reads_persian_as_tajik_too():
+    from src.pipeline.asr import choose_language
+
+    assert choose_language("ru", "fa", 0.95, {"fa": 0.95, "ru": 0.01}) == "tg"
+    assert choose_language("", "fa", 0.5, {}) == "tg"
+    assert choose_language("ru", "tg", 0.9, {"tg": 0.9}) == "tg"
+    # Неуверенный персидский поверх настроенного русского — по-прежнему русский.
+    assert choose_language("ru", "fa", 0.5, {"fa": 0.5, "ru": 0.4}) == "ru"

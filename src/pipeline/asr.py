@@ -1055,7 +1055,17 @@ def _parse_openai(payload: dict, *, model_name: str) -> ASRResult:
     )
 
 
-def _transcribe_openai_impl(wav: Path, *, language: str | None) -> ASRResult:
+# Языки, которые API не принимает параметром `language`: прод 06.12.2026 —
+# «Language 'tg' is not supported» (400) на переспросе таджикским. Такой ролик
+# сразу уходит локальной модели, она таджикский знает: без заведомо
+# проваленного запроса и без проходов модели текста, которая без подсказки
+# языка написала бы ту же вязь.
+_API_UNSUPPORTED_LANGUAGES = frozenset({"tg"})
+
+
+def _transcribe_openai_impl(
+    wav: Path, *, language: str | None, local_model: str = ""
+) -> ASRResult:
     model_name = settings.openai_asr_model
     audio, mime, tmp = _api_audio(wav)
     try:
@@ -1067,6 +1077,16 @@ def _transcribe_openai_impl(wav: Path, *, language: str | None) -> ASRResult:
                 _openai_request(audio, mime, language=None, client=client), model_name=model_name
             )
             retry = _api_retry_language(language, result.language)
+            if retry in _API_UNSUPPORTED_LANGUAGES:
+                log.info("API услышал %s, а %s он не распознаёт — распознаю локально",
+                         result.language, retry)
+                cost = result.meta["cost_usd"]
+                result = _transcribe_faster_whisper(
+                    wav, language=retry, model_name=local_model or settings.whisper_model
+                )
+                result.language = retry
+                result.meta["cost_usd"] = cost
+                return result
             if retry:
                 log.info("API услышал %s вместо %s — распознаю на %s", result.language, retry, retry)
                 cost = result.meta["cost_usd"]
@@ -1102,7 +1122,7 @@ def _transcribe_openai(wav: Path, *, language: str | None, model_name: str) -> A
         log.warning("ASR_BACKEND=openai, но ключа OpenAI нет — распознаю локально")
         return _transcribe_faster_whisper(wav, language=language, model_name=model_name)
     try:
-        result = _transcribe_openai_impl(wav, language=language)
+        result = _transcribe_openai_impl(wav, language=language, local_model=model_name)
     except Exception as e:  # noqa: BLE001 — отказ API не должен ронять задачу
         log.warning(
             "Whisper API не справился (%s: %s) — распознаю локально на faster-whisper",
@@ -1279,7 +1299,7 @@ def lay_text(words: list[Word], text: str, *, duration: float = 0.0) -> tuple[li
 def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
     """Текст модели текста поверх слов `result`. Любой сбой — `result` как есть."""
     model = settings.openai_asr_text_model
-    if not model or not result.words:
+    if not model or not result.words or result.language in _API_UNSUPPORTED_LANGUAGES:
         return result
     try:
         audio, mime, tmp = _api_audio(wav)

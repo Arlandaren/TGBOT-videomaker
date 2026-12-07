@@ -940,20 +940,31 @@ def test_snap_leaves_far_and_flat_recordings_alone(tmp_path):
     assert snap_word_onsets([Word(idx=0, text="раз", start=0.7, end=1.0)], tmp_path / "нет.wav") == 0
 
 
-def test_api_asks_for_tajik_when_it_hears_persian(monkeypatch, tmp_path):
+def test_tajik_goes_straight_to_the_local_model(monkeypatch, tmp_path):
     """Таджикскую речь Whisper называет персидской и пишет вязью, которой в
-    шрифтах субтитров нет: ролик уходил в отказ. Переспрашиваем кириллицей."""
+    шрифтах субтитров нет. Переспросить API таджикским нельзя: «Language 'tg'
+    is not supported» (прод 06.12.2026) — ролик сразу распознаётся локально,
+    и модель текста его не трогает."""
+    from src.core.edl import Word
     from src.pipeline import asr
 
     fa = _api_payload("persian", [_api_seg("سلام دوستان", 0.0, 1.0)],
                       [("سلام", 0.0, 0.4), ("دوستان", 0.5, 0.9)])
-    tg = _api_payload("tajik", [_api_seg("Салом дӯстон.", 0.0, 1.0)],
-                      [("Салом", 0.0, 0.4), ("дӯстон", 0.5, 0.9)])
-    requests = _fake_api(monkeypatch, [(200, fa), (200, tg)])
+    requests = _fake_api(monkeypatch, [(200, fa)], text_model="gpt-transcribe")
+    asked: list[tuple] = []
+
+    def fake_fw(wav, *, language, model_name):
+        asked.append((language, model_name))
+        return asr.ASRResult(words=[Word(idx=0, text="Салом", start=0.0, end=0.4),
+                                    Word(idx=1, text="дӯстон.", start=0.5, end=0.9)],
+                             language="tg", backend="faster_whisper", model=model_name)
+
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper", fake_fw)
     got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
-                                 language="ru", model_name="small")
+                                 language="ru", model_name="large-v3-turbo")
+    assert asked == [("tg", "large-v3-turbo")] and len(requests) == 1
     assert got.language == "tg" and [w.text for w in got.words] == ["Салом", "дӯстон."]
-    assert len(requests) == 2 and 'name="language"' in _form(requests[1])
+    assert got.meta["cost_usd"] > 0, "первый проход API оплачен — это видно"
     assert asr.unreadable_share(got.words) == 0.0
 
 

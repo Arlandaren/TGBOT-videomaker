@@ -181,7 +181,7 @@ const I18N = {
     "profile.language": "Язык", "profile.theme": "Тема",
     "profile.invite": "Пригласить друга", "profile.invite_sub": "{p}% с каждой оплаты — вам на баланс",
     "profile.login": "Вход и уведомления", "profile.channel": "Официальный канал", "profile.support": "Поддержка",
-    "profile.offer": "Публичная оферта",
+    "profile.offer": "Публичная оферта", "profile.privacy": "Политика конфиденциальности",
     "profile.hint_admin": "Вы в списке владельцев: монтаж без списаний. Чтобы проверить оплату как обычный пользователь, уберите свой id из ADMIN_IDS.",
     "blocker.title": "Откройте из Telegram", "blocker.text": "Приложение работает внутри бота: нажмите кнопку «Приложение» в чате.",
     "blocker.failed": "Не получилось открыть",
@@ -360,7 +360,7 @@ const I18N = {
     "profile.language": "Language", "profile.theme": "Theme",
     "profile.invite": "Invite a friend", "profile.invite_sub": "{p}% of every payment — to your balance",
     "profile.login": "Sign-in and notifications", "profile.channel": "Official channel", "profile.support": "Support",
-    "profile.offer": "Public offer",
+    "profile.offer": "Public offer", "profile.privacy": "Privacy policy",
     "profile.hint_admin": "You're on the owners list: editing is free. To test payments as a regular user, remove your id from ADMIN_IDS.",
     "blocker.title": "Open from Telegram", "blocker.text": "This app runs inside the bot: tap the “App” button in the chat.",
     "blocker.failed": "Couldn't open the app",
@@ -571,6 +571,8 @@ function openTelegram(url) {
 
 // Ссылка из настроек сервера: адрес Telegram открывает сам Telegram, остальное — браузер.
 function openLink(url) {
+  // Свои страницы (`/legal/…`) приходят путём: адрес туннеля знает только сам WebView.
+  if (url && url.startsWith("/")) url = new URL(url, location.href).href;
   if (/^https:\/\/t\.me\//i.test(url)) openTelegram(url);
   else if (tg && tg.openLink) tg.openLink(url);
   else window.open(url, "_blank");
@@ -3738,6 +3740,7 @@ function renderProfile() {
   // Канал и оферта — только с адресом: строка в никуда хуже отсутствующей.
   $("#open-channel").hidden = !links.channel;
   $("#open-offer").hidden = !links.offer;
+  $("#open-privacy").hidden = !links.privacy;
 }
 
 function renderBalance() {
@@ -4059,6 +4062,7 @@ async function main() {
   // Без контакта поддержки пишут самому боту: там есть кнопка «Поддержка».
   $("#open-support").addEventListener("click", () => { haptic(); openLink(links().support || botChat()); });
   $("#open-offer").addEventListener("click", () => { haptic(); openLink(links().offer); });
+  $("#open-privacy").addEventListener("click", () => { haptic(); openLink(links().privacy); });
 
   // Вкладка приходит параметром `?screen=`, а не фрагментом: фрагмент занят
   // Telegram — в нём едут параметры запуска (`#tgWebAppData=…`).

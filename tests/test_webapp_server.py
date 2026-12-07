@@ -1787,10 +1787,12 @@ async def test_the_thumbnail_is_a_frame_of_the_reel(client, monkeypatch, tmp_pat
 
 async def test_bootstrap_carries_the_profile_links_and_the_partner_share(booted):
     """Строки профиля «Официальный канал», «Поддержка», «Публичная оферта» ведут
-    по ссылкам с сервера; ненастроенная ссылка — пустая, и строки в приложении нет."""
+    по ссылкам с сервера; ненастроенная ссылка — пустая, и строки в приложении нет.
+    Оферта и политика без своего адреса ведут на страницы самого приложения."""
     body = await (await booted.get("/api/bootstrap", headers=auth())).json()
-    assert set(body["links"]) == {"channel", "support", "offer"}
-    assert body["links"]["channel"] == "" and body["links"]["offer"] == ""
+    assert set(body["links"]) == {"channel", "support", "offer", "privacy"}
+    assert body["links"]["channel"] == ""
+    assert body["links"]["offer"] == "/legal/offer" and body["links"]["privacy"] == "/legal/privacy"
     assert body["partner_percent"] == 15
 
 
@@ -1967,3 +1969,34 @@ def test_the_fingerprint_reads_three_windows_of_a_big_file(tmp_path, monkeypatch
         assert (mod.file_fingerprint(a) != same) is differs, at
     a.write_bytes(bytes(1001))
     assert mod.file_fingerprint(a) != same, "размер входит в отпечаток"
+
+
+# ------------------------------------------------------------------ документы
+
+
+async def test_offer_and_privacy_pages_are_public(client):
+    for name, heading in (("offer", "Пользовательское соглашение"), ("privacy", "Политика конфиденциальности")):
+        r = await client.get(f"/legal/{name}")
+        assert r.status == 200
+        page = await r.text()
+        assert heading in page
+        assert "<h2>1." in page
+
+
+async def test_unknown_legal_page_is_404(client):
+    assert (await client.get("/legal/secrets")).status == 404
+    assert (await client.get("/legal/..%2Fserver.py")).status == 404
+
+
+def test_legal_markdown_escapes_html_and_keeps_only_https_links():
+    from src.webapp.server import legal_html
+
+    title, body = legal_html(
+        "# Док <b>\n\n## 1. Раздел\n\n**Жирно** и [бот](https://t.me/x), но не [это](javascript:alert(1))."
+    )
+    assert title == "Док <b>"
+    assert "<h1>Док &lt;b&gt;</h1>" in body
+    assert "<h2>1. Раздел</h2>" in body
+    assert "<strong>Жирно</strong>" in body
+    assert '<a href="https://t.me/x">бот</a>' in body
+    assert "javascript:" in body and 'href="javascript' not in body

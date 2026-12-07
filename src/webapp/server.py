@@ -30,6 +30,7 @@ import uuid
 import weakref
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from html import escape as html_escape
 from pathlib import Path
 from typing import Any
 
@@ -685,8 +686,77 @@ async def _links(cfg: Settings) -> dict[str, str]:
     return {
         "channel": cfg.channel_url.strip(),
         "support": _tg_link(support),
-        "offer": cfg.offer_url.strip(),
+        # Свой адрес из OFFER_URL главнее; без него — страница самого приложения.
+        "offer": cfg.offer_url.strip() or "/legal/offer",
+        "privacy": "/legal/privacy",
     }
+
+
+# ------------------------------------------------------------------ документы
+
+# Оферта и политика лежат Markdown-файлами: юрист правит текст, а не вёрстку.
+LEGAL = Path(__file__).parent / "legal"
+LEGAL_DOCS = ("offer", "privacy")
+
+
+def _inline_md(text: str) -> str:
+    """Экранирует строку и размечает **жирное** и [ссылки](https://…)."""
+    out = html_escape(text, quote=True)
+    out = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", out)
+    return re.sub(r"\[([^\]]+)\]\((https://[^)\s]+)\)", r'<a href="\2">\1</a>', out)
+
+
+def legal_html(markdown: str) -> tuple[str, str]:
+    """Markdown документа → (заголовок, тело HTML).
+
+    Понимает ровно то, что есть в документах: `#`, `##`, абзацы через пустую
+    строку, жирное и ссылки. Полноценный разборщик ради двух файлов не нужен.
+    """
+    title, parts = "", []
+    for block in re.split(r"\n\s*\n", markdown.strip()):
+        line = " ".join(block.split())
+        if line.startswith("# "):
+            title = line[2:]
+            parts.append(f"<h1>{_inline_md(title)}</h1>")
+        elif line.startswith("## "):
+            parts.append(f"<h2>{_inline_md(line[3:])}</h2>")
+        elif line:
+            parts.append(f"<p>{_inline_md(line)}</p>")
+    return title, "\n".join(parts)
+
+
+LEGAL_PAGE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+:root {{ color-scheme: light dark; --bg: #fff; --fg: #1c1c1e; --muted: #6e6e73; --link: #0a7aff; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg: #111113; --fg: #f2f2f7; --muted: #a1a1a6; --link: #4da3ff; }} }}
+body {{ margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }}
+main {{ max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }}
+h1 {{ font-size: 24px; line-height: 1.25; margin: 0 0 12px; }}
+h2 {{ font-size: 18px; margin: 28px 0 8px; }}
+p {{ margin: 0 0 12px; overflow-wrap: anywhere; }}
+a {{ color: var(--link); }}
+h1 + p {{ color: var(--muted); }}
+</style></head>
+<body><main>
+{body}
+</main></body></html>
+"""
+
+
+async def legal_page(request: web.Request) -> web.Response:
+    name = request.match_info["name"]
+    if name not in LEGAL_DOCS:
+        raise web.HTTPNotFound()
+    title, body = legal_html((LEGAL / f"{name}.md").read_text(encoding="utf-8"))
+    return web.Response(
+        text=LEGAL_PAGE.format(title=html_escape(title), body=body),
+        content_type="text/html",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 def _packages_view(cfg: Settings) -> list[dict[str, Any]]:
@@ -2250,6 +2320,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app[WISH_KEY] = {}
     app.router.add_get("/", index)
     app.router.add_static("/static/", STATIC)
+    app.router.add_get("/legal/{name}", legal_page)
     app[THUMB_LOCK_KEY] = asyncio.Lock()
     app.router.add_get("/media/{job_id}.mp4", media)
     app.router.add_get("/media/{job_id}.jpg", thumb)

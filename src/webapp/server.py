@@ -43,6 +43,7 @@ from src.core.geometry import load_metrics, metrics_for, space_width
 from src.core.i18n import LANGS, error_text, lang_of, stage_title, t, tokens_text
 from src.core.options import ACCENTS, FONTS, JobOptions, available_switches, theme_label
 from src.core.preset import available, load_preset
+from src.core.ui_font import unicode_range
 from src.core.referral import code_of
 from src.db import repo
 from src.db.models import Job, JobStatus
@@ -604,6 +605,10 @@ async def bootstrap(request: web.Request) -> web.Response:
                 {"key": k, "title": titles.get(lang, titles["ru"]), "color": color}
                 for k, (titles, color) in ACCENTS.items()
             ],
+            # Какие символы лежат в урезанных начертаниях: приложение
+            # объявляет их этим `unicode-range`, и список обязан быть
+            # один с тем, которым они нарезаны (`core/ui_font.py`).
+            "font_ui_range": unicode_range(),
             "packages": _packages_view(cfg),
             # Способы оплаты по порядку показа: включённые способы PayHot и звёзды.
             "pay_methods": _pay_methods_view(cfg),
@@ -2154,6 +2159,43 @@ def _gzipped_font(path: Path, mtime_ns: int) -> bytes:
     return gzip.compress(path.read_bytes(), 9)
 
 
+def _known_font_files() -> set[str]:
+    """Имена файлов, которые приложению вообще можно просить."""
+    allowed = {choice.file for _, choice in FONTS.values() if choice}
+    for preset in available():
+        try:
+            loaded = load_preset(preset)
+        except Exception:  # noqa: BLE001 — битый пресет не должен ронять раздачу
+            continue
+        allowed.add(loaded.font.file)
+        if loaded.accent_font:
+            allowed.add(loaded.accent_font.file)
+    return allowed
+
+
+async def font_ui(request: web.Request) -> web.StreamResponse:
+    """Урезанное начертание для ленты выбора (`assets/fonts/ui`).
+
+    В нём только буквы названий тем и образец «Аа» — 8-19 КБ вместо 60-400.
+    Приложение объявляет его тем же именем семейства, что и полный файл, но с
+    `unicode-range`, поэтому браузер сам берёт маленький на ленту и полный на
+    русскую фразу превью (`src/core/ui_font.py`).
+    """
+    cfg = request.app[CFG_KEY]
+    name = request.match_info["name"]
+    path = Path(cfg.fonts_dir) / "ui" / name
+    if name not in _known_font_files() or not path.is_file():
+        return _json_error(404, t("api.font_not_found", _browser_lang(request)))
+    headers = {"Cache-Control": "public, max-age=86400", "Vary": "Accept-Encoding"}
+    accept = request.headers.get("Accept-Encoding", "").lower().replace(" ", "")
+    if "gzip" in accept and "gzip;q=0" not in accept:
+        body = await asyncio.to_thread(_gzipped_font, path, path.stat().st_mtime_ns)
+        return web.Response(
+            body=body, headers={**headers, "Content-Encoding": "gzip"}, content_type="font/ttf"
+        )
+    return web.FileResponse(path, headers=headers)
+
+
 async def font(request: web.Request) -> web.StreamResponse:
     """Шрифт темы для превью. Отдаём только файлы, которые назвал какой-то пресет."""
     cfg = request.app[CFG_KEY]
@@ -2161,17 +2203,8 @@ async def font(request: web.Request) -> web.StreamResponse:
     # Разрешены и шрифты тем, и вся библиотека выбора: раньше список собирался
     # только из пресетов, и шрифт, которого не назвала ни одна тема, браузер бы
     # не получил — чип выбора показывал бы превью чужим шрифтом.
-    allowed = {choice.file for _, choice in FONTS.values() if choice}
-    for preset in available():
-        try:
-            loaded = load_preset(preset)
-        except Exception:  # noqa: BLE001
-            continue
-        allowed.add(loaded.font.file)
-        if loaded.accent_font:
-            allowed.add(loaded.accent_font.file)
     path = Path(cfg.fonts_dir) / name
-    if name not in allowed or not path.is_file():
+    if name not in _known_font_files() or not path.is_file():
         return _json_error(404, t("api.font_not_found", _browser_lang(request)))
     headers = {"Cache-Control": "public, max-age=86400", "Vary": "Accept-Encoding"}
     # `gzip;q=0` — это явный ОТКАЗ от сжатия, а не просьба о нём: подстрока
@@ -2220,6 +2253,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app[THUMB_LOCK_KEY] = asyncio.Lock()
     app.router.add_get("/media/{job_id}.mp4", media)
     app.router.add_get("/media/{job_id}.jpg", thumb)
+    app.router.add_get("/fonts/ui/{name}", font_ui)
     app.router.add_get("/fonts/{name}", font)
     app.router.add_get("/api/bootstrap", bootstrap)
     app.router.add_post("/api/uploads", upload_start)

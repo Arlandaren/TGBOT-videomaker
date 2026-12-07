@@ -54,7 +54,7 @@
       "edge": "left",
       "edge_ratio": 0.18,
       "max_lines": 4,
-      "max_line_width_ratio": 0.3,
+      "max_line_width_ratio": 0.275,
       "panel": false
     },
     "title_card": {

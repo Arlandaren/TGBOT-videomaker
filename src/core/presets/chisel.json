@@ -44,7 +44,7 @@
     "max_lines": 3,
     "min_word_scale": 0.45,
     "fill_max_scale": 1.5,
-    "pinned": false,
+    "pinned": true,
     "quiet": {
       "enabled": true,
       "position": "top",
@@ -55,7 +55,7 @@
       "edge": "left",
       "edge_ratio": 0.18,
       "max_lines": 4,
-      "max_line_width_ratio": 0.3,
+      "max_line_width_ratio": 0.335,
       "panel": false
     },
     "title_card": {

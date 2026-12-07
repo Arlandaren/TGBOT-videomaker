@@ -624,7 +624,7 @@ def _api_payload(language, segments, words, duration=10.0):
             "words": [{"word": w, "start": s, "end": e} for w, s, e in words]}
 
 
-def _fake_api(monkeypatch, responses, *, key="sk-test"):
+def _fake_api(monkeypatch, responses, *, key="sk-test", text_model="", keyterms=""):
     """Двойник API: отдаёт ответы по очереди и запоминает запросы."""
     import httpx
 
@@ -641,6 +641,9 @@ def _fake_api(monkeypatch, responses, *, key="sk-test"):
 
     monkeypatch.setattr(asr.settings, "openai_api_key", key)
     monkeypatch.setattr(asr.settings, "openai_asr_api_key", "")
+    # Эти тесты — про проход whisper-1; модель текста проверяется отдельно.
+    monkeypatch.setattr(asr.settings, "openai_asr_text_model", text_model)
+    monkeypatch.setattr(asr.settings, "asr_keyterms", keyterms)
     monkeypatch.setattr(asr, "_openai_client",
                         lambda: httpx.Client(transport=httpx.MockTransport(handle)))
     return requests
@@ -800,6 +803,7 @@ def test_a_dropped_connection_is_retried_not_sent_to_the_local_model(monkeypatch
 
     monkeypatch.setattr(asr.settings, "openai_api_key", "sk-test")
     monkeypatch.setattr(asr.settings, "openai_asr_api_key", "")
+    monkeypatch.setattr(asr.settings, "openai_asr_text_model", "")
     monkeypatch.setattr(asr, "_openai_client",
                         lambda: httpx.Client(transport=httpx.MockTransport(handle)))
     monkeypatch.setattr(asr, "_transcribe_faster_whisper",
@@ -972,3 +976,126 @@ def test_the_local_model_reads_persian_as_tajik_too():
     assert choose_language("ru", "tg", 0.9, {"tg": 0.9}) == "tg"
     # Неуверенный персидский поверх настроенного русского — по-прежнему русский.
     assert choose_language("ru", "fa", 0.5, {"fa": 0.5, "ru": 0.4}) == "ru"
+
+
+# ------------------------------------------------------------------ текст поверх таймингов
+
+
+def _w(text, start, end, prob=0.9):
+    from src.core.edl import Word
+
+    return Word(idx=0, text=text, start=start, end=end, prob=prob)
+
+
+def test_text_model_words_take_the_timings_of_their_whisper_pairs():
+    from src.pipeline.asr import lay_text
+
+    words = [_w("привет", 0.0, 0.4), _w("всем", 0.5, 0.9), _w("клипли", 1.0, 1.5),
+             _w("лучший", 1.6, 2.0), _w("бот", 2.1, 2.4)]
+    raw, stats = lay_text(words, "Привет всем! Cliply — лучший бот.", duration=3.0)
+    assert [r[0] for r in raw] == ["Привет", "всем!", "Cliply", "лучший", "бот."]
+    assert [(r[1], r[2]) for r in raw] == [(0.0, 0.4), (0.5, 0.9), (1.0, 1.5),
+                                           (1.6, 2.0), (2.1, 2.4)]
+    assert stats["replaced"] == 1 and stats["dropped"] == 0
+
+
+def test_a_split_word_shares_the_time_of_the_one_it_replaces():
+    from src.pipeline.asr import lay_text
+
+    raw, _ = lay_text([_w("раз", 0.0, 0.3), _w("тикток", 0.4, 1.0), _w("два", 1.1, 1.4)],
+                      "раз Тик Ток два")
+    assert [r[0] for r in raw] == ["раз", "Тик", "Ток", "два"]
+    assert (raw[1][1], raw[2][2]) == (0.4, 1.0) and raw[1][2] == pytest.approx(0.7)
+
+
+def test_a_word_without_room_of_its_own_shares_the_previous_one():
+    from src.pipeline.asr import lay_text
+
+    raw, _ = lay_text([_w("раз", 0.0, 0.3), _w("тиктоке", 0.4, 1.0)], "раз в ТикТоке")
+    assert [r[0] for r in raw] == ["раз", "в", "ТикТоке"]
+    assert raw[0][1] == 0.0 and raw[1][2] == 0.4 and raw[2][1:3] == (0.4, 1.0)
+
+
+def test_speech_whisper_never_heard_lands_in_the_pause():
+    """whisper-1 выбросил сегмент фильтром — фраза пропадала из субтитров."""
+    from src.pipeline.asr import lay_text
+
+    raw, stats = lay_text([_w("начало", 0.0, 0.5), _w("конец", 3.0, 3.5)],
+                          "начало а тут была речь конец")
+    assert [r[0] for r in raw] == ["начало", "а", "тут", "была", "речь", "конец"]
+    assert 0.5 <= raw[1][1] and raw[4][2] <= 3.0 and stats["inserted"] == 4
+
+
+def test_a_passage_the_text_model_skipped_stays_as_whisper_heard_it():
+    from src.pipeline.asr import lay_text
+
+    words = [_w(t, i * 0.5, i * 0.5 + 0.4) for i, t in
+             enumerate("раз два три четыре пять шесть семь восемь".split())]
+    raw, stats = lay_text(words, "Раз, два. Семь, восемь.")
+    assert [r[0] for r in raw] == ["Раз,", "два.", "три", "четыре", "пять", "шесть",
+                                   "Семь,", "восемь."]
+    assert stats["kept"] == 4
+
+    raw, stats = lay_text(words[:4], "Раз, два, четыре.")
+    assert [r[0] for r in raw] == ["Раз,", "два,", "четыре."] and stats["dropped"] == 1
+
+
+def test_unrelated_text_is_not_laid_over_the_timings():
+    from src.pipeline.asr import lay_text
+
+    words = [_w(t, i, i + 0.5) for i, t in enumerate("раз два три четыре".split())]
+    assert lay_text(words, "Субтитры создавал DimaTorzok") is None
+    assert lay_text(words, "совсем другие слова тут") is None
+
+
+def test_openai_backend_takes_text_from_gpt_transcribe(monkeypatch, tmp_path):
+    from src.pipeline import asr
+
+    whisper = _api_payload("russian", [_api_seg(" Привет всем клипли", 0.0, 2.0)],
+                           [("Привет", 0.0, 0.4), ("всем", 0.5, 0.9), ("клипли", 1.0, 1.6)],
+                           duration=60.0)
+    requests = _fake_api(monkeypatch, [(200, whisper), (200, {"text": "Привет всем, Cliply!"})],
+                         text_model="gpt-transcribe", keyterms="Cliply, <Reels>")
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 2.0)]),
+                                 language="ru", model_name="small")
+
+    assert [w.text for w in got.words] == ["Привет", "всем,", "Cliply!"]
+    assert got.words[2].start == 1.0 and got.meta["text_model"] == "gpt-transcribe"
+    assert got.meta["cost_usd"] == pytest.approx(0.006 + 0.0045)
+    assert len(requests) == 2
+    form = _form(requests[1])
+    assert "gpt-transcribe" in form and 'name="timestamp_granularities[]"' not in form
+    assert 'name="languages[]"\r\n\r\nru' in form
+    assert form.count('name="keywords[]"') == 2 and "Reels" in form and "<Reels>" not in form
+
+
+def test_text_model_failure_keeps_the_whisper_text(monkeypatch, tmp_path):
+    from src.pipeline import asr
+
+    monkeypatch.setattr(asr, "API_RETRY_DELAYS", (0.0, 0.0))
+    whisper = _api_payload("russian", [_api_seg(" Привет всем", 0.0, 1.0)],
+                           [("Привет", 0.0, 0.4), ("всем", 0.5, 0.9)])
+    _fake_api(monkeypatch, [(200, whisper), (400, {"error": {"message": "bad model"}})],
+              text_model="gpt-transcribe")
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
+                                 language="ru", model_name="small")
+    assert [w.text for w in got.words] == ["Привет", "всем"] and got.backend == "openai"
+    assert "text_model" not in got.meta
+
+
+def test_text_goes_over_local_timings_when_whisper_api_is_gone(monkeypatch, tmp_path):
+    """После 26.02.2027 whisper-1 отвечает ошибкой — текст всё равно от gpt-transcribe."""
+    from src.core.edl import Word
+    from src.pipeline import asr
+
+    _fake_api(monkeypatch, [(404, {"error": {"message": "model not found"}}),
+                            (200, {"text": "Привет, Cliply."})], text_model="gpt-transcribe")
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper", lambda wav, *, language, model_name:
+                        asr.ASRResult(words=[Word(idx=0, text="Привет", start=0.0, end=0.4),
+                                             Word(idx=1, text="клипли", start=0.5, end=1.0)],
+                                      language="ru", backend="faster_whisper", model=model_name,
+                                      duration=2.0))
+    got = asr._transcribe_openai(_wav(tmp_path / "a.wav", [(0.0, 1.0)]),
+                                 language="ru", model_name="large-v3-turbo")
+    assert got.backend == "faster_whisper"
+    assert [w.text for w in got.words] == ["Привет,", "Cliply."]

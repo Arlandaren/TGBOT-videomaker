@@ -15,6 +15,8 @@
                    на сервере ни модели в памяти, ни минут процессора. Платно
                    ($0.006 за минуту звука). При любом отказе API ролик
                    считается локально на faster_whisper (см. `_transcribe_openai`).
+                   Текст поверх его таймингов (или таймингов отката) пишет
+                   gpt-transcribe (+$0.0045/мин, раздел «текст поверх таймингов»).
 
 CLI: python -m src.pipeline.asr <file> > words.json
 """
@@ -935,9 +937,36 @@ API_RETRY_DELAYS = (2.0, 5.0)
 _API_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
-def _openai_request(audio: Path, mime: str, *, language: str | None, client: Any) -> dict:
+def _post_audio(
+    client: Any, url: str, *, headers: dict, data: dict, audio: Path, mime: str, what: str
+) -> dict:
+    """POST файла с повторами на сетевых сбоях и 429/5xx (`API_RETRY_DELAYS`)."""
     import httpx
 
+    transient = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError,
+                 httpx.ReadError, httpx.WriteError)
+    for delay in (*API_RETRY_DELAYS, None):
+        try:
+            with audio.open("rb") as f:
+                r = client.post(url, headers=headers, data=data,
+                                files={"file": (audio.name, f, mime)})
+        except transient as e:
+            if delay is None:
+                raise
+            why = f"{type(e).__name__}: {e}"
+        else:
+            if r.status_code == 200:
+                return r.json()
+            error = RuntimeError(f"{what} {r.status_code}: {r.text[:300]}")
+            if delay is None or r.status_code not in _API_RETRY_STATUS:
+                raise error
+            why = str(error)
+        log.warning("%s: %s — повтор через %.0f с", what, why, delay)
+        time.sleep(delay)
+    raise AssertionError("недостижимо: последняя попытка либо вернула ответ, либо бросила")
+
+
+def _openai_request(audio: Path, mime: str, *, language: str | None, client: Any) -> dict:
     key = settings.openai_asr_api_key or settings.openai_api_key
     data: dict[str, Any] = {
         "model": settings.openai_asr_model,
@@ -947,31 +976,11 @@ def _openai_request(audio: Path, mime: str, *, language: str | None, client: Any
     }
     if language:
         data["language"] = language
-    transient = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError,
-                 httpx.ReadError, httpx.WriteError)
-    for delay in (*API_RETRY_DELAYS, None):
-        try:
-            with audio.open("rb") as f:
-                r = client.post(
-                    f"{settings.openai_base_url.rstrip('/')}/audio/transcriptions",
-                    headers={"Authorization": f"Bearer {key}"},
-                    data=data,
-                    files={"file": (audio.name, f, mime)},
-                )
-        except transient as e:
-            if delay is None:
-                raise
-            why = f"{type(e).__name__}: {e}"
-        else:
-            if r.status_code == 200:
-                return r.json()
-            error = RuntimeError(f"Whisper API {r.status_code}: {r.text[:300]}")
-            if delay is None or r.status_code not in _API_RETRY_STATUS:
-                raise error
-            why = str(error)
-        log.warning("Whisper API: %s — повтор через %.0f с", why, delay)
-        time.sleep(delay)
-    raise AssertionError("недостижимо: последняя попытка либо вернула ответ, либо бросила")
+    return _post_audio(
+        client, f"{settings.openai_base_url.rstrip('/')}/audio/transcriptions",
+        headers={"Authorization": f"Bearer {key}"}, data=data, audio=audio, mime=mime,
+        what="Whisper API",
+    )
 
 
 def _parse_openai(payload: dict, *, model_name: str) -> ASRResult:
@@ -1093,13 +1102,214 @@ def _transcribe_openai(wav: Path, *, language: str | None, model_name: str) -> A
         log.warning("ASR_BACKEND=openai, но ключа OpenAI нет — распознаю локально")
         return _transcribe_faster_whisper(wav, language=language, model_name=model_name)
     try:
-        return _transcribe_openai_impl(wav, language=language)
+        result = _transcribe_openai_impl(wav, language=language)
     except Exception as e:  # noqa: BLE001 — отказ API не должен ронять задачу
         log.warning(
             "Whisper API не справился (%s: %s) — распознаю локально на faster-whisper",
             type(e).__name__, e,
         )
-        return _transcribe_faster_whisper(wav, language=language, model_name=model_name)
+        result = _transcribe_faster_whisper(wav, language=language, model_name=model_name)
+    # Текст — от модели текста, и поверх ЛЮБЫХ таймингов: после отключения
+    # whisper-1 (26.02.2027) границы слов даёт локальная модель, а текст
+    # по-прежнему расслышивает gpt-transcribe.
+    return _refine_text(result, wav)
+
+
+# ------------------------------------------------------------------ текст поверх таймингов
+#
+# Сверено с документацией OpenAI 07.12.2026: пословные тайминги отдаёт только
+# whisper-1, а текст лучше у gpt-transcribe — он рекомендован для файлов,
+# принимает `keywords[]` (названия, имена, латиница) и `languages[]`, отвечает
+# `{"text": ...}` без таймингов. gpt-4o-(mini-)transcribe — то же без
+# `keywords`/`languages`: язык там — `language`, термины — в `prompt`.
+#
+# Поэтому распознавание в два прохода: whisper-1 даёт слова с границами, модель
+# текста — сам текст, и её слова раскладываются по границам первого прохода
+# выравниванием двух списков (difflib). Совпавшее слово берёт границы своей
+# пары, заменённые — делят время заменённого куска пропорционально длине.
+#
+# Две асимметрии намеренные:
+# - слов таймингов без пары в тексте подряд `_SKIP_KEEP` и больше — модель
+#   текста пропустила кусок речи (за gpt-4o-transcribe такое водится), и он
+#   остаётся словами whisper: пропавшая фраза хуже неточной. Короче — это
+#   оговорка или выдумка whisper, и верим тексту;
+# - слова текста без пары ложатся в паузу между соседями, если она есть:
+#   whisper-1 там ничего не услышал или выбросил сегмент фильтром, а речь была.
+#   Нет паузы — делят время с предыдущим словом.
+
+OPENAI_TEXT_PRICE_PER_MIN = {
+    "gpt-transcribe": 0.0045,
+    "gpt-4o-transcribe": 0.006,
+    "gpt-4o-mini-transcribe": 0.003,
+}
+_SKIP_KEEP = 4
+# Меньше места на слово в паузе — это не пауза, а стык между словами: самое
+# короткое слово («в», «и») звучит около 0.15 с.
+_GAP_PER_WORD = 0.15
+# Меньшая доля совпавших слов — тексты о разном: модель текста ослышалась
+# целиком или услышала не ту дорожку. Тогда остаётся текст whisper.
+_TEXT_MIN_MATCH = 0.5
+_KEYWORD_LEN = 50
+_KEYWORDS_MAX = 100
+
+
+def _keywords() -> list[str]:
+    """`ASR_KEYTERMS` → список: без запрещённых знаков, без повторов."""
+    out: list[str] = []
+    for raw in (settings.asr_keyterms or "").split(","):
+        term = re.sub(r"[<>\r\n]", "", raw).strip()[:_KEYWORD_LEN].strip()
+        if term and term not in out:
+            out.append(term)
+    return out[:_KEYWORDS_MAX]
+
+
+def _text_request(audio: Path, mime: str, *, language: str | None, client: Any) -> dict:
+    model = settings.openai_asr_text_model
+    key = settings.openai_asr_api_key or settings.openai_api_key
+    data: dict[str, Any] = {"model": model, "temperature": "0"}
+    terms = _keywords()
+    if model.startswith("gpt-transcribe"):
+        if language:
+            data["languages[]"] = [language]
+        if terms:
+            data["keywords[]"] = terms
+    else:
+        if language:
+            data["language"] = language
+        if terms:
+            data["prompt"] = "Термины: " + ", ".join(terms)
+    return _post_audio(
+        client, f"{settings.openai_base_url.rstrip('/')}/audio/transcriptions",
+        headers={"Authorization": f"Bearer {key}"}, data=data, audio=audio, mime=mime,
+        what=f"OpenAI {model}",
+    )
+
+
+def _key(token: str) -> str:
+    return _norm_token(token).replace("ё", "е")
+
+
+def _text_tokens(text: str) -> list[str]:
+    """Текст модели → слова с пунктуацией; подпись субтитров выброшена.
+
+    Отдельный знак липнет к предыдущему слову, тире пропадает: слово субтитра
+    не должно содержать пробела, а «Привет —» ничего не добавляет.
+    """
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[.!?…])\s+", text.strip()):
+        if is_credits(sentence):
+            log.info("отброшена выдуманная подпись субтитров: %r", sentence)
+            continue
+        for t in sentence.split():
+            if _key(t):
+                out.append(t)
+            elif out and t not in ("-", "–", "—"):
+                out[-1] += t
+    return out
+
+
+def _spread(tokens: list[str], start: float, end: float, prob: float) -> list[list]:
+    """Слова поровну по буквам на отрезок [start, end]."""
+    weights = [max(1, len(_key(t))) for t in tokens]
+    total = float(sum(weights))
+    out, at, acc = [], start, 0
+    for t, w in zip(tokens, weights):
+        acc += w
+        # Конец — от начала отрезка, а не суммой шагов: иначе последнее слово
+        # вылезает за `end` на ошибку округления.
+        stop = end if acc == total else start + (end - start) * acc / total
+        out.append([t, at, stop, prob])
+        at = stop
+    return out
+
+
+def lay_text(words: list[Word], text: str, *, duration: float = 0.0) -> tuple[list, dict] | None:
+    """Разложить слова `text` по границам `words`. None — тексты о разном.
+
+    Возвращает сырые (text, start, end, prob) для `_finalize` и счётчики.
+    """
+    tokens = _text_tokens(text)
+    if not tokens or not words:
+        return None
+    from difflib import SequenceMatcher
+
+    a, b = [_key(w.text) for w in words], [_key(t) for t in tokens]
+    sm = SequenceMatcher(None, a, b, autojunk=False)
+    matched = sum(block.size for block in sm.get_matching_blocks())
+    if matched < _TEXT_MIN_MATCH * min(len(a), len(b)):
+        return None
+
+    stats = {"matched": matched, "replaced": 0, "inserted": 0, "dropped": 0, "kept": 0}
+    out: list[list] = []
+    carry: list[str] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        ws, gs = words[i1:i2], carry + tokens[j1:j2]
+        carry = []
+        if ws and len(ws) == len(gs):
+            # Совпало или заменено слово в слово: границы — пары.
+            out.extend([g, w.start, w.end, w.prob] for g, w in zip(gs, ws))
+            if tag != "equal":
+                stats["replaced"] += len(gs)
+        elif ws and gs:
+            prob = sum(w.prob for w in ws) / len(ws)
+            out.extend(_spread(gs, ws[0].start, ws[-1].end, prob))
+            stats["replaced"] += len(gs)
+        elif ws:
+            if len(ws) >= _SKIP_KEEP:
+                out.extend([w.text, w.start, w.end, w.prob] for w in ws)
+                stats["kept"] += len(ws)
+            else:
+                stats["dropped"] += len(ws)
+        else:
+            gap_start = out[-1][2] if out else 0.0
+            gap_end = words[i1].start if i1 < len(words) else max(duration, words[-1].end)
+            stats["inserted"] += len(gs)
+            if gap_end - gap_start >= _GAP_PER_WORD * len(gs):
+                out.extend(_spread(gs, gap_start, gap_end, 0.5))
+            elif out:
+                last = out.pop()
+                out.extend(_spread([last[0], *gs], last[1], max(last[2], gap_end), last[3]))
+            else:
+                carry = gs  # пауза в начале мала — слова уйдут к следующему куску
+    if carry:
+        out.extend(_spread(carry, 0.0, max(duration, words[-1].end), 0.5))
+    return [tuple(x) for x in out], stats
+
+
+def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
+    """Текст модели текста поверх слов `result`. Любой сбой — `result` как есть."""
+    model = settings.openai_asr_text_model
+    if not model or not result.words:
+        return result
+    try:
+        audio, mime, tmp = _api_audio(wav)
+        try:
+            with _openai_client() as client:
+                payload = _text_request(audio, mime, language=result.language or None,
+                                        client=client)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+                tmp.parent.rmdir()
+        text = str(payload.get("text") or "")
+        laid = lay_text(result.words, text, duration=result.duration)
+    except Exception as e:  # noqa: BLE001 — без модели текста ролик всё равно соберётся
+        log.warning("модель текста %s не справилась (%s: %s) — текст остаётся от %s",
+                    model, type(e).__name__, e, result.backend)
+        return result
+    cost = result.duration / 60.0 * OPENAI_TEXT_PRICE_PER_MIN.get(model, 0.006)
+    result.meta["cost_usd"] = round(float(result.meta.get("cost_usd", 0.0)) + cost, 5)
+    if laid is None:
+        log.warning("текст %s не совпал со словами %s — оставляю текст %s: %r",
+                    model, result.backend, result.backend, text[:200])
+        return result
+    raw, stats = laid
+    result.words = _finalize(raw, duration=result.duration)
+    result.raw_text = text.strip()
+    result.meta["text_model"] = model
+    result.meta["text_merge"] = stats
+    log.info("текст от %s поверх таймингов %s: %s", model, result.backend, stats)
+    return result
 
 
 # ------------------------------------------------------------------ публичный вход

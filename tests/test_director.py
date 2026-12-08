@@ -754,3 +754,20 @@ def test_a_word_dropped_on_purpose_stays_dropped():
     assert keep_unheard_speech(edl, [(1.0, 4.4)]) == 0.0
     assert [(c.src_in, c.src_out, c.reason) for c in edl.cuts] == before
     assert keep_unheard_speech(edl, None) == 0.0
+
+
+def test_the_clip_does_not_end_before_a_short_last_word_is_seen():
+    """«Чётко, да?» (08.12.2026): «да?» длится 0.2 с, и ролик кончался через
+    четверть секунды после него — слово в субтитрах не успевало проявиться."""
+    from src.pipeline.director import LAST_WORD_SHOW
+
+    ws = mk([("чётко,", 0.5, 0.9), ("да?", 1.0, 1.2)])
+    kept = [c for c in build_cuts(ws, 5.0, cfg=cfg()) if c.kept]
+    assert kept[-1].src_out == pytest.approx(1.0 + LAST_WORD_SHOW)
+    # Длинное слово живёт по-прежнему: запас после его конца.
+    ws = mk([("чётко,", 0.5, 0.9), ("понятно", 1.0, 1.7)])
+    kept = [c for c in build_cuts(ws, 5.0, cfg=cfg()) if c.kept]
+    assert kept[-1].src_out == pytest.approx(1.95)
+    # Исходник кончился раньше — дальше него ролик не уходит.
+    ws = mk([("чётко,", 0.5, 0.9), ("да?", 1.0, 1.2)])
+    assert build_cuts(ws, 1.3, cfg=cfg())[-1].src_out == pytest.approx(1.3)

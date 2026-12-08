@@ -29,6 +29,7 @@ import math
 import os
 import re
 import functools
+import shutil
 import tempfile
 import threading
 import time
@@ -565,16 +566,24 @@ UNHEARD_WORD_PAD = 0.25  # край слова неточен — речь у с
 _UNHEARD_JOIN_MS = 500  # пауза короче — та же реплика
 
 
-def _speech_spans(wav: Path) -> list[tuple[float, float]]:
-    """Отрезки речи по детектору голоса, секунды."""
+def _speech_spans(wav: Path, join_ms: int = _UNHEARD_JOIN_MS) -> list[tuple[float, float]]:
+    """Отрезки речи по детектору голоса, секунды. `join_ms` — пауза, что их делит."""
+    stat = wav.stat()
+    return list(_speech_spans_cached(str(wav), stat.st_size, stat.st_mtime_ns, join_ms))
+
+
+@functools.lru_cache(maxsize=4)
+def _speech_spans_cached(
+    path: str, _size: int, _mtime: int, join_ms: int
+) -> tuple[tuple[float, float], ...]:
     from faster_whisper.audio import decode_audio
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
-    audio = decode_audio(str(wav), sampling_rate=16000)
+    audio = decode_audio(path, sampling_rate=16000)
     stamps = get_speech_timestamps(
-        audio, VadOptions(min_silence_duration_ms=_UNHEARD_JOIN_MS, speech_pad_ms=100)
+        audio, VadOptions(min_silence_duration_ms=join_ms, speech_pad_ms=100)
     )
-    return [(float(s["start"]) / 16000, float(s["end"]) / 16000) for s in stamps]
+    return tuple((float(s["start"]) / 16000, float(s["end"]) / 16000) for s in stamps)
 
 
 def unheard_speech(
@@ -608,6 +617,189 @@ def find_unheard_speech(words: Sequence[Word], wav: Path) -> list[tuple[float, f
         log.warning("детектор голоса не справился (%s: %s) — неуслышанная речь не ищется",
                     type(e).__name__, e)
         return []
+
+
+# ------------------------------------------------------------------ слова на речь без слов
+#
+# Речь, которую основной проход не понял (другой язык), распознаётся заново —
+# кусками, моделью текста (просьба владельца 08.12.2026: «узбекский всё равно
+# не отображается, именно субтитры»; в его ролике оказался таджикский
+# вперемешку с русским). Проба на этом ролике 08.12.2026:
+# - gpt-transcribe без подсказки языка сам слышит язык КАЖДОГО куска и пишет
+#   таджикский кириллицей («Ҳама касам мешинем, бозӣ мекунем, братя»);
+#   неразборчивое отмечает многоточием, а не выдумывает;
+# - подсказку из нескольких языков (`languages[]` = ru, uz, tg) API отклоняет
+#   (400 invalid_value) — поэтому куски уходят без подсказки;
+# - локальный Whisper на той же речи даёт бессмыслицу и с uz, и с tg (и семь
+#   минут процессора на минуту звука) — бесплатного пути нет.
+#
+# Кусок короткий, чтобы слова встали у своего звука: модель текста границ слов
+# не отдаёт, и текст куска раскладывается по его отрезкам речи пропорционально
+# буквам; дальше их уточняет выравнивание по звуку (`align.py`), если оно есть.
+#
+# Цена — цена модели текста за минуту такой речи (gpt-transcribe: $0.0045).
+# `ASR_FILL_UNHEARD=off` — речь остаётся в монтаже без субтитров.
+FILL_CHUNK = 12.0  # кусок длиннее режется по паузам: дальше слова уплывают от звука
+_FILL_PIECE_MS = 250  # пауза, которая делит реплику на отрезки
+_FILL_EDGE = 0.15  # запас звука по краям куска
+_FILL_MAX_RATE = 26.0  # букв в секунду речи; больше человек не говорит — выдумка
+_FILL_PROB = 0.7  # уверенность слов без своих границ: ниже расслышанных, выше порога
+_FILL_APOSTROPHES = str.maketrans({"ʻ": "'", "ʼ": "'", "‘": "'", "’": "'", "`": "'"})
+_FILL_UNCLEAR = re.compile(r"\s*(?:\.{2,}|…)")  # так модель текста отмечает неразборчивое
+
+
+_FILL_NEAR = 4.0  # с: так далеко Whisper уносит фразу от её звука
+_FILL_SAME = 0.6  # доля слов куска, уже стоящих рядом: кусок — повтор, а не новая речь
+
+
+def fill_mode() -> str:
+    mode = os.environ.get("ASR_FILL_UNHEARD", "api").strip().lower()
+    return "off" if mode in ("off", "0", "false", "no", "none") else "api"
+
+
+def fill_chunks(
+    unheard: Sequence[tuple[float, float]], pieces: Sequence[tuple[float, float]]
+) -> list[list[tuple[float, float]]]:
+    """Отрезки речи внутри неуслышанного → куски не длиннее `FILL_CHUNK`."""
+    chunks: list[list[tuple[float, float]]] = []
+    for start, end in unheard:
+        inside = [(max(a, start), min(b, end)) for a, b in pieces if min(b, end) - max(a, start) > 0.2]
+        chunk: list[tuple[float, float]] = []
+        for piece in inside or [(start, end)]:
+            if chunk and piece[1] - chunk[0][0] > FILL_CHUNK:
+                chunks.append(chunk)
+                chunk = []
+            chunk.append(piece)
+        if chunk:
+            chunks.append(chunk)
+    return chunks
+
+
+def lay_on_speech(
+    tokens: Sequence[str], pieces: Sequence[tuple[float, float]], prob: float = _FILL_PROB
+) -> list[tuple[str, float, float, float]]:
+    """Слова куска по его отрезкам речи: времени — по буквам, паузы пропускаются."""
+    weights = [max(1, len(_key(t))) for t in tokens]
+    total = float(sum(weights))
+    lengths = [b - a for a, b in pieces]
+    speech = sum(lengths)
+    out: list[tuple[str, float, float, float]] = []
+    acc = 0.0
+    for token, weight in zip(tokens, weights):
+        x0 = speech * acc / total
+        acc += weight
+        x1 = speech * acc / total
+        # Слово живёт в отрезке, где лежит его середина: через паузу не тянется.
+        mid, i, before = (x0 + x1) / 2, 0, 0.0
+        while i < len(pieces) - 1 and mid > before + lengths[i]:
+            before += lengths[i]
+            i += 1
+        a = pieces[i][0]
+        start = a + max(0.0, x0 - before)
+        stop = a + min(lengths[i], x1 - before)
+        out.append((token, round(start, 3), round(max(stop, start + 0.06), 3), prob))
+    return out
+
+
+def _believable(tokens: Sequence[str], speech: float) -> bool:
+    """Текст куска похож на то, что в нём сказано: читаемое письмо, людской темп."""
+    letters = [ch for t in tokens for ch in t if ch.isalpha()]
+    if not letters or speech <= 0:
+        return False
+    foreign = sum(1 for ch in letters
+                  if not unicodedata.name(ch, "").startswith(("LATIN", "CYRILLIC")))
+    return foreign / len(letters) <= 0.2 and len(letters) / speech <= _FILL_MAX_RATE
+
+
+def _already_heard(tokens: Sequence[str], words: Sequence[Word], start: float, end: float) -> bool:
+    """Слова куска уже стоят рядом: Whisper унёс фразу от её звука.
+
+    Без выравнивания по звуку слова бывают на 2-3 с раньше речи, и сама речь
+    тогда выглядит «речью без слов». Второй раз те же слова в субтитры не идут.
+    """
+    near = [_key(w.text) for w in words if start - _FILL_NEAR <= w.mid <= end + _FILL_NEAR]
+    mine = [_key(t) for t in tokens]
+    if not near or not mine:
+        return False
+    from difflib import SequenceMatcher
+
+    blocks = SequenceMatcher(None, near, mine, autojunk=False).get_matching_blocks()
+    return sum(block.size for block in blocks) >= _FILL_SAME * len(mine)
+
+
+def _slice_wav(wav: Path, start: float, end: float, dst: Path) -> Path:
+    with wave.open(str(wav), "rb") as f:
+        sr, width, channels = f.getframerate(), f.getsampwidth(), f.getnchannels()
+        f.setpos(min(f.getnframes(), max(0, int(start * sr))))
+        raw = f.readframes(max(0, int((end - start) * sr)))
+    with wave.open(str(dst), "wb") as out:
+        out.setnchannels(channels)
+        out.setsampwidth(width)
+        out.setframerate(sr)
+        out.writeframes(raw)
+    return dst
+
+
+def _fill_api(
+    clip: Path, pieces: Sequence[tuple[float, float]], client: Any
+) -> list[tuple[str, float, float, float]]:
+    """Кусок моделью текста: слова раскладываются по отрезкам речи куска."""
+    payload = _text_request(clip, "audio/wav", language=None, client=client)
+    text = _FILL_UNCLEAR.sub("", str(payload.get("text") or "")).translate(_FILL_APOSTROPHES)
+    return lay_on_speech(_text_tokens(text), pieces)
+
+
+def fill_unheard(result: ASRResult, wav: Path) -> int:
+    """Дать слова речи, которую основной проход не понял. Отдаёт, сколько слов.
+
+    Любой сбой — ноль: речь остаётся в монтаже без субтитров, как до этого.
+    Звук уходит модели один раз на запись (`fill_tried`): кусок, на который она
+    не ответила, второй запрос не разговорит, а стоит он тех же денег.
+    """
+    if result.meta.get("fill_tried") or fill_mode() == "off" or not (
+        settings.openai_asr_text_model and (settings.openai_asr_api_key or settings.openai_api_key)
+    ):
+        return 0
+    unheard = find_unheard_speech(result.words, wav)
+    if not unheard:
+        return 0
+    added: list[tuple[str, float, float, float]] = []
+    seconds, chunks = 0.0, []
+    workdir: Path | None = None
+    try:
+        workdir = Path(tempfile.mkdtemp(prefix="reelbot-asr-fill-"))
+        chunks = fill_chunks(unheard, _speech_spans(wav, _FILL_PIECE_MS))
+        with _openai_client() as client:
+            for n, pieces in enumerate(chunks):
+                start = max(0.0, pieces[0][0] - _FILL_EDGE)
+                clip = _slice_wav(wav, start, pieces[-1][1] + _FILL_EDGE, workdir / f"{n}.wav")
+                result.meta["fill_tried"] = True
+                raw = _fill_api(clip, pieces, client)
+                seconds += pieces[-1][1] - pieces[0][0] + 2 * _FILL_EDGE
+                tokens = [t for t, *_ in raw]
+                if _believable(tokens, sum(b - a for a, b in pieces)) and not _already_heard(
+                    tokens, result.words, pieces[0][0], pieces[-1][1]
+                ):
+                    added += raw
+    except Exception as e:  # noqa: BLE001 — без этих слов ролик всё равно соберётся
+        log.warning("речь без слов распознана не вся (%s: %s) — остальное без субтитров",
+                    type(e).__name__, e)
+    finally:
+        if workdir is not None:
+            shutil.rmtree(workdir, ignore_errors=True)
+    if seconds:
+        price = OPENAI_TEXT_PRICE_PER_MIN.get(settings.openai_asr_text_model, 0.006)
+        result.meta["cost_usd"] = round(
+            float(result.meta.get("cost_usd", 0.0)) + seconds / 60.0 * price, 5)
+    if not added:
+        return 0
+    merged = sorted([(w.text, w.start, w.end, w.prob) for w in result.words] + added,
+                    key=lambda item: item[1])
+    result.words = _finalize(merged, duration=result.duration)
+    result.meta["filled_words"] = int(result.meta.get("filled_words", 0)) + len(added)
+    log.info("речь без слов распознана моделью текста: %d слов в %d кусках (%.0f с)",
+             len(added), len(chunks), seconds)
+    return len(added)
 
 
 # ------------------------------------------------------------------ язык и галлюцинации
@@ -688,8 +880,8 @@ def unreadable_share(words: list[Word]) -> float:
 # ------------------------------------------------------------------ бэкенды
 
 
-@_one_at_a_time
-def _transcribe_faster_whisper(wav: Path, *, language: str | None, model_name: str) -> ASRResult:
+def _local_model(model_name: str) -> Any:
+    """Локальная модель faster-whisper; грузится один раз на процесс."""
     from faster_whisper import WhisperModel
 
     device, compute = _device_and_compute()
@@ -704,6 +896,13 @@ def _transcribe_faster_whisper(wav: Path, *, language: str | None, model_name: s
             cpu_threads=settings.whisper_cpu_threads,
         )
         _MODEL_CACHE[key] = model
+    return model
+
+
+@_one_at_a_time
+def _transcribe_faster_whisper(wav: Path, *, language: str | None, model_name: str) -> ASRResult:
+    model = _local_model(model_name)
+    device, compute = _device_and_compute()
 
     def run(lang: str | None):
         return model.transcribe(
@@ -1224,14 +1423,28 @@ def _transcribe_openai_impl(
             )
             retry = _api_retry_language(language, result.language)
             if retry in _API_UNSUPPORTED_LANGUAGES:
+                cost = result.meta["cost_usd"]
+                # Сначала — модель текста по кускам: она слышит язык каждого
+                # куска, а такие записи обычно смешанные (таджикский с русским).
+                # Локальная модель на ролике владельца 07.12.2026 дала бессмыслицу.
+                heard = result.language
+                by_text = ASRResult(
+                    words=[], language=retry, backend="openai",
+                    model=settings.openai_asr_text_model, duration=result.duration,
+                    meta={"cost_usd": cost, "heard_language": heard},
+                )
+                if fill_unheard(by_text, wav):
+                    log.info("API услышал %s — запись распознана моделью текста по кускам", heard)
+                    return by_text
+                cost = by_text.meta["cost_usd"]
                 log.info("API услышал %s, а %s он не распознаёт — распознаю локально",
                          result.language, retry)
-                cost = result.meta["cost_usd"]
                 result = _transcribe_faster_whisper(
                     wav, language=retry, model_name=local_model or settings.whisper_model
                 )
                 result.language = retry
                 result.meta["cost_usd"] = cost
+                result.meta["fill_tried"] = True  # модель текста эту запись уже слушала
                 return result
             if retry:
                 log.info("API услышал %s вместо %s — распознаю на %s", result.language, retry, retry)
@@ -1389,10 +1602,15 @@ def _spread(tokens: list[str], start: float, end: float, prob: float) -> list[li
     return out
 
 
-def lay_text(words: list[Word], text: str, *, duration: float = 0.0) -> tuple[list, dict] | None:
+def lay_text(
+    words: list[Word], text: str, *, duration: float = 0.0,
+    skip: Sequence[tuple[float, float]] = (),
+) -> tuple[list, dict] | None:
     """Разложить слова `text` по границам `words`. None — тексты о разном.
 
     Возвращает сырые (text, start, end, prob) для `_finalize` и счётчики.
+    `skip` — отрезки речи без слов, которые распознаются отдельно: слова текста,
+    пришедшиеся на такой отрезок, сюда не кладутся.
     """
     tokens = _text_tokens(text)
     if not tokens or not words:
@@ -1408,6 +1626,11 @@ def lay_text(words: list[Word], text: str, *, duration: float = 0.0) -> tuple[li
     stats = {"matched": matched, "replaced": 0, "inserted": 0, "dropped": 0, "kept": 0}
     out: list[list] = []
     carry: list[str] = []
+
+    def held(a: float, b: float) -> list[tuple[float, float]]:
+        """Части промежутка, занятые речью без слов (`skip`)."""
+        return [(max(x, a), min(y, b)) for x, y in skip if min(y, b) - max(x, a) >= 1.0]
+
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         ws, gs = words[i1:i2], carry + tokens[j1:j2]
         carry = []
@@ -1417,6 +1640,16 @@ def lay_text(words: list[Word], text: str, *, duration: float = 0.0) -> tuple[li
             if tag != "equal":
                 stats["replaced"] += len(gs)
         elif ws and gs:
+            before = held(out[-1][2] if out else 0.0, ws[0].start)
+            after = held(ws[-1].end, words[i2].start if i2 < len(words) else max(duration, ws[-1].end))
+            if len(gs) > len(ws) and (before or after):
+                # Лишние слова текста — речь без слов по соседству. Втиснутые в
+                # слово таймингов, они встали бы вспышкой, а куски поставят
+                # их ещё раз: слова таймингов остаются как расслышаны.
+                out.extend([w.text, w.start, w.end, w.prob] for w in ws)
+                stats["kept"] += len(ws)
+                stats["left"] = stats.get("left", 0) + len(gs)
+                continue
             prob = sum(w.prob for w in ws) / len(ws)
             out.extend(_spread(gs, ws[0].start, ws[-1].end, prob))
             stats["replaced"] += len(gs)
@@ -1429,6 +1662,14 @@ def lay_text(words: list[Word], text: str, *, duration: float = 0.0) -> tuple[li
         else:
             gap_start = out[-1][2] if out else 0.0
             gap_end = words[i1].start if i1 < len(words) else max(duration, words[-1].end)
+            if held(gap_start, gap_end):
+                # Вся вставка остаётся кускам. Отсюда не видно, какие из этих
+                # слов — сама речь без слов, а какие — короткая реплика рядом с
+                # ней; гадание ставило чужие слова в тишину и дублировало крайние.
+                # Цена: реплика короче `UNHEARD_MIN`, которую первый проход
+                # пропустил в ТОЙ ЖЕ паузе, останется без субтитра.
+                stats["left"] = stats.get("left", 0) + len(gs)
+                continue
             stats["inserted"] += len(gs)
             if gap_end - gap_start >= _GAP_PER_WORD * len(gs):
                 out.extend(_spread(gs, gap_start, gap_end, 0.5))
@@ -1447,6 +1688,11 @@ def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
     model = settings.openai_asr_text_model
     if not model or not result.words or result.language in _API_UNSUPPORTED_LANGUAGES:
         return result
+    if result.meta.get("filled_words"):
+        return result  # текст уже от модели текста, кусками (`fill_unheard`)
+    # Речь без слов распознаётся отдельно и кусками: там слова встают у своего
+    # звука, а не размазываются по всей паузе между словами первого прохода.
+    later = find_unheard_speech(result.words, wav) if fill_mode() != "off" else []
     try:
         audio, mime, tmp = _api_audio(wav)
         try:
@@ -1458,7 +1704,7 @@ def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
                 tmp.unlink(missing_ok=True)
                 tmp.parent.rmdir()
         text = str(payload.get("text") or "")
-        laid = lay_text(result.words, text, duration=result.duration)
+        laid = lay_text(result.words, text, duration=result.duration, skip=later)
     except Exception as e:  # noqa: BLE001 — без модели текста ролик всё равно соберётся
         log.warning("модель текста %s не справилась (%s: %s) — текст остаётся от %s",
                     model, type(e).__name__, e, result.backend)
@@ -1511,21 +1757,42 @@ def transcribe(
             "openai": _transcribe_openai,
         }.get(chosen, _transcribe_faster_whisper)
         result = fn(wav, language=lang or None, model_name=model_name)
-        if settings.asr_trim_word_silence:
+        # Границы слов — по звуку, если есть чем выравнивать (`align.py`). Тогда
+        # эвристики ниже не нужны: они чинят тайминги Whisper, а эти уже точные.
+        from src.pipeline.align import align_words
+
+        # WhisperX выравнивает сам, своей моделью.
+        can_align = chosen != "whisperx"
+        aligned = (
+            align_words(result.words, wav, result.language, duration=result.duration)
+            if can_align else 0
+        )
+        result.meta["aligned_words"] = aligned
+        if aligned:
+            log.info("слова выровнены по звуку: сдвинуто %d из %d", aligned, len(result.words))
+        if settings.asr_trim_word_silence and not aligned:
             trimmed = trim_word_silence(result.words, wav)
             result.meta["trimmed_words"] = trimmed
             if trimmed:
                 log.info("обрезано тишины на краях слов: %d слов из %d", trimmed, len(result.words))
-        squeezed = repair_squeezed_words(result.words)
+        squeezed = 0 if aligned else repair_squeezed_words(result.words)
         result.meta["squeezed_words"] = squeezed
         if squeezed:
             log.info("сжатым словам возвращено время: %d границ из %d слов", squeezed, len(result.words))
-        if settings.asr_snap_word_onsets:
+        if settings.asr_snap_word_onsets and not aligned:
             snapped = snap_word_onsets(result.words, wav)
             result.meta["snapped_words"] = snapped
             if snapped:
                 log.info("начало слова поставлено на начало звука: %d слов из %d",
                          snapped, len(result.words))
+        # Платная модель текста — только когда распознавание и так идёт через API:
+        # общий ключ OpenAI есть и у локального распознавания (он нужен режиссёру).
+        if chosen == "openai" and fill_unheard(result, wav):
+            # Новые слова стоят по долям куска — уточняем по звуку вместе со всеми.
+            # И когда в первый раз выравнивать было нечего: слов было два-три.
+            again = align_words(result.words, wav, result.language, duration=result.duration)
+            if again:
+                result.meta["aligned_words"] = again
         unheard = find_unheard_speech(result.words, wav)
         result.meta["unheard_speech"] = [list(span) for span in unheard]
         if unheard:

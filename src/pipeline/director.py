@@ -242,6 +242,11 @@ def assign_framing(cuts: Sequence[Cut]) -> None:
             cut.framing = nxt
 
 
+# Сколько ролик длится после НАЧАЛА последнего слова: столько нужно, чтобы слово
+# в субтитрах успело появиться и прочитаться. Дальше конца исходника не уходит.
+LAST_WORD_SHOW = 0.6
+
+
 def build_cuts(
     words: Sequence[Word],
     source_duration: float,
@@ -271,6 +276,10 @@ def build_cuts(
     for i, w in enumerate(kept):
         s = w.start - cfg.cut_pad_before
         e = w.end + cfg.cut_pad_after
+        if i == len(kept) - 1:
+            # Короткое последнее слово («да?», 0.2 с) иначе гаснет вместе с
+            # роликом, не успев проявиться.
+            e = max(e, w.start + LAST_WORD_SHOW)
         merge = False
         if spans:
             prev = kept[i - 1]
@@ -1071,6 +1080,12 @@ STEADY_COST_ORPHAN = 3.0  # блок из одного слова посреди
 STEADY_COST_SHORT = 0.4  # блок из двух слов: читается, но мелькает
 STEADY_COST_TAIL = 1.5  # блок начинается хвостом прошлой фразы: «будет, только газ…»
 STEADY_COST_PAUSE_INSIDE = 2.0  # заметная пауза посреди блока
+# Блок, которому до следующего блока осталось меньше `STEADY_MIN_SHOW`, не
+# успевает проявиться: на ролике с таджикской речью (08.12.2026) «брате.» длиной
+# 0.28 с простоял 0.1 с — уход блока занимает четверть секунды. Дешевле отдать
+# такому блоку слово соседа («измекнем, брате.»), чем показать вспышку.
+STEADY_COST_FLASH = 4.0
+STEADY_MIN_SHOW = 0.7
 # Пауза, после которой рез естествен и без запятой: человек сам сделал остановку.
 STEADY_BREATH = 0.3
 # Служебные слова, на которых блок не обрывают: они относятся к следующему.
@@ -1143,6 +1158,9 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
             """Пауза перед словом `c` куска, с."""
             return by_idx[run[c][0].word_idx].start - by_idx[run[c - 1][0].word_idx].end
 
+        def start(c: int) -> float:
+            return by_idx[run[c][0].word_idx].start
+
         def block_cost(a: int, b: int) -> float | None:
             size = b - a
             if size > STEADY_MAX_WORDS or (size > 1 and chars(run[a:b]) > STEADY_MAX_CHARS):
@@ -1167,6 +1185,8 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
                 cost += STEADY_COST_ORPHAN / 3 if whole else STEADY_COST_ORPHAN
             elif size == 2 and n > 2:
                 cost += STEADY_COST_SHORT
+            if b < n and start(b) - start(a) < STEADY_MIN_SHOW:
+                cost += STEADY_COST_FLASH
             return cost
 
         best: list[tuple[float, int]] = [(0.0, 0)] + [(math.inf, 0)] * n

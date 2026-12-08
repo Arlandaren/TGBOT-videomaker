@@ -1221,3 +1221,255 @@ def test_a_broken_voice_detector_does_not_break_recognition(monkeypatch, tmp_pat
     assert asr.find_unheard_speech([], tmp_path / "a.wav") == [(0.0, 9.0)]
     monkeypatch.setenv("KEEP_UNHEARD_SPEECH", "0")
     assert asr.find_unheard_speech([], tmp_path / "a.wav") == []
+
+
+# ------------------------------------------------------------------ слова на речь без слов
+
+
+def test_unheard_speech_is_cut_into_chunks_at_pauses():
+    """Кусок для второго прохода короткий: текст без границ слов раскладывается
+    по куску, и чем он длиннее, тем дальше слово уплывает от своего звука."""
+    from src.pipeline.asr import FILL_CHUNK, fill_chunks
+
+    pieces = [(0.5, 5.0), (5.4, 11.0), (11.5, 16.0), (16.3, 21.0), (30.0, 33.0), (50.0, 52.0)]
+    chunks = fill_chunks([(0.5, 21.0), (30.0, 33.0)], pieces)
+    assert chunks == [[(0.5, 5.0), (5.4, 11.0)], [(11.5, 16.0), (16.3, 21.0)], [(30.0, 33.0)]]
+    assert all(c[-1][1] - c[0][0] <= FILL_CHUNK for c in chunks)
+    # Речь без единой паузы не дробится, а детектор без отрезков — весь кусок.
+    assert fill_chunks([(0.0, 20.0)], [(0.0, 20.0)]) == [[(0.0, 20.0)]]
+    assert fill_chunks([(3.0, 9.0)], []) == [[(3.0, 9.0)]]
+
+
+def test_text_without_word_times_is_laid_on_speech_not_on_pauses():
+    from src.pipeline.asr import lay_on_speech
+
+    got = lay_on_speech(["Salom", "do'stlar,", "bugun", "ochilish"], [(1.0, 2.0), (4.0, 5.0)])
+    assert [t for t, *_ in got] == ["Salom", "do'stlar,", "bugun", "ochilish"]
+    for _, start, end, _ in got:
+        assert end > start and not (2.0 < start < 4.0) and not (2.0 < end < 4.0)
+    assert got[0][1] == 1.0 and got[-1][2] == 5.0
+    assert [s for _, s, _, _ in got] == sorted(s for _, s, _, _ in got)
+
+
+def _fill_setup(monkeypatch, tmp_path):
+    import wave as wave_mod
+
+    from src.pipeline import asr
+
+    wav = tmp_path / "a.wav"
+    with wave_mod.open(str(wav), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(16000)
+        f.writeframes(b"\x00\x00" * 16000 * 20)
+    monkeypatch.delenv("ASR_FILL_UNHEARD", raising=False)
+    monkeypatch.setattr(asr.settings, "openai_api_key", "sk-test")
+    monkeypatch.setattr(asr.settings, "openai_asr_text_model", "gpt-transcribe")
+    monkeypatch.setattr(asr, "_openai_client", lambda: _FakeClient())
+    # Речь: 0.5–9 (чужая, две реплики) и 10–13 (русская, слова есть).
+    monkeypatch.setattr(asr, "_speech_spans", lambda _wav, join_ms=500: (
+        [(0.5, 9.0), (10.0, 13.0)] if join_ms == 500 else [(0.5, 4.0), (4.5, 9.0), (10.0, 13.0)]))
+    words = [asr.Word(idx=0, text="если", start=10.1, end=10.6),
+             asr.Word(idx=1, text="что", start=10.7, end=11.2),
+             asr.Word(idx=2, text="пас", start=12.0, end=12.8)]
+    result = asr.ASRResult(words=words, language="ru", duration=20.0,
+                           backend="openai", model="whisper-1")
+    return asr, wav, result
+
+
+class _FakeClient:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_speech_in_another_language_gets_its_words_from_the_text_model(monkeypatch, tmp_path):
+    """Просьба владельца 08.12.2026: «узбекский всё равно не отображается».
+    Речь без слов уходит модели текста куском и БЕЗ подсказки языка (несколько
+    языков API отклоняет, а язык куска модель слышит сама); её слова встают на
+    отрезки речи этого куска, русские слова остаются на местах, а многоточия —
+    пометки «неразборчиво» — в субтитры не идут."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    asked = []
+
+    def fake_text(audio, mime, *, language, client):
+        asked.append((audio.stat().st_size > 44, mime, language))
+        return {"text": "Ҳама касам мешинем, ... бозӣ мекунем, doʻstlar… братя."}
+
+    monkeypatch.setattr(asr, "_text_request", fake_text)
+    assert asr.fill_unheard(result, wav) == 7
+    assert asked == [(True, "audio/wav", None)]
+    texts = [w.text for w in result.words]
+    assert texts == ["Ҳама", "касам", "мешинем,", "бозӣ", "мекунем,", "do'stlar", "братя.",
+                     "если", "что", "пас"]
+    assert [w.idx for w in result.words] == list(range(10))
+    assert all(0.5 <= w.start and w.end <= 9.0 for w in result.words[:7])
+    assert (result.words[7].start, result.words[9].end) == (10.1, 12.8)
+    assert result.meta["filled_words"] == 7 and result.meta["cost_usd"] > 0
+    assert asr.find_unheard_speech(result.words, wav) == []
+
+
+def test_invented_or_unreadable_text_is_not_put_on_screen(monkeypatch, tmp_path):
+    """Вязь субтитры не нарисуют, а сто слов за три секунды никто не говорил:
+    такой кусок остаётся в монтаже без подписи. Сбой модели — то же самое."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    for text in ("سلام دوستان عزیز", "слово " * 80, "", "..."):
+        monkeypatch.setattr(asr, "_text_request", lambda *a, text=text, **k: {"text": text})
+        assert asr.fill_unheard(result, wav) == 0 and len(result.words) == 3
+
+    def boom(*a, **k):
+        raise RuntimeError("OpenAI 400")
+
+    monkeypatch.setattr(asr, "_text_request", boom)
+    assert asr.fill_unheard(result, wav) == 0 and len(result.words) == 3
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": "Салом"})
+    monkeypatch.setenv("ASR_FILL_UNHEARD", "off")
+    assert asr.fill_unheard(result, wav) == 0
+    monkeypatch.delenv("ASR_FILL_UNHEARD")
+    monkeypatch.setattr(asr.settings, "openai_asr_text_model", "")
+    assert asr.fill_unheard(result, wav) == 0
+
+
+def test_a_recording_heard_as_persian_is_read_by_the_text_model_in_chunks(monkeypatch, tmp_path):
+    """Ролик владельца 07.12.2026: таджикский вперемешку с русским, API назвал
+    его персидским. Раньше такой ролик шёл локальной модели (семь минут и
+    бессмыслица) — теперь модель текста читает его кусками, а локальная модель
+    остаётся запасным путём, когда та ничего не дала."""
+    asr, wav, _ = _fill_setup(monkeypatch, tmp_path)
+    fa = _api_payload("persian", [_api_seg("سلام دوستان", 0.0, 1.0)],
+                      [("سلام", 0.0, 0.5), ("دوستان", 0.5, 1.0)], duration=20.0)
+    monkeypatch.setattr(asr, "_openai_request", lambda *a, **k: fa)
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": "Бародаро, салом алейкум."})
+    local = []
+
+    def fake_fw(wav, *, language, model_name):
+        local.append(language)
+        return asr.ASRResult(words=[], language="tg", backend="faster_whisper", model=model_name)
+
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper", fake_fw)
+    got = asr._transcribe_openai(wav, language="ru", model_name="large-v3-turbo")
+    assert local == [] and got.language == "tg" and got.meta["heard_language"] == "fa"
+    assert [w.text for w in got.words][:3] == ["Бародаро,", "салом", "алейкум."]
+    assert got.meta["filled_words"] == len(got.words) and got.meta["cost_usd"] > 0
+
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": ""})
+    asr._transcribe_openai(wav, language="ru", model_name="large-v3-turbo")
+    assert local == ["tg"]
+
+
+def test_text_for_unheard_speech_is_left_to_the_chunks():
+    """Слова текста, пришедшиеся на речь без слов, общий проход не кладёт: их
+    поставят куски, каждое у своего звука, а не размажут по всей паузе."""
+    from src.pipeline.asr import lay_text
+
+    words = [_w("если", 46.3, 46.6), _w("что", 46.7, 47.0), _w("пас", 47.2, 47.6)]
+    text = "Ҳама касам мешинем бозӣ мекунем. Если что, пас."
+    raw, stats = lay_text(words, text, duration=58.0, skip=[(0.6, 46.0)])
+    assert [t for t, *_ in raw] == ["Если", "что,", "пас."] and stats["left"] == 5
+    raw, stats = lay_text(words, text, duration=58.0)
+    assert len(raw) == 8 and stats["inserted"] == 5
+
+
+def test_the_same_sound_is_not_sent_to_the_text_model_twice(monkeypatch, tmp_path):
+    """Кусок, на который модель текста ответила «...», второй запрос не
+    разговорит, а стоит он тех же денег. И цена — ровно за отправленные секунды."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    sent = []
+    monkeypatch.setattr(asr, "_text_request",
+                        lambda audio, mime, **k: sent.append(audio.name) or {"text": "..."})
+    assert asr.fill_unheard(result, wav) == 0 and len(sent) == 1
+    assert result.meta["cost_usd"] == pytest.approx((8.5 + 0.3) / 60 * 0.0045, abs=2e-5)
+    assert asr.fill_unheard(result, wav) == 0 and len(sent) == 1
+
+    # Запись, услышанная как персидская: модель текста молчит, локальная тоже —
+    # общий вход не шлёт тот же звук ещё раз.
+    fa = _api_payload("persian", [_api_seg("سلام", 0.0, 1.0)], [("سلام", 0.0, 0.5)], duration=20.0)
+    monkeypatch.setattr(asr, "_openai_request", lambda *a, **k: fa)
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper", lambda wav, *, language, model_name: (
+        asr.ASRResult(words=[], language="tg", backend="faster_whisper", model=model_name)))
+    monkeypatch.setattr(asr.settings, "asr_backend", "openai")
+    sent.clear()
+    got = asr.transcribe(wav, language="ru")
+    # Два куска речи — два запроса; повтор дал бы четыре.
+    assert len(sent) == 2 and got.words == [] and got.meta["fill_tried"]
+
+
+def test_local_recognition_does_not_pay_for_the_text_model(monkeypatch, tmp_path):
+    """Общий ключ OpenAI есть и у локального распознавания (он нужен режиссёру),
+    но платить за модель текста оно не должно."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    sent = []
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: sent.append(1) or {"text": "Салом"})
+    result.backend = "faster_whisper"
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper", lambda *a, **k: result)
+    got = asr.transcribe(wav, language="ru", backend="faster_whisper")
+    assert sent == [] and len(got.words) == 3 and got.meta["unheard_speech"]
+
+
+def test_new_words_are_aligned_even_when_there_was_nothing_to_align_before(monkeypatch, tmp_path):
+    """Слов первого прохода мало — выравнивать было нечего; после слов модели
+    текста выравнивание обязано пройти: они стоят по долям куска."""
+    import src.pipeline.align as align
+
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    monkeypatch.setattr(asr, "_text_request",
+                        lambda *a, **k: {"text": "Ҳама касам мешинем, бозӣ мекунем."})
+    monkeypatch.setattr(asr, "_transcribe_openai", lambda *a, **k: result)
+    calls = []
+
+    def fake_align(words, wav, language, *, duration=0.0):
+        calls.append(len(words))
+        return 0 if len(calls) == 1 else len(words)
+
+    monkeypatch.setattr(align, "align_words", fake_align)
+    got = asr.transcribe(wav, language="ru", backend="openai")
+    assert calls == [3, 8] and got.meta["aligned_words"] == 8 and got.meta["filled_words"] == 5
+
+
+def test_words_whisper_carried_away_from_their_sound_are_not_added_twice(monkeypatch, tmp_path):
+    """Без выравнивания Whisper уносит фразу на 2-3 с раньше речи, и сама речь
+    выглядит «речью без слов». Модель текста вернёт те же слова — второй раз
+    они в субтитры не идут."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    result.words = [asr.Word(idx=0, text="Вы", start=9.2, end=9.4),
+                    asr.Word(idx=1, text="так", start=9.4, end=9.6),
+                    asr.Word(idx=2, text="полюбите", start=9.6, end=9.9)] + result.words
+    monkeypatch.setattr(asr, "_speech_spans", lambda _wav, join_ms=500: [(5.0, 8.5), (10.0, 13.0)])
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": "Вы так полюбите."})
+    assert asr.fill_unheard(result, wav) == 0 and len(result.words) == 6
+
+
+def test_text_next_to_unheard_speech_is_never_laid_into_the_silence_around_it(monkeypatch, tmp_path):
+    """Чужая реплика звучит 4–7 с, вокруг тишина. Её слова из общего текста не
+    встают в эту тишину и не дублируются по краям: их ставит кусок, на звук."""
+    from src.pipeline.asr import lay_text
+
+    words = [_w("Привет", 0.2, 0.6), _w("друзья", 0.7, 1.2), _w("Пока", 10.0, 10.4), _w("всем", 10.5, 10.9)]
+    raw, stats = lay_text(words, "Привет, друзья. Rahmat, katta rahmat sizga. Пока всем.",
+                          duration=12.0, skip=[(4.0, 7.0)])
+    assert [t for t, *_ in raw] == ["Привет,", "друзья.", "Пока", "всем."] and stats["left"] == 4
+    # Длинная чужая речь: крайние слова не остаются в паузе вторым экземпляром.
+    words = [_w("если", 46.3, 46.6), _w("что", 46.7, 47.0), _w("пас", 47.2, 47.6)]
+    text = " ".join(["Ҳама"] + ["касам"] * 88 + ["братя."]) + " Если что, пас."
+    raw, stats = lay_text(words, text, duration=58.0, skip=[(0.6, 46.0)])
+    assert [t for t, *_ in raw] == ["Если", "что,", "пас."] and stats["left"] == 90
+
+    # И кусок, оплаченный за эту речь, встаёт на место, а не отклоняется.
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": "Rahmat, katta rahmat sizga."})
+    assert asr.fill_unheard(result, wav) == 4
+    assert all(0.5 <= w.start and w.end <= 9.0 for w in result.words[:4])
+
+
+def test_foreign_text_is_not_squeezed_into_one_whisper_word():
+    """Whisper дал перед русской частью лишнее «Ну», и текст чужой речи лёг бы
+    на его 0.2 с вспышкой, а куски поставили бы его второй раз."""
+    from src.pipeline.asr import lay_text
+
+    words = [_w("Ну", 46.0, 46.2), _w("если", 46.3, 46.6), _w("что", 46.7, 47.0), _w("пас", 47.2, 47.6)]
+    for text, left in (("Ҳама касам мешинем бозӣ мекунем. Если что, пас.", 5),
+                       ("Ҳама касам мешинем. Если что, пас.", 3)):
+        raw, stats = lay_text(words, text, duration=58.0, skip=[(0.6, 45.8)])
+        assert [t for t, *_ in raw] == ["Ну", "Если", "что,", "пас."] and stats["left"] == left, text

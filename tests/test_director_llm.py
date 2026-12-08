@@ -512,3 +512,27 @@ def test_a_pause_is_a_place_to_cut_even_without_a_comma():
     edl = _phrase_edl(spec)
     steady_captions(edl, cfg=cfg())
     assert _phrases(edl)[0] == "приедете на собеседование"
+
+
+def test_a_block_too_short_to_be_seen_takes_a_word_from_its_neighbour():
+    """Ролик с таджикской речью 08.12.2026: «брате.» длиной 0.28 с стоял отдельным
+    блоком и мелькал 0.1 с — следующий блок начинался через 0.44 с."""
+    from src.core.edl import EDL, CaptionBlock, CaptionWord, Cut
+    from src.pipeline.director import STEADY_MIN_SHOW, steady_captions
+
+    spec = [("Ин", 11.33, 11.50), ("ҳози", 11.55, 11.80), ("ҳамаша", 11.85, 12.20),
+            ("шмоза", 12.25, 12.55), ("измекнем,", 12.60, 13.03), ("брате.", 13.09, 13.37),
+            ("Кадоми", 13.53, 13.90), ("маслиҳадай,", 13.95, 14.45)]
+    ws = [Word(idx=i, text=t, start=s, end=e) for i, (t, s, e) in enumerate(spec)]
+    edl = EDL(
+        source_duration=16.0, words=ws,
+        cuts=[Cut(src_in=0.0, src_out=16.0, reason="keep")],
+        captions=[CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(len(ws))][k:k + 4])
+                  for k in range(0, len(ws), 4)],
+    )
+    steady_captions(edl, cfg=cfg())
+    got = _phrases(edl)
+    assert validate_edl(edl) == []
+    assert "брате." not in got, got
+    starts = [ws[b.words[0].word_idx].start for b in edl.captions]
+    assert all(b - a >= STEADY_MIN_SHOW for a, b in zip(starts, starts[1:])), (got, starts)

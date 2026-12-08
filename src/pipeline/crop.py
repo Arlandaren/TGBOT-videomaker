@@ -1598,13 +1598,15 @@ def autocrop(
     if deferred is None:
         args = ["-i", str(src), "-filter_complex", vf, "-map", "[vout]"]
         if info.has_audio:
-            args += ["-map", "0:a?", "-c:a", "copy"]
+            # Только первая дорожка: iPhone кладёт рядом вторую (`apac`,
+            # пространственный звук), mp4 её копией не принимает — кроп падал.
+            args += ["-map", "0:a:0?", "-c:a", "copy"]
     else:
         # Картинка — с исходника через граф реза, звук — готовый из нарезки.
         args = [
             "-i", deferred.src, "-i", str(src),
             "-filter_complex", f"{deferred.graph(video='[vcut]')};{vf}",
-            "-map", "[vout]", "-map", "1:a?", "-c:a", "copy", "-r", str(deferred.fps),
+            "-map", "[vout]", "-map", "1:a:0?", "-c:a", "copy", "-r", str(deferred.fps),
         ]
     args += ["-c:v", "libx264", "-preset", INTERMEDIATE_PRESET, "-crf", str(crf), *STAGED_GOP,
              "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)]

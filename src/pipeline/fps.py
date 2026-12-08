@@ -152,7 +152,7 @@ def _workers(cfg: Settings) -> int:
 
 def _plain(src: Path, dst: Path, info: MediaInfo, fps: int) -> Path:
     """Частота фильтром `fps`: повтор кадров вверх, выброс вниз. Звук как есть."""
-    args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-vf", f"fps={fps}", *X264]
+    args = ["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-vf", f"fps={fps}", *X264]
     if info.has_audio:
         args += ["-c:a", "copy"]
     ffmpeg([*args, "-movflags", "+faststart", str(dst)], timeout=3600)

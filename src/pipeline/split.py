@@ -172,7 +172,7 @@ def stage_split(
         fc += ";[s]null[v]"
     inputs += ["-i", str(bottom_cut)]
     ffmpeg(
-        [*inputs, "-filter_complex", fc, "-map", "[v]", "-map", f"{audio_input}:a?",
+        [*inputs, "-filter_complex", fc, "-map", "[v]", "-map", f"{audio_input}:a:0?",
          "-t", f"{out_duration:.3f}", "-r", str(fps),
          "-c:v", "libx264", "-preset", INTERMEDIATE_PRESET, "-crf", "18", *STAGED_GOP, "-pix_fmt", "yuv420p",
          "-c:a", "aac", "-b:a", "192k", "-ar", "48000",

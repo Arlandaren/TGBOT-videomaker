@@ -135,7 +135,7 @@ def ensure_real(video: str | Path | None) -> None:
         log.info("видео %s нужно файлом — собираю его из исходника", video.name)
         tmp = video.with_name(video.stem + ".part" + video.suffix)
         args = [
-            *lazy.inputs()[:-2], "-i", lazy.audio, "-map", OUT, "-map", "1:a?",
+            *lazy.inputs()[:-2], "-i", lazy.audio, "-map", OUT, "-map", "1:a:0?",
             "-c:a", "copy", "-r", str(lazy.fps),
             "-c:v", "libx264", "-preset", INTERMEDIATE_PRESET, "-crf", "18",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp),

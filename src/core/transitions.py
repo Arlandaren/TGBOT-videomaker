@@ -110,12 +110,20 @@ def _shouts(plan: Any) -> list[float]:
     return out
 
 
-def plan_cuts(edl: EDL, plan: Any, *, apply_cuts: bool = True) -> list[dict[str, Any]]:
+def plan_cuts(
+    edl: EDL, plan: Any, *, apply_cuts: bool = True, still: bool = False
+) -> list[dict[str, Any]]:
     """Лист + готовый план → переходы рендера: `[{at, frames, kind}]`.
 
     Приоритет при тесноте: переход на настоящей склейке, потом ударное слово,
     потом переход на начале мысли. Склейка важнее: там кадр и так дёргается, и
     без перехода рывок остался бы дефектом.
+
+    `still=True` — ролик снимается «как снято» (`framing.as_shot`: в кадре двое
+    или укрупнения выключены): кадр не масштабируется вовсе. Наезды (`punch`,
+    в том числе на ударном слове) не ставятся, а сдвиг и тряска, которые тоже
+    увеличивают кадр, чтобы прикрыть края, становятся вспышкой — она кадр не
+    трогает, а акцент на склейке остаётся.
     """
     fps = plan.fps
     duration = plan.duration
@@ -136,13 +144,16 @@ def plan_cuts(edl: EDL, plan: Any, *, apply_cuts: bool = True) -> list[dict[str,
         window = timeline.word_window(word) if word is not None else None
         if window is None:
             continue
+        if still and item.kind == "punch":
+            continue
         at = window[0]
         near = min(cuts, key=lambda t: abs(t - at), default=None)
         if near is not None and abs(near - at) <= CUT_SNAP:
             wanted.append((0, near, item.kind))
         else:
             wanted.append((2, at, item.kind))
-    wanted += [(1, at, "punch") for at in _shouts(plan)]
+    if not still:
+        wanted += [(1, at, "punch") for at in _shouts(plan)]
 
     guards = _scene_guards(plan)
     taken: list[tuple[float, str]] = []
@@ -154,7 +165,7 @@ def plan_cuts(edl: EDL, plan: Any, *, apply_cuts: bool = True) -> list[dict[str,
             continue
         if any(abs(at - other) < TRANSITION_MIN_GAP for other, _ in taken):
             continue
-        if kind in MOVING_KINDS and _pinned(plan, at, at + length):
+        if kind in MOVING_KINDS and (still or _pinned(plan, at, at + length)):
             kind = "flash"
         taken.append((at, kind))
 

@@ -89,6 +89,7 @@ from src.core.framing import (  # noqa: F401 — крупность считае
     _fit_spans,
     _merge_spans,
     framing_spans,
+    no_punch,
     normalize_spans,
 )
 from src.core.preset import Crop, Grade, Preset, load_preset
@@ -164,6 +165,38 @@ EYES_BELOW_BOX_TOP = 0.2  # медиана замеренного (глаза �
 # трек уже идёт. Без гистерезиса на кадре с двумя людьми окно скачет между ними,
 # потому что «самое крупное» меняется от пробы к пробе.
 FACE_SWITCH_RATIO = 1.5
+
+# --- Кадр на двоих. Два человека в кадре снимаются «как снято»: без укрупнений,
+# и окно обязано вмещать обоих (просьба владельца 08.12.2026, образец — ролики,
+# где вертикальный кадр с двумя людьми показан целиком).
+#
+# Второе лицо считается человеком, а не прохожим на фоне, когда оно не мельче
+# 40 % самого крупного по высоте и детектор в нём уверен. Порог уверенности выше
+# рабочего порога YuNet (0.6): на 0.6–0.7 он находит «лица» в плакатах и складках
+# одежды. Haar уверенности не даёт вовсе (ставится 0.5), поэтому на запасном
+# детекторе кадр на двоих не объявляется — его ложные срабатывания слишком часты.
+GROUP_FACE_RATIO = 0.4
+GROUP_MIN_SCORE = 0.7
+# Доля проб с двумя такими лицами (среди проб, где лицо вообще нашлось), начиная
+# с которой весь ролик — кадр на двоих. Решение одно на ролик: пробы решают
+# голосованием, а не каждая за себя, иначе кадр дёргался бы между режимами.
+# Порог ниже половины нарочно: второй человек то отворачивается, то наклоняется,
+# и детектор теряет его на части проб. Ошибка в сторону «двое» стоит дёшево
+# (ролик выйдет как снят), ошибка в сторону «один» отрезает человека.
+GROUP_MIN_SHARE = 0.3
+GROUP_MIN_PROBES = 3
+# Поля вокруг лиц в окне на двоих, в долях ширины лица: с каждой стороны
+# человеку оставляем волосы, ухо и начало плеча, а не режем по боксу детектора.
+GROUP_SIDE_MARGIN = 0.6
+# Лица не поместились в 9:16-окно: кадр вписывается по ширине, сверху и снизу —
+# размытая копия. Фон мылится на растре в FIT_BLUR_SHRINK раз меньше выхода
+# (размытие полного кадра 1080×1920 стоило бы дороже самого кропа).
+FIT_BLUR_SHRINK = 4
+FIT_BLUR_SIGMA = 10
+FIT_BLUR_DIM = -0.08
+# Окно шире этой доли кадра — берём кадр целиком: ради пары процентов ширины
+# не стоит отрезать край картинки.
+FIT_WHOLE_FRAME = 0.92
 
 # Склейка в самом исходнике (ролик пришёл уже смонтированным из нескольких
 # планов). На ней окно обязано встать на новое место сразу: сглаживание,
@@ -397,9 +430,25 @@ class Track:
     analyzed: tuple[int, int] = (0, 0)
     # Склейки в самом файле: время первого кадра каждого нового плана, секунды.
     cuts: list[float] = field(default_factory=list)
+    # Все «полноправные» лица пробы (`people_in`), когда их два и больше; иначе
+    # пустой кортеж. Параллелен `times`; у трека, собранного руками без этого
+    # поля, он пуст — значит, второго человека никто не видел.
+    people: list[tuple[Detection, ...]] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.times)
+
+    def group_share(self) -> float:
+        """Доля проб с двумя и более людьми — среди проб, где лицо нашлось."""
+        seen = sum(1 for f in self.faces if f is not None)
+        if not seen:
+            return 0.0
+        return sum(1 for p in self.people if len(p) >= 2) / seen
+
+    def is_group(self) -> bool:
+        """Кадр на двоих: решение одно на весь ролик (см. GROUP_MIN_SHARE)."""
+        together = sum(1 for p in self.people if len(p) >= 2)
+        return together >= GROUP_MIN_PROBES and self.group_share() >= GROUP_MIN_SHARE
 
     def face_height(self, lo: int = 0, hi: int | None = None) -> float:
         """Медианная высота лица на срезе проб. 0.0 — лиц не было.
@@ -488,6 +537,22 @@ def pick_face(dets: Sequence[Detection], prev: Detection | None) -> Detection | 
         return best
     keep = max(near, key=lambda d: d.area * (0.5 + d.score))
     return keep if keep.area * FACE_SWITCH_RATIO >= best.area else best
+
+
+def people_in(dets: Sequence[Detection]) -> tuple[Detection, ...]:
+    """Лица пробы, которые считаются людьми в кадре, а не фоном.
+
+    Уверенные (`GROUP_MIN_SCORE`) и сравнимые по размеру: не мельче
+    `GROUP_FACE_RATIO` от самого высокого из уверенных. Прохожий на заднем плане
+    и лицо на плакате под правило не попадают. Меньше двух — пустой кортеж:
+    одному человеку список «всех» не нужен, его ведёт `pick_face`.
+    """
+    sure = [d for d in dets if d.score >= GROUP_MIN_SCORE and d.h > 0]
+    if len(sure) < 2:
+        return ()
+    tallest = max(d.h for d in sure)
+    peers = tuple(d for d in sure if d.h >= GROUP_FACE_RATIO * tallest)
+    return peers if len(peers) >= 2 else ()
 
 
 def find_cuts(diffs: Sequence[float]) -> list[int]:
@@ -653,7 +718,10 @@ def track_attention(
         small = _resize(frame, scale)
         track.analyzed = (small.shape[1], small.shape[0])
         t = frame_no / src_fps
-        best = pick_face(detector.detect(small), prev_face)
+        dets = detector.detect(small)
+        best = pick_face(dets, prev_face)
+        # Все люди пробы — из той же детекции, второго прохода по видео нет.
+        track.people.append(tuple(d.rescaled(back_x, back_y) for d in people_in(dets)))
         if best is not None:
             track.faces.append(best.rescaled(back_x, back_y))
             track.motion_x.append(None)
@@ -673,6 +741,12 @@ def track_attention(
         "трекинг: %d проб, лицо найдено в %d (%.0f%%), детектор=%s на %dx%d, склеек в файле %d",
         len(track), faces_found, 100 * faces_found / max(1, len(track)), detector.name,
         track.analyzed[0], track.analyzed[1], len(track.cuts),
+    )
+    together = sum(1 for p in track.people if len(p) >= 2)
+    log.info(
+        "люди в кадре: двое и больше в %d пробах из %d с лицом (%.0f%%, порог %.0f%%) — %s",
+        together, faces_found, 100 * track.group_share(), 100 * GROUP_MIN_SHARE,
+        "кадр на двоих, без укрупнений" if track.is_group() else "один человек",
     )
     return track
 
@@ -907,6 +981,10 @@ class Segment:
     # размер окна, поэтому доля лица в логе обязана считаться от неё, а не от
     # медианы по всему ролику: куски и различаются тем, как далеко сидит человек.
     face_h: float = 0.0
+    # Какую долю ВЫСОТЫ выходного кадра занимает картинка окна. 1.0 — окно 9:16
+    # и заполняет кадр. Меньше — окно шире 9:16 (люди не поместились, см.
+    # `plan_group`): оно вписано по ширине, сверху и снизу размытая копия.
+    inset: float = 1.0
 
     @property
     def static_x(self) -> bool:
@@ -965,8 +1043,12 @@ def plan_segments(
     sample_fps: float = 6.0,
     deadzone_ratio: float = 0.012,
     follow: bool = True,
+    widest: bool = False,
 ) -> list[Segment]:
     """Трек + крупность по кускам → готовые прямоугольники кропа.
+
+    `widest=True` — укрупнения выключены (`framing.no_punch`): окно всегда
+    наибольшее, какое влезает в кадр, доля лица на его размер не влияет.
 
     Сглаживается ПРЯМОУГОЛЬНИК, а не позиция лица, и сглаживается внутри куска:
     на резе крупность обязана меняться мгновенно, размазанная по секунде смена
@@ -981,6 +1063,8 @@ def plan_segments(
     """
     crop = preset.crop
     lo, hi = window_bounds(info.width, info.height, out_w, out_h, crop.max_scale)
+    if widest:
+        lo = hi
     ratios = {"wide": crop.face_height_ratio, "tight": crop.tight_face_height_ratio}
 
     # По горизонтали запасной ряд осмысленный — центр масс движения, а при полной
@@ -1128,6 +1212,64 @@ def plan_segments(
     return segments
 
 
+def _trimmed(values: Sequence[float], q: float) -> float:
+    """Квантиль ряда без интерполяции: край без единичных выбросов детектора."""
+    ordered = sorted(values)
+    return ordered[int(_clamp(round(q * (len(ordered) - 1)), 0, len(ordered) - 1))]
+
+
+def plan_group(
+    track: Track, *, info: MediaInfo, out_w: int, out_h: int, preset: Preset
+) -> Segment:
+    """Кадр на двоих → одно НЕПОДВИЖНОЕ окно на весь ролик, в котором все люди.
+
+    Окно наибольшее из возможных: укрупнений в таком кадре нет вовсе, ни по
+    доле лица, ни по крупности из листа. Вертикальный исходник поэтому выходит
+    целиком, «как снято».
+
+    Горизонтальный: берётся полоса, в которой лежат все найденные лица с полями
+    (`GROUP_SIDE_MARGIN`). Уложилась в 9:16-окно — окно ставится по её центру.
+    Не уложилась — человека не режем: окно берётся шириной в эту полосу (шире
+    9:16) и вписывается в выходной кадр по ширине, а сверху и снизу ложится
+    размытая копия (`Segment.inset`, ветка `build_crop_filter`).
+
+    Края полосы — 2-й и 98-й процентили по пробам: одиночный ложный бокс у края
+    кадра не должен растянуть окно на весь ролик.
+    """
+    crop = preset.crop
+    base_w, base_h = crop_size(info.width, info.height, out_w / out_h)
+    faces = [d for group in track.people for d in group]
+    faces += [f for f in track.faces if f is not None]
+    seg = Segment(
+        0.0, info.duration, "wide", base_w, base_h, [0.0], [0], [0],
+        face_h=track.face_height(),
+    )
+    if not faces:
+        seg.xs = clamp_window([(info.width - base_w) / 2], base_w, info.width)
+        seg.ys = clamp_window([(info.height - base_h) / 2], base_h, info.height)
+        return seg
+
+    side = 0.5 + GROUP_SIDE_MARGIN
+    left = max(0.0, _trimmed([d.x - side * d.w for d in faces], 0.02))
+    right = min(float(info.width), _trimmed([d.x + side * d.w for d in faces], 0.98))
+    need = max(0.0, right - left)
+    if base_w < info.width and need > base_w:
+        win_w = _even(min(info.width, need))
+        if win_w >= FIT_WHOLE_FRAME * info.width:
+            win_w = _even(info.width)
+        seg.win_w = win_w
+        seg.inset = min(1.0, _even(out_w * seg.win_h / win_w) / out_h)
+    seg.xs = clamp_window([(left + right) / 2 - seg.win_w / 2], seg.win_w, info.width)
+
+    # По вертикали выбор есть только у кадра уже 9:16: головы — в окно, макушка
+    # с запасом пресета важнее середины.
+    top = _trimmed([d.head_top for d in faces], 0.02)
+    bottom = _trimmed([d.y + d.h / 2 for d in faces], 0.98)
+    y = min((top + bottom) / 2 - seg.win_h / 2, top - crop.headroom_ratio * seg.win_h)
+    seg.ys = clamp_window([y], seg.win_h, info.height)
+    return seg
+
+
 # --------------------------------------------------------------------------- трек как данные
 
 
@@ -1205,8 +1347,10 @@ def project_track(
         seg = segment_at(t)
         wx, wy, ww, wh = window_at(seg, t, frame_w=info.width, frame_h=info.height)
         cx.append((face.x - wx) / ww)
-        cy.append((face.y - wy) / wh)
-        fh.append(face.h / wh)
+        # Окно, вписанное по ширине (`Segment.inset`), занимает только среднюю
+        # полосу выходного кадра: лицо в нём стоит ближе к середине и мельче.
+        cy.append(0.5 + ((face.y - wy) / wh - 0.5) * seg.inset)
+        fh.append(face.h / wh * seg.inset)
         conf.append(_clamp(face.score, 0.0, 1.0))
 
     # --- 2. пропуски: внутри разрыва линейно, по краям удержанием
@@ -1389,6 +1533,25 @@ def build_crop_filter(
         )
 
     scale = f"scale={out_w}:{out_h}:flags=lanczos,setsar=1"
+
+    def fitted(i: int, seg: Segment, head: str, tail: str) -> list[str]:
+        """Окно шире 9:16: вписать по ширине, сверху и снизу — размытая копия.
+
+        Фон — та же картинка, растянутая на весь кадр и размытая на растре в
+        `FIT_BLUR_SHRINK` раз меньше выхода: размытие полного 1080×1920 стоило
+        бы дороже всего остального кропа, а разницы на мыле не видно.
+        """
+        fg_h = _even(out_h * seg.inset)
+        bw, bh = _even(out_w / FIT_BLUR_SHRINK), _even(out_h / FIT_BLUR_SHRINK)
+        return [
+            f"{head}split=2[ff{i}][fb{i}]",
+            f"[fb{i}]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=bilinear,"
+            f"crop={bw}:{bh},gblur=sigma={FIT_BLUR_SIGMA},eq=brightness={FIT_BLUR_DIM},"
+            f"scale={out_w}:{out_h}:flags=bilinear[fbg{i}]",
+            f"[ff{i}]scale={out_w}:{fg_h}:flags=lanczos[ffg{i}]",
+            f"[fbg{i}][ffg{i}]overlay=0:{(out_h - fg_h) // 2},setsar=1{tail}",
+        ]
+
     # Цветокор — на меньшем из двух растров. Окно меньше выхода (720p-исходник,
     # крупный план) растягивается до 1080×1920, и `eq` с виньеткой на
     # растянутом кадре стоили больше половины прохода: замер 03.12.2026 на
@@ -1398,8 +1561,13 @@ def build_crop_filter(
     # один раз после склейки.
     upscaled = bool(grade) and any(seg.win_w * seg.win_h < out_w * out_h for seg in segments)
     graded = f"{grade}," if upscaled else ""
+    def branch(i: int, seg: Segment, head: str, tail: str) -> list[str]:
+        if seg.inset < 1.0:
+            return fitted(i, seg, f"{head}{crop_of(i, seg)}{graded}", tail)
+        return [f"{head}{crop_of(i, seg)}{graded}{scale}{tail}"]
+
     if len(segments) == 1:
-        parts.append(f"{head}{crop_of(0, segments[0])}{graded}{scale}[vcat]")
+        parts += branch(0, segments[0], head, "[vcat]")
     else:
         n = len(segments)
         parts.append(head + f"split={n}" + "".join(f"[b{i}]" for i in range(n)))
@@ -1407,7 +1575,7 @@ def build_crop_filter(
             rng = f"trim=start={seg.start:.4f}"
             if i < n - 1:  # у последнего конец не ставим: хвост дороже точности
                 rng += f":end={seg.end:.4f}"
-            parts.append(f"[b{i}]{rng},setpts=PTS-STARTPTS,{crop_of(i, seg)}{graded}{scale}[s{i}]")
+            parts += branch(i, seg, f"[b{i}]{rng},setpts=PTS-STARTPTS,", f"[s{i}]")
         parts.append("".join(f"[s{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[vcat]")
 
     tail = f"{grade}," if grade and not upscaled else ""
@@ -1515,25 +1683,45 @@ def autocrop(
     # Выбора нет, когда окно зажато клампом апскейла и при этом равно кадру: ни
     # сузить (запрещено), ни подвинуть (некуда). Тогда трек нужен только чтобы
     # честно записать в лог, что получилось, — хватит одной пробы в секунду.
-    frozen = hi - lo < 1.0 and base_w >= info.width and base_h >= info.height
+    # Выключатель «без укрупнений вообще» (`FRAMING_NO_PUNCH=1`): окно всегда
+    # наибольшее, крупность из листа не читается. Кадру 9:16 тогда тоже нечего
+    # выбирать, сколько бы пикселей в нём ни было.
+    steady = no_punch()
+    frozen = (steady or hi - lo < 1.0) and base_w >= info.width and base_h >= info.height
     # Склейки нужны только окну, которое умеет двигаться: застывшему проход по
     # всем кадрам файла ничего не даст.
     track = track_attention(
         src, info=info, sample_fps=1.0 if frozen else sample_fps, find_scene_cuts=not frozen,
         deferred=deferred,
     )
+    # Двое в кадре — одно решение на весь ролик: окно вмещает всех и не меняется
+    # ни на резах, ни по доле лица (`plan_group`). Дальше флаг едет в трек, и
+    # камера с переходами рендера тоже перестают наезжать (`framing.as_shot`).
+    group = track.is_group()
 
-    if frozen:
+    if group:
+        segments = [plan_group(track, info=info, out_w=out_w, out_h=out_h, preset=preset)]
+        seg = segments[0]
+        log.info(
+            "кадр на двоих: окно %dx%d в (%d, %d) из кадра %dx%d, без укрупнений%s",
+            seg.win_w, seg.win_h, seg.xs[0], seg.ys[0], info.width, info.height,
+            "" if seg.inset >= 1.0 else
+            f"; люди не влезли в 9:16 — вписано по ширине, картинка {seg.inset:.0%} "
+            "высоты, сверху и снизу размытый фон",
+        )
+    elif frozen:
         segments = [Segment(0.0, info.duration, "wide", base_w, base_h, [0.0], [0], [0])]
     else:
         segments = plan_segments(
-            track, spans, info=info, out_w=out_w, out_h=out_h, preset=preset,
+            track, [(0.0, info.duration, "wide")] if steady else spans,
+            info=info, out_w=out_w, out_h=out_h, preset=preset,
             smooth_seconds=smooth_seconds, sample_fps=sample_fps,
             deadzone_ratio=deadzone_ratio,
             # Галочка «Слежение за головой» приходит настройкой ролика
             # (`options.job_settings`), а не аргументом: кроп зовут из трёх
             # сборок и из «Двух видео», и аргумент пришлось бы тянуть через все.
             follow=cfg.crop_follow,
+            widest=steady,
         )
 
     work = Path(work_dir) if work_dir else dst.parent
@@ -1572,6 +1760,7 @@ def autocrop(
             for seg in segments
             if seg.end > seg.start
         ]
+        face_track.group = group
         Path(track_out).parent.mkdir(parents=True, exist_ok=True)
         Path(track_out).write_text(
             face_track.model_dump_json(indent=1), encoding="utf-8"

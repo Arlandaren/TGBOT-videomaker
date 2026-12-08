@@ -8,11 +8,35 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+import os
+from typing import Any, Sequence
 
 from src.core.edl import EDL
 
 Span = tuple[float, float, str]
+
+
+def no_punch() -> bool:
+    """Выключатель «без укрупнений вообще»: `FRAMING_NO_PUNCH=1` в окружении.
+
+    Для роликов с ОДНИМ человеком, когда нужен кадр 1:1 с исходником: кроп берёт
+    наибольшее окно и не меняет его на резах, камера рендера не едет и не
+    наезжает, переходы не масштабируют кадр. Кадру на двоих выключатель не
+    нужен — там это правило, а не настройка (`as_shot`). Читается из окружения,
+    а не из настроек ролика: это решение владельца сервиса на все ролики сразу.
+    """
+    return os.environ.get("FRAMING_NO_PUNCH", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def as_shot(track: Any = None) -> bool:
+    """Снимать ли ролик «как снято», без единого укрупнения.
+
+    Да — когда в кадре двое и больше (`FaceTrack.group`: укрупнение на одного
+    отрезает второго, а наезд на слово читается как потеря собеседника) или
+    когда укрупнения выключены целиком (`no_punch`). Спрашивают одно и то же
+    камера (`core/camera.py`) и переходы (`core/transitions.py`).
+    """
+    return no_punch() or bool(getattr(track, "group", False))
 
 
 def _merge_spans(spans: Sequence[Span]) -> list[Span]:

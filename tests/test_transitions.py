@@ -28,6 +28,7 @@ from src.core.overlay_models import (
 )
 from src.core.overlay_rules import sanitize_visuals
 from src.core.preset import load_preset
+from src.core.track import FaceTrack
 from src.core.transitions import cut_times
 from src.pipeline.audio_post import SFX_SWISH, plan_sfx
 from src.pipeline.visuals import cut_words, fallback_transitions, fallback_visuals
@@ -74,12 +75,12 @@ def three_pieces(n: int = 60) -> list[Cut]:
     ]
 
 
-def plan_of(edl: EDL, **cfg: Any):
+def plan_of(edl: EDL, track: FaceTrack | None = None, **cfg: Any):
     duration = edl.timeline().duration
     return filmed_plan(
         edl, "video.mp4", backend="remotion", video_duration=duration, fps=FPS,
         width=1080, height=1920, preset=load_preset("pulse"), apply_cuts=True,
-        cfg=Settings(_env_file=None, bot_token="x", **cfg),
+        cfg=Settings(_env_file=None, bot_token="x", **cfg), track=track,
     )
 
 
@@ -172,6 +173,43 @@ def test_shout_words_get_a_punch_but_only_a_few():
     cuts = cuts_of(edl)
     assert 1 <= len(cuts) <= SHOUT_PUNCH_MAX
     assert {c["kind"] for c in cuts} == {"punch"}
+
+
+def moving_sheet() -> EDL:
+    """Ударные слова, наезд на начале мысли и сдвиг с тряской на склейках."""
+    edl = talk(cuts=three_pieces(), shout=(4, 50))
+    edl.visuals = Visuals(transitions=[
+        Transition(word_idx=20, kind="slide_left"),
+        Transition(word_idx=30, kind="punch"),
+        Transition(word_idx=42, kind="shake"),
+    ])
+    return edl
+
+
+def test_two_people_in_the_frame_get_no_zooming_transition(monkeypatch):
+    """Двое в кадре: наездов нет вовсе, сдвиг и тряска становятся вспышкой."""
+    monkeypatch.delenv("FRAMING_NO_PUNCH", raising=False)
+    edl = moving_sheet()
+    solo = plan_of(edl, track=FaceTrack(fps=FPS)).meta["cuts"]
+    assert {"punch", "slide_left", "shake"} <= {c["kind"] for c in solo}
+    assert len([c for c in solo if c["kind"] == "punch"]) >= 2, "наезд листа и ударное слово"
+
+    pair = plan_of(edl, track=FaceTrack(fps=FPS, group=True)).meta
+    assert {c["kind"] for c in pair["cuts"]} == {"flash"}
+    # Склейки остались с акцентом, а камера не едет.
+    moved = {c["at"] for c in solo if c["kind"] in ("slide_left", "shake")}
+    assert moved == {c["at"] for c in pair["cuts"]}
+    assert "camera" not in pair
+
+
+def test_the_no_punch_switch_does_the_same_for_one_speaker(monkeypatch):
+    edl = moving_sheet()
+    monkeypatch.setenv("FRAMING_NO_PUNCH", "1")
+    meta = plan_of(edl, track=FaceTrack(fps=FPS)).meta
+    assert {c["kind"] for c in meta["cuts"]} == {"flash"} and "camera" not in meta
+    monkeypatch.delenv("FRAMING_NO_PUNCH")
+    meta = plan_of(edl, track=FaceTrack(fps=FPS)).meta
+    assert "punch" in {c["kind"] for c in meta["cuts"]} and meta["camera"]
 
 
 def test_no_transition_while_a_scene_moves_in_or_out():

@@ -26,8 +26,12 @@ import pytest
 from src.core.config import Settings
 from src.core.edl import EDL, CaptionBlock, CaptionWord, Cut, Word, kept_word_indices
 from src.core.preset import Crop, Grade, Preset, load_preset
+from src.core.track import FaceTrack
 from src.pipeline.crop import (
     ANALYZE_HEIGHT,
+    GROUP_FACE_RATIO,
+    GROUP_MIN_PROBES,
+    GROUP_MIN_SCORE,
     _log_framing,
     ANALYZE_MIN_HEIGHT,
     ANALYZE_PIXELS,
@@ -52,8 +56,10 @@ from src.pipeline.crop import (
     median_filter,
     moving_average,
     normalize_spans,
+    people_in,
     pick_face,
     place_window,
+    plan_group,
     plan_segments,
     warn_missing_inputs,
     window_bounds,
@@ -1777,3 +1783,284 @@ def test_autocrop_branches_survive_with_sendcmd(tmp_path):
     assert "crop@c0" in script and "crop@c1" in script, script[:200]
     assert probe(out).width == 1080 and probe(out).height == 1920
     assert frames(out) == frames(src)
+
+
+# ------------------------------------------------------------------ кадр на двоих
+#
+# Просьба владельца 08.12.2026: два человека в кадре снимаются «как снято» —
+# без укрупнений, и окно обязано вмещать обоих. Один человек — как раньше.
+
+
+def person(x: float, y: float, h: float, score: float = 0.92) -> Detection:
+    return Detection(x=x, y=y, score=score, area=h * h * 0.75, w=h * 0.75, h=h)
+
+
+def group_track(
+    pairs: list[tuple[Detection, ...]], *, alone: int = 0, step: float = 1 / 6
+) -> Track:
+    """Трек, где на первых пробах в кадре все из `pairs`, а потом `alone` проб — один."""
+    solo = person(960.0, 500.0, 200.0)
+    faces = [p[0] for p in pairs] + [solo] * alone
+    return Track(
+        times=[i * step for i in range(len(faces))],
+        faces=list(faces),
+        motion_x=[None] * len(faces),
+        detector="test",
+        people=[tuple(p) for p in pairs] + [()] * alone,
+    )
+
+
+def test_people_are_confident_faces_of_comparable_size():
+    a, b = person(300, 500, 200), person(900, 520, 180)
+    assert people_in([a, b]) == (a, b)
+    # Ровно на пороге второе лицо ещё человек, чуть ниже — уже фон.
+    assert len(people_in([a, person(900, 520, GROUP_FACE_RATIO * 200)])) == 2
+    assert people_in([a, person(900, 520, GROUP_FACE_RATIO * 200 - 1)]) == ()
+    # Прохожий на заднем плане третьим не становится, а двое остаются.
+    assert people_in([a, b, person(1500, 300, 50)]) == (a, b)
+
+
+def test_a_face_the_detector_doubts_is_not_a_second_person():
+    a = person(300, 500, 200)
+    assert people_in([a, person(900, 520, 190, score=GROUP_MIN_SCORE - 0.01)]) == ()
+    assert people_in([a]) == () and people_in([]) == ()
+
+
+def test_two_people_are_decided_once_for_the_whole_clip():
+    pair = (person(300, 500, 200), person(900, 520, 180))
+    # 40 % проб с двумя людьми — кадр на двоих: второго детектор теряет часто.
+    assert group_track([pair] * 12, alone=18).is_group()
+    assert group_track([pair] * 12, alone=18).group_share() == pytest.approx(0.4)
+    # Гость заглянул в кадр на пятую часть ролика — ролик остаётся сольным.
+    assert not group_track([pair] * 6, alone=24).is_group()
+    # Пара проб — это ещё не человек в кадре, какой бы ни вышла доля.
+    assert not group_track([pair] * (GROUP_MIN_PROBES - 1)).is_group()
+    assert group_track([pair] * GROUP_MIN_PROBES).is_group()
+
+
+def test_a_track_without_the_people_row_is_one_speaker():
+    """Треки из прежних тестов и вызовов собраны без `people` — это один человек."""
+    track = track_of([face(y=500.0, h=200.0, x=960.0)] * 30)
+    assert track.people == [] and track.group_share() == 0.0 and not track.is_group()
+
+
+def test_tracker_takes_everyone_from_the_same_detection_pass(tmp_path):
+    """Второй человек берётся из той же детекции: второго прохода по видео нет."""
+    from src.core.proc import ffmpeg
+    from src.pipeline.crop import track_attention
+    from src.pipeline.probe import probe
+
+    class TwoFaces:
+        name = "fake"
+        calls = 0
+
+        def detect(self, frame):
+            self.calls += 1
+            h, w = frame.shape[:2]
+            return [person(0.3 * w, 0.5 * h, 0.2 * h), person(0.7 * w, 0.5 * h, 0.15 * h)]
+
+    video = tmp_path / "pair.mp4"
+    ffmpeg([
+        "-f", "lavfi", "-i", "color=c=gray:s=640x360:r=12:d=3",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(video),
+    ])
+    info = probe(video)
+    detector = TwoFaces()
+    track = track_attention(
+        video, info=info, sample_fps=2.0, detector=detector, find_scene_cuts=False,
+    )
+    assert len(track) > 3 and detector.calls == len(track)
+    assert len(track.people) == len(track) and all(len(p) == 2 for p in track.people)
+    assert track.is_group()
+    # Координаты — в пикселях исходника, как и у лица, за которым идёт трек.
+    left, right = track.people[0]
+    assert left.x == pytest.approx(0.3 * info.width, rel=0.02)
+    assert right.x == pytest.approx(0.7 * info.width, rel=0.02)
+
+
+def test_two_people_on_a_vertical_source_are_shot_as_is():
+    """4K-вертикаль с двумя людьми: окно — весь кадр, хотя кропу есть куда сужаться."""
+    preset = load_preset("glass")
+    info = info_of(2160, 3840, duration=10.0)
+    pair = (person(700, 1700, 280), person(1500, 1500, 330))
+    track = group_track([pair] * 40, alone=20)
+    seg = plan_group(track, info=info, out_w=1080, out_h=1920, preset=preset)
+    assert (seg.win_w, seg.win_h, seg.xs, seg.ys, seg.inset) == (2160, 3840, [0], [0], 1.0)
+    assert (seg.start, seg.end) == (0.0, 10.0)
+    vf = build_crop_filter([seg], frame_w=2160, frame_h=3840, out_w=1080, out_h=1920)
+    assert "crop" not in vf and "gblur" not in vf
+    # Тот же трек без второго человека кроп по-прежнему укрупняет.
+    solo = track_of([pair[1]] * 60)
+    wide = plan_segments(
+        solo, [(0.0, 10.0, "wide")], info=info, out_w=1080, out_h=1920, preset=preset,
+    )[0]
+    assert wide.win_h < 3840
+
+
+def test_two_people_on_a_horizontal_source_both_stay_in_the_window():
+    preset = load_preset("glass")
+    info = info_of(1920, 1080, duration=10.0)
+    pair = (person(800, 450, 120), person(1150, 470, 110))
+    seg = plan_group(group_track([pair] * 40, alone=10), info=info, out_w=1080, out_h=1920, preset=preset)
+    assert (seg.win_w, seg.win_h, seg.inset) == (606, 1080, 1.0)
+    x = seg.xs[0]
+    for p in pair:
+        assert x <= p.x - p.w / 2 and p.x + p.w / 2 <= x + seg.win_w
+    # Окно одно и стоит на месте: ни смены на резах, ни хода за головой.
+    assert seg.static_x and seg.static_y
+
+
+def test_people_too_far_apart_are_fitted_by_width_not_cut():
+    """Двое не влезли в 9:16: окно шире, вписано по ширине, по краям — размытый фон."""
+    preset = load_preset("glass")
+    info = info_of(1920, 1080, duration=10.0)
+    pair = (person(500, 450, 120), person(1400, 470, 120))
+    seg = plan_group(group_track([pair] * 40), info=info, out_w=1080, out_h=1920, preset=preset)
+    assert 606 < seg.win_w < 1920 and seg.win_h == 1080
+    x = seg.xs[0]
+    for p in pair:
+        assert x <= p.x - p.w / 2 and p.x + p.w / 2 <= x + seg.win_w
+    assert seg.inset == pytest.approx(1080 * 1080 / seg.win_w / 1920, abs=0.002)
+
+    vf = build_crop_filter(
+        [seg], frame_w=1920, frame_h=1080, out_w=1080, out_h=1920, grade="eq=contrast=1.08",
+    )
+    fg_h = round(1920 * seg.inset)
+    assert f"crop@c0=w={seg.win_w}:h=1080:x={x}:y=0:exact=1," in vf
+    assert "split=2[ff0][fb0]" in vf and "gblur=sigma=" in vf
+    assert f"[ff0]scale=1080:{fg_h}:flags=lanczos[ffg0]" in vf
+    assert f"overlay=0:{(1920 - fg_h) // 2},setsar=1[vcat]" in vf
+    assert vf.endswith("setsar=1[vout]")
+
+
+def test_people_at_both_edges_get_the_whole_frame():
+    preset = load_preset("glass")
+    info = info_of(1920, 1080, duration=10.0)
+    pair = (person(150, 450, 120), person(1800, 470, 120))
+    seg = plan_group(group_track([pair] * 40), info=info, out_w=1080, out_h=1920, preset=preset)
+    assert (seg.win_w, seg.win_h, seg.xs, seg.ys) == (1920, 1080, [0], [0])
+    vf = build_crop_filter([seg], frame_w=1920, frame_h=1080, out_w=1080, out_h=1920)
+    assert "crop@" not in vf and "overlay=0:" in vf
+
+
+def test_one_stray_box_does_not_widen_the_window_for_the_whole_clip():
+    preset = load_preset("glass")
+    info = info_of(1920, 1080, duration=20.0)
+    pair = (person(800, 450, 120), person(1150, 470, 110))
+    stray = (person(800, 450, 120), person(1850, 300, 100))
+    seg = plan_group(
+        group_track([pair] * 99 + [stray]), info=info, out_w=1080, out_h=1920, preset=preset,
+    )
+    assert (seg.win_w, seg.inset) == (606, 1.0)
+
+
+def test_face_track_lands_inside_the_fitted_strip():
+    """Вписанное окно занимает полосу в середине кадра — лицо в треке там же."""
+    from src.pipeline.crop import project_track
+
+    info = info_of(1920, 1080, duration=2.0)
+    fitted = Segment(0.0, 2.0, "wide", 1920, 1080, [0.0], [0], [0], inset=0.5)
+    top = track_of([face(y=0.0, h=108.0, x=960.0)] * 12)
+    mid = track_of([face(y=540.0, h=108.0, x=480.0)] * 12)
+    p = project_track(top, [fitted], info=info, fps=30).points[0]
+    assert (p.cx, p.cy, p.h) == pytest.approx((0.5, 0.25, 0.05))
+    p = project_track(mid, [fitted], info=info, fps=30).points[0]
+    assert (p.cx, p.cy) == pytest.approx((0.25, 0.5))
+
+
+def run_autocrop(monkeypatch, tmp_path, track: Track, info: MediaInfo) -> tuple[str, FaceTrack]:
+    """`autocrop` без видео: трек подставлен, ffmpeg не зовётся. Граф и трек на выходе."""
+    from src.pipeline import crop as crop_mod
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(crop_mod, "track_attention", lambda *a, **k: track)
+    monkeypatch.setattr(crop_mod, "ffmpeg", lambda args, **k: seen.update(args=list(args)))
+    crop_mod.autocrop(
+        tmp_path / "cut.mp4", tmp_path / "staged.mp4", info=info, preset=load_preset("glass"),
+        framing=[(0.0, 5.0, "wide"), (5.0, 10.0, "tight")],
+        track_out=tmp_path / "track.json", work_dir=tmp_path,
+    )
+    graph = seen["args"][seen["args"].index("-filter_complex") + 1]
+    saved = FaceTrack.model_validate_json((tmp_path / "track.json").read_text(encoding="utf-8"))
+    return graph, saved
+
+
+def test_autocrop_shoots_two_people_as_is_and_tells_the_render(monkeypatch, tmp_path):
+    monkeypatch.delenv("FRAMING_NO_PUNCH", raising=False)
+    info = info_of(2160, 3840, duration=10.0)
+    pair = (person(700, 1700, 280), person(1500, 1500, 330))
+    graph, saved = run_autocrop(monkeypatch, tmp_path, group_track([pair] * 40, alone=20), info)
+    assert "crop@" not in graph and "concat" not in graph
+    assert saved.group is True
+    assert [(w.start, w.end, w.zoom) for w in saved.windows] == [(0.0, 10.0, 1.0)]
+
+
+def test_autocrop_leaves_a_single_speaker_as_before(monkeypatch, tmp_path):
+    """Один человек: окно уже кадра и меняется на резе, флага «двое» в треке нет."""
+    monkeypatch.delenv("FRAMING_NO_PUNCH", raising=False)
+    info = info_of(2160, 3840, duration=10.0)
+    track = track_of([person(1100, 1600, 600)] * 60)
+    graph, saved = run_autocrop(monkeypatch, tmp_path, track, info)
+    assert "crop@c0=" in graph and "crop@c1=" in graph and "concat=n=2" in graph
+    assert saved.group is False
+    assert len(saved.windows) == 2 and saved.windows[1].zoom > 1.0
+
+
+def test_a_passer_by_does_not_take_the_punch_ins_away(monkeypatch, tmp_path):
+    monkeypatch.delenv("FRAMING_NO_PUNCH", raising=False)
+    info = info_of(2160, 3840, duration=10.0)
+    pair = (person(1100, 1600, 600), person(300, 1500, 500))
+    track = group_track([pair] * 6, alone=0)
+    track.faces += [person(1100, 1600, 600)] * 54
+    track.times = [i / 6 for i in range(60)]
+    track.motion_x = [None] * 60
+    track.people += [()] * 54
+    graph, saved = run_autocrop(monkeypatch, tmp_path, track, info)
+    assert saved.group is False and "crop@c0=" in graph
+
+
+def test_the_no_punch_switch_gives_one_speaker_the_frame_as_shot(monkeypatch, tmp_path):
+    """`FRAMING_NO_PUNCH=1`: тот же сольный ролик выходит целым кадром, без смены окна."""
+    monkeypatch.setenv("FRAMING_NO_PUNCH", "1")
+    info = info_of(2160, 3840, duration=10.0)
+    track = track_of([person(1100, 1600, 600)] * 60)
+    graph, saved = run_autocrop(monkeypatch, tmp_path, track, info)
+    assert "crop@" not in graph and "concat" not in graph
+    assert saved.group is False
+    assert [w.zoom for w in saved.windows] == [1.0]
+
+
+def test_the_no_punch_switch_keeps_the_widest_window_on_a_horizontal_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("FRAMING_NO_PUNCH", "1")
+    info = info_of(3840, 2160, duration=10.0)
+    track = track_of([person(1900, 800, 300)] * 60)
+    graph, saved = run_autocrop(monkeypatch, tmp_path, track, info)
+    # Окно одно, во всю высоту кадра (2158 — округление 9:16 до чётных пикселей);
+    # резать по ширине 16:9 всё равно приходится.
+    assert "crop@c0=w=1214:h=2158" in graph and "crop@c1" not in graph
+    assert [w.zoom for w in saved.windows] == [1.0]
+
+
+@pytest.mark.slow
+def test_ffmpeg_survives_the_fitted_window(tmp_path):
+    """Ветка «вписать по ширине» — настоящим ffmpeg: граф собирается, кадр 9:16."""
+    from src.core.proc import ffmpeg
+    from src.pipeline.probe import probe
+
+    src = tmp_path / "src.mp4"
+    ffmpeg([
+        "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=24:duration=1",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(src),
+    ])
+    wide = Segment(0.0, 1.0, "wide", 1000, 720, [0.0], [140], [0], inset=778 / 1920)
+    vf = build_crop_filter(
+        [wide], frame_w=1280, frame_h=720, out_w=1080, out_h=1920, grade="eq=contrast=1.08",
+    )
+    out = tmp_path / "out.mp4"
+    ffmpeg([
+        "-i", str(src), "-filter_complex", vf, "-map", "[vout]",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(out),
+    ])
+    info = probe(out)
+    assert (info.width, info.height) == (1080, 1920)
+    assert info.duration == pytest.approx(1.0, abs=0.2)

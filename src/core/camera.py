@@ -32,7 +32,7 @@ from statistics import median
 from typing import Any, Sequence
 
 from src.core.edl import EDL
-from src.core.framing import framing_spans, normalize_spans
+from src.core.framing import as_shot, framing_spans, normalize_spans
 from src.core.preset import Preset
 from src.core.track import FaceTrack, TrackPoint
 
@@ -119,7 +119,11 @@ def plan_camera(
 
     * её выключила тема (`camera.enabled`) или пользователь (`EDL.camera`);
     * кадр поделён на два видео (`EDL.split_until`): масштабировать склейку из
-      двух половин значит двигать шов.
+      двух половин значит двигать шов;
+    * ролик снимается «как снято» (`framing.as_shot`): в кадре двое, или
+      укрупнения выключены целиком. Тогда нет ни наезда на крупном плане, ни
+      медленного проезда — любой масштаб выше единицы режет края кадра, а у
+      края сидит второй человек.
 
     `video_duration` — настоящая длительность файла, который увидит рендер. Без
     неё границы планов остаются точными по листу, а файл на кадр-другой длиннее
@@ -127,6 +131,8 @@ def plan_camera(
     """
     cam = preset.camera
     if not cam.enabled or not edl.camera or edl.split_until is not None:
+        return []
+    if as_shot(track):
         return []
     width, height = frame
     total = video_duration if video_duration and video_duration > 0 else (
@@ -273,6 +279,7 @@ def filmed_plan(
     """
     from src.core.overlay_models import Visuals
     from src.core.config import settings as default_settings
+    from src.core.framing import as_shot
     from src.core.overlays import dressed_plan
     from src.core.render_plan import build_plan
     from src.core.transitions import plan_cuts
@@ -303,7 +310,11 @@ def filmed_plan(
         # «Движение камеры» — задачи тех времён читаются так же
         # (`JobOptions.from_stored`).
         if cfg.transitions_enabled:
-            cuts = plan_cuts(edl, plan, apply_cuts=plan_args.get("apply_cuts", True))
+            cuts = plan_cuts(
+                edl, plan, apply_cuts=plan_args.get("apply_cuts", True),
+                # Двое в кадре или укрупнения выключены: переходы без наездов.
+                still=as_shot(track),
+            )
             if cuts:
                 plan.meta["cuts"] = cuts
         if cfg.progress_bar and edl.split_until is None:

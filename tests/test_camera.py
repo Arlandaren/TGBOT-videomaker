@@ -163,3 +163,36 @@ def test_the_renderer_mirrors_the_frame_arithmetic():
     block = types[types.index("export type PlanShot") :]
     for name in PlanShot.__dataclass_fields__:
         assert f"{name}: number" in block[: block.index("};")]
+
+
+# ------------------------------------------------------------------ кадр «как снято»
+
+
+def test_two_people_in_the_frame_get_no_camera_at_all(monkeypatch):
+    """Двое в кадре: ни наезда на крупном плане, ни проезда — масштаб режет края."""
+    monkeypatch.delenv("FRAMING_NO_PUNCH", raising=False)
+    edl = edl_of(TWO_SHOTS, 11.0)
+    pair = track_of(10.0, zooms=[(0.0, 10.0, 1.0)]).model_copy(update={"group": True})
+    assert shots_of(edl, track=pair) == []
+    # Тот же ролик с одним человеком камера ведёт как раньше: проезд и наезд на резе.
+    solo = track_of(10.0, zooms=[(0.0, 10.0, 1.0)])
+    wide, tight = shots_of(edl, track=solo)
+    assert wide.scale_to > wide.scale_from == 1.0
+    assert tight.scale_from == pytest.approx(load_preset("pulse").camera.punch_scale)
+
+
+def test_the_group_flag_survives_the_track_file():
+    """Флаг доезжает до рендера через track.json; старый файл без поля — один человек."""
+    saved = track_of(1.0).model_copy(update={"group": True}).model_dump_json()
+    assert FaceTrack.model_validate_json(saved).group is True
+    old = FaceTrack.model_validate_json('{"version": 1, "fps": 30}')
+    assert old.group is False
+
+
+def test_the_no_punch_switch_stops_the_camera_for_one_speaker(monkeypatch):
+    edl = edl_of(TWO_SHOTS, 11.0)
+    solo = track_of(10.0, zooms=[(0.0, 10.0, 1.0)])
+    monkeypatch.setenv("FRAMING_NO_PUNCH", "1")
+    assert shots_of(edl, track=solo) == [] and shots_of(edl) == []
+    monkeypatch.setenv("FRAMING_NO_PUNCH", "0")
+    assert len(shots_of(edl, track=solo)) == 2

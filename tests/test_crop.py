@@ -1933,6 +1933,23 @@ def test_people_too_far_apart_are_fitted_by_width_not_cut():
     assert vf.endswith("setsar=1[vout]")
 
 
+def test_people_who_almost_fit_keep_the_clean_window():
+    """Полоса с людьми шире 9:16-окна на пару процентов — окно остаётся 9:16.
+
+    Иначе кадр вписывался бы по ширине ради нескольких пикселей, с тонкими
+    полосками размытия сверху и снизу.
+    """
+    preset = load_preset("glass")
+    info = info_of(1920, 1080, duration=10.0)
+    for gap in (412, 424, 436):
+        pair = (person(750, 450, 120), person(750 + gap, 470, 120))
+        seg = plan_group(group_track([pair] * 40), info=info, out_w=1080, out_h=1920, preset=preset)
+        assert (seg.win_w, seg.inset) == (606, 1.0), gap
+        x = seg.xs[0]
+        for one in pair:
+            assert x <= one.x - one.w / 2 and one.x + one.w / 2 <= x + seg.win_w
+
+
 def test_people_at_both_edges_get_the_whole_frame():
     preset = load_preset("glass")
     info = info_of(1920, 1080, duration=10.0)
@@ -1993,6 +2010,11 @@ def test_autocrop_shoots_two_people_as_is_and_tells_the_render(monkeypatch, tmp_
     assert "crop@" not in graph and "concat" not in graph
     assert saved.group is True
     assert [(w.start, w.end, w.zoom) for w in saved.windows] == [(0.0, 10.0, 1.0)]
+    # Лица ОБОИХ едут в трек — тексту нельзя лечь и на второго (`covers_face`).
+    assert len(saved.people) == 2 * 40 and saved.people[0].t == 0.0
+    first, second = saved.people[:2]
+    assert (first.cx, first.cy, first.h) == pytest.approx((700 / 2160, 1700 / 3840, 280 / 3840), abs=1e-3)
+    assert (second.cx, second.cy, second.h) == pytest.approx((1500 / 2160, 1500 / 3840, 330 / 3840), abs=1e-3)
 
 
 def test_autocrop_leaves_a_single_speaker_as_before(monkeypatch, tmp_path):
@@ -2002,7 +2024,7 @@ def test_autocrop_leaves_a_single_speaker_as_before(monkeypatch, tmp_path):
     track = track_of([person(1100, 1600, 600)] * 60)
     graph, saved = run_autocrop(monkeypatch, tmp_path, track, info)
     assert "crop@c0=" in graph and "crop@c1=" in graph and "concat=n=2" in graph
-    assert saved.group is False
+    assert saved.group is False and saved.people == []
     assert len(saved.windows) == 2 and saved.windows[1].zoom > 1.0
 
 

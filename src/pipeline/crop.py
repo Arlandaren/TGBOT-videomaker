@@ -103,6 +103,7 @@ from src.core.track import (
     REF_WIDTH,
     CropWindow,
     FaceTrack,
+    PersonBox,
     TrackPoint,
     fill_gaps as fill_track_gaps,
     resample,
@@ -197,6 +198,11 @@ FIT_BLUR_DIM = -0.08
 # Окно шире этой доли кадра — берём кадр целиком: ради пары процентов ширины
 # не стоит отрезать край картинки.
 FIT_WHOLE_FRAME = 0.92
+# То же с другой стороны: полоса с людьми шире 9:16-окна меньше чем на эту долю
+# — окно остаётся 9:16, поля у лиц чуть уже (`GROUP_SIDE_MARGIN` это терпит).
+# Иначе картинка вписывалась бы по ширине с полосками размытия в несколько
+# пикселей сверху и снизу, а это читается как брак кодирования.
+GROUP_FIT_SLACK = 0.08
 
 # Склейка в самом исходнике (ролик пришёл уже смонтированным из нескольких
 # планов). На ней окно обязано встать на новое место сразу: сглаживание,
@@ -1253,7 +1259,7 @@ def plan_group(
     left = max(0.0, _trimmed([d.x - side * d.w for d in faces], 0.02))
     right = min(float(info.width), _trimmed([d.x + side * d.w for d in faces], 0.98))
     need = max(0.0, right - left)
-    if base_w < info.width and need > base_w:
+    if base_w < info.width and need > base_w * (1.0 + GROUP_FIT_SLACK):
         win_w = _even(min(info.width, need))
         if win_w >= FIT_WHOLE_FRAME * info.width:
             win_w = _even(info.width)
@@ -1293,6 +1299,30 @@ def window_at(seg: Segment, t: float, *, frame_w: int, frame_h: int) -> tuple[in
         return seg.xs[0], seg.ys[0], seg.win_w, seg.win_h
     i = max(0, bisect_right(seg.times, t + 1e-9) - 1)
     return seg.xs[i], seg.ys[i], seg.win_w, seg.win_h
+
+
+def project_people(track: Track, seg: Segment, *, info: MediaInfo) -> list[PersonBox]:
+    """Лица всех людей кадра на двоих → доли выходного кадра, по пробам.
+
+    Тот же пересчёт, что у точки трека (`project_track`), но без заполнения
+    пропусков и сглаживания: это не путь, а места, занятые лицами. Окно у кадра
+    на двоих одно на весь ролик (`plan_group`), поэтому сегмент один.
+    """
+    out: list[PersonBox] = []
+    for t, people in zip(track.times, track.people):
+        if len(people) < 2:
+            continue
+        wx, wy, ww, wh = window_at(seg, t, frame_w=info.width, frame_h=info.height)
+        for face in people:
+            out.append(
+                PersonBox(
+                    t=round(t, 3),
+                    cx=round(_clamp((face.x - wx) / ww, -1.0, 2.0), 4),
+                    cy=round(_clamp(0.5 + ((face.y - wy) / wh - 0.5) * seg.inset, -1.0, 2.0), 4),
+                    h=round(_clamp(face.h / wh * seg.inset, 0.0, 4.0), 4),
+                )
+            )
+    return out
 
 
 def project_track(
@@ -1761,6 +1791,8 @@ def autocrop(
             if seg.end > seg.start
         ]
         face_track.group = group
+        if group:
+            face_track.people = project_people(track, segments[0], info=info)
         Path(track_out).parent.mkdir(parents=True, exist_ok=True)
         Path(track_out).write_text(
             face_track.model_dump_json(indent=1), encoding="utf-8"

@@ -2175,6 +2175,9 @@ def dressed_plan(
     overlays = _live_overlays(sheet, window_of, duration, scenes, edl.split_until)
 
     staged, scene_words = _staged_edl(edl, scenes, window_of) if scenes else (edl, {})
+    # Блокам сцен место у говорящего не положено: кадр под ними перекроен.
+    if scenes:
+        plan_args = {**plan_args, "home_spans": [window for _, _, window in scenes]}
     plan = build_plan(staged, video_path, track=track, **plan_args)
 
     dresser = _Dresser(plan, Preset.model_validate(plan.preset), track, window_of)

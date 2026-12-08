@@ -219,6 +219,18 @@ def test_plan_sfx_marks_only_punch_in():
     assert got[0].at_word_idx == 4  # первое слово, начинающееся после реза на 2.0 с
 
 
+def test_no_swish_when_punch_ins_are_switched_off(monkeypatch):
+    """`FRAMING_NO_PUNCH=1`: на резе кадр не меняется — подчёркивать нечего."""
+    cuts = [
+        Cut(src_in=0.0, src_out=2.0, reason="hook", framing="wide"),
+        Cut(src_in=2.0, src_out=4.0, reason="keep", framing="tight"),
+    ]
+    monkeypatch.setenv("FRAMING_NO_PUNCH", "1")
+    assert SFX_SWISH not in [s.name for s in plan_sfx(simple_edl(cuts=cuts), preset=load_preset("glass"))]
+    monkeypatch.setenv("FRAMING_NO_PUNCH", "0")
+    assert SFX_SWISH in [s.name for s in plan_sfx(simple_edl(cuts=cuts), preset=load_preset("glass"))]
+
+
 def test_plan_sfx_keeps_events_apart():
     """Картинка и рез в одной точке — один звук, а не два наложенных."""
     cuts = [

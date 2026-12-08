@@ -173,6 +173,23 @@ def test_the_constant_turns_the_clicks_off(monkeypatch):
 # ------------------------------------------------------------------ время
 
 
+def test_the_sound_file_is_looked_up_once_per_name_not_per_click(tmp_path, monkeypatch):
+    """Щелчков десятки, файлов четыре: проверка файла (`ffprobe`) — раз на имя."""
+    asked: list[str] = []
+    real = audio_post.sfx_path
+
+    def counted(name, **kw):
+        asked.append(name)
+        return real(name, **kw)
+
+    monkeypatch.setattr(audio_post, "sfx_path", counted)
+    edl = talk(n_words=30, broll=[picture(6), picture(15)])
+    sfx = plan_sfx(edl, preset=PRESET, key_clicks=True)
+    marks = sfx_marks(edl, sfx, cfg=cfg_with(tmp_path), preset=PRESET)
+    assert len(marks) == len(sfx) > len(SFX_KEYS)
+    assert sorted(asked) == sorted(set(asked)) and set(asked) <= set(SFX_KEYS)
+
+
 def test_a_click_lands_on_the_word_coming_into_view_not_on_its_sound(tmp_path):
     """Слово встаёт раньше своего звука (опережение темы, лесенка хвоста), и
     щелчок идёт за словом в кадре: удар — ровно на появлении."""

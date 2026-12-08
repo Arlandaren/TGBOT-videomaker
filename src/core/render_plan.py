@@ -38,8 +38,9 @@ from __future__ import annotations
 
 import logging
 import math
+from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Literal, Sequence
+from typing import Any, Collection, Literal, Sequence
 
 from src.core import seat
 from src.core.anchor import fallbacks, follow_offsets
@@ -235,6 +236,21 @@ class PlanBroll:
     # (08.12.2026); до того, с 04.12, — в стеклянной рамке, отсюда имя поля.
     glass: bool = False
 
+
+# Блок, который живёт вместе с вырезкой: центр блока на этой доле высоты кадра,
+# по центру по горизонтали (в образцах субтитр под предметом стоит на 62-68 %).
+# У груди такой блок не стоит: говорящий под вставкой размыт, а блок посреди
+# кадра резал бы картинке свободную полосу — предмет выходил меньше и съезжал.
+INSERT_CAPTION_Y = 0.66
+# Сцена графики считает свои границы по кадрам, блок — по секундам: блок,
+# вставший вплотную к сцене, считается идущим вместе с ней.
+HOME_PAD_S = 0.1
+# Блок считается целиком стоящим под вырезкой, если выходит за её окно не
+# больше чем на столько секунд с каждой стороны (вход и уход размытия).
+INSERT_EDGE_S = 0.2
+# Проба кропа с лицами всех людей (`FaceTrack.people`) относится к блоку, если
+# снята не дальше этого от его жизни, секунды.
+PEOPLE_PAD_S = 0.6
 
 # Где по высоте кадра висит центр вырезки без фона (доля высоты): в образцах
 # конкурента предмет стоит в верхней-средней части, субтитр — под ним. Это
@@ -1094,8 +1110,15 @@ def build_plan(
     meta: dict[str, Any] | None = None,
     track: FaceTrack | None = None,
     behind: BehindDecision | None = None,
+    home_spans: Sequence[tuple[float, float]] = (),
 ) -> RenderPlan:
     """EDL → RenderPlan.
+
+    `home_spans` — промежутки выходного времени, в которых блоку место у
+    говорящего не положено (`core.seat`): окна сцен графики. Кадр там
+    перекроен, лицо уехало в окно сцены, а трек снят с полного кадра
+    (`overlays.dressed_plan`). По времени, а не по словам: блок, задевший сцену
+    краем, тоже попадает в её расчёт свободного места (`text_zones`).
 
     `behind` — решение «титр уходит за голову» (`pipeline.matte.measure_behind`).
     Приходит отдельным входом, как трек: это замер по готовому видео, а не
@@ -1282,6 +1305,9 @@ def build_plan(
             return False
         return not quiet.enabled or getattr(block, "quiet", None) is False
 
+    people = sorted(getattr(track, "people", None) or (), key=lambda one: one.t)
+    people_at = [one.t for one in people]
+
     def covers_face(start: float, end: float, rect: Rect) -> bool:
         """Закрывает ли блок лицо — от глаз до подбородка — хоть на одном кадре.
 
@@ -1290,22 +1316,31 @@ def build_plan(
         """
         if track is None:
             return False
+
+        def hit(cx: float, cy: float, h: float) -> bool:
+            face_h = h * height
+            top_y = cy * height - FACE_GUARD_UP * face_h
+            low_y = cy * height + FACE_GUARD_DOWN * face_h
+            half_w = FACE_WIDTH_RATIO * face_h / 2
+            return (
+                rect.y < low_y
+                and rect.y + rect.height > top_y
+                and rect.x < cx * width + half_w
+                and rect.x + rect.width > cx * width - half_w
+            )
+
         for f in range(round(start * track.fps), round(end * track.fps) + 1):
             p = track.at(f)
             if p is None or p.conf < FACE_MIN_CONF:
                 continue
-            face_h = p.h * height
-            top_y = p.cy * height - FACE_GUARD_UP * face_h
-            low_y = p.cy * height + FACE_GUARD_DOWN * face_h
-            half_w = FACE_WIDTH_RATIO * face_h / 2
-            if (
-                rect.y < low_y
-                and rect.y + rect.height > top_y
-                and rect.x < p.cx * width + half_w
-                and rect.x + rect.width > p.cx * width - half_w
-            ):
+            if hit(p.cx, p.cy, p.h):
                 return True
-        return False
+        # Двое в кадре: точки трека ведут одного, второй известен по пробам
+        # кропа (`FaceTrack.people`). Пробы редкие, поэтому берутся с запасом
+        # по времени — человек между ними никуда не делся.
+        lo = bisect_left(people_at, start - PEOPLE_PAD_S)
+        hi = bisect_right(people_at, end + PEOPLE_PAD_S)
+        return any(hit(one.cx, one.cy, one.h) for one in people[lo:hi])
 
     def settle_rhythm(items: list[_Laid], phrases: list[bool]) -> list[str]:
         """Решает ритм и оставляет пришпиленному блоку одну измеренную позицию.
@@ -1588,6 +1623,17 @@ def build_plan(
         """
         return track
 
+    # Окна вставок с готовой картинкой: (начало, конец, вырезка без фона). Той же
+    # формулой, что ниже у плана картинок, — блок обязан знать о вставке ДО неё.
+    insert_spans: list[tuple[float, float, bool]] = []
+    for pic in edl.broll:
+        pic_word = by_idx.get(pic.word_idx)
+        pic_window = tl.word_window(pic_word) if pic_word is not None else None
+        if pic_window is None or not getattr(pic, "asset", None):
+            continue
+        pic_start, pic_end = broll_window(pic_window, pic.duration, duration)
+        insert_spans.append((pic_start, pic_end, pic.anchor == "card" and has_alpha(pic.asset)))
+
     if ps.caption.follow_speaker and track is not None and seat.enabled():
         safe_x = safe_margin_x(ps, width)
         safe_top = height * ps.geometry.safe_area_ratio
@@ -1602,7 +1648,32 @@ def build_plan(
                 or spot.quiet
                 or getattr(item.block, "panel", False)
                 or getattr(item.block, "anchor_track", None) is not None
+                # Блок идёт вместе со сценой графики: лицо уехало в её окно.
+                or any(a - HOME_PAD_S < item.end and b + HOME_PAD_S > item.start for a, b in home_spans)
             ):
+                continue
+            under = [
+                (a, b, cut) for a, b, cut in insert_spans if a < item.end and b > item.start
+            ]
+            if under:
+                # Блок живёт вместе с картинкой. Под вырезкой он стоит по
+                # центру под предметом, под фото и полнокадровой вставкой —
+                # внизу, как стоял. Место у груди при этом не забывается:
+                # следующий блок вернётся туда же.
+                if any(cut for _, _, cut in under):
+                    below = seat.centered_rect(spot.rect, INSERT_CAPTION_Y * height, frame, safe_x)
+                    # Кадр размыт только пока стоит вырезка. Блок, который
+                    # начался до неё или пережил её, часть жизни стоит поверх
+                    # живого кадра — и на лицо лечь не должен.
+                    blurred = any(
+                        cut and a <= item.start + INSERT_EDGE_S and b >= item.end - INSERT_EDGE_S
+                        for a, b, cut in under
+                    )
+                    if not blurred and covers_face(item.start, item.end, below):
+                        continue
+                    if below != spot.rect:
+                        spot.rect = below
+                        seated.add(id(item))
                 continue
             face = seat.median_face(
                 speaker_track(item.start, item.end), item.start, item.end, frame,

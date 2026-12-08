@@ -178,6 +178,15 @@ def seat_rect(seat: Seat, home: Rect, frame_size: tuple[int, int], safe_x: float
     return _shifted(home, seat.x - home.width / 2, y, frame_size, safe_x)
 
 
+def centered_rect(home: Rect, y: float, frame_size: tuple[int, int], safe_x: float) -> Rect:
+    """Блок по центру кадра, центром на высоте `y` — место под вырезкой-вставкой.
+
+    Ниже своего домашнего места блок не опускается, по горизонтали остаётся
+    там, где стоял внизу.
+    """
+    return _shifted(home, home.x, min(y - home.height / 2, home.y), frame_size, safe_x)
+
+
 def hook_rect(
     face: Face,
     seat: Seat,

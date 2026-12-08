@@ -641,7 +641,15 @@ def plan_sfx(
         accepted.append((win[0], Sfx(at_word_idx=b.word_idx, name=SFX_WHOOSH, gain_db=gain)))
     accepted.sort(key=lambda item: item[0])
 
-    if apply_cuts:
+    # Укрупнения выключены целиком (`FRAMING_NO_PUNCH=1`) — на резе в кадре
+    # ничего не меняется, и въезд сбоку становится вспышкой: подчёркивать звуком
+    # нечего. Кадр на двоих (`FaceTrack.group`) сюда не попадает: звук сводится
+    # РАЗОМ с кропом (`job.py`), и про двоих в кадре ещё не известно — там
+    # `swish` на резе остаётся.
+    from src.core.framing import no_punch
+
+    moving = not no_punch()
+    if apply_cuts and moving:
         for w_idx, at in _punch_ins(edl, tl):
             if any(abs(at - t) < SFX_MIN_GAP_S for t, _ in accepted):
                 continue
@@ -655,7 +663,7 @@ def plan_sfx(
     # звук на каждом переходе превратил бы ролик в стрекот, как щелчки субтитров.
     from src.core.transitions import transition_swishes
 
-    for w_idx in transition_swishes(edl, ("slide_left", "slide_right")):
+    for w_idx in transition_swishes(edl, ("slide_left", "slide_right")) if moving else ():
         w = by_idx.get(w_idx)
         win = tl.word_window(w) if w is not None else None
         if win is None or any(abs(win[0] - t) < SFX_MIN_GAP_S for t, _ in accepted):
@@ -827,6 +835,10 @@ def sfx_marks(
             for block in word_reveals(edl, apply_cuts=apply_cuts, cfg=cfg, preset=preset)
             for idx, at in block
         }
+    # Файл эффекта ищется (и проверяется `ffprobe`) ОДИН раз на имя: щелчков
+    # клавиш в ролике десятки, а файлов у них четыре — проверка на каждую метку
+    # стоила бы отдельного процесса на каждый щелчок.
+    paths: dict[str, Path | None] = {}
     marks: list[SfxMark] = []
     for s in sfx:
         w = by_idx.get(s.at_word_idx)
@@ -836,7 +848,9 @@ def sfx_marks(
         at = punch_at.get(s.at_word_idx, win[0]) if s.name == SFX_SWISH else win[0]
         if s.name in SFX_KEYS:
             at = shown_at.get(s.at_word_idx, at)
-        path = sfx_path(s.name, cfg=cfg)
+        if s.name not in paths:
+            paths[s.name] = sfx_path(s.name, cfg=cfg)
+        path = paths[s.name]
         if path is None:
             continue
         lead = SFX_PROFILES[s.name].peak_at if s.name in SFX_PROFILES else 0.0

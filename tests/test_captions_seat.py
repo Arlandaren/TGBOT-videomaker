@@ -495,3 +495,173 @@ def test_the_browser_puts_a_seated_block_into_its_rect_and_draws_the_glow():
     assert 'alignItems: spot ? "flex-start"' in tsx
     assert f"const GLOW_RADIUS = {SL.GLOW_RADIUS};" in tsx
     assert "accent_glow?: number" in types and "follow_speaker?: boolean" in types
+
+
+# ------------------------------------------------ стыки: сцена, вставка, двое в кадре
+
+
+def _overlaps(a: Rect, b: Rect) -> bool:
+    return a.x < b.x + b.width and a.x + a.width > b.x and a.y < b.y + b.height and a.y + a.height > b.y
+
+
+def test_blocks_that_run_with_a_scene_stay_home():
+    """Под сценой графики кадр перекроен: блок у груди лёг бы на её окно."""
+    track = track_of((0.0, 10.0, 0.56, 0.30, 0.08))
+    edl = steady_edl()
+    home = plan_of(edl, None).blocks
+    blocks = plan_of(edl, track, home_spans=[(1.6, 2.9)]).blocks
+    assert not blocks[1].seated and blocks[1].rect == home[1].rect
+    assert blocks[3].seated  # сцена кончилась — блок снова у говорящего
+    assert all(b.seated for b in plan_of(edl, track).blocks)  # без сцены сидят все
+
+
+def test_a_scene_window_keeps_its_size_and_its_blocks_under_it():
+    """Сквозь `dressed_plan`: окно сцены то же, что при блоках внизу, и ни один
+    блок, идущий вместе со сценой, на него не лёг."""
+    from src.core.overlay_models import Scene, SceneItem, Visuals
+    from src.core.overlays import dressed_plan
+
+    words = [Word(idx=i, text=f"слово{i}", start=i * 0.5, end=i * 0.5 + 0.45) for i in range(24)]
+    captions = [
+        CaptionBlock(
+            words=[
+                CaptionWord(word_idx=k),
+                CaptionWord(word_idx=k + 1, emphasis=Emphasis.ACCENT),
+                CaptionWord(word_idx=k + 2),
+            ],
+            position="bottom",
+            quiet=False,
+        )
+        for k in range(0, 24, 3)
+    ]
+    scene = Scene(
+        layout="card_top", word_from=6, word_to=17, heading="Три шага",
+        items=[SceneItem(kind="chip", word_idx=7, text="первый шаг"),
+               SceneItem(kind="chip", word_idx=10, text="второй шаг")],
+    )
+    edl = EDL(
+        source_duration=12.5, words=words, cuts=[Cut(src_in=0.0, src_out=12.5, reason="keep")],
+        captions=captions, preset="spotlight", visuals=Visuals(scenes=[scene]),
+    )
+
+    def dressed(track: FaceTrack | None):
+        plan = dressed_plan(
+            build_plan, edl, "v.mp4", track=track, apply_cuts=False, cfg=cfg(),
+            preset=load_preset("spotlight"), fps=30, width=W, height=H,
+        )
+        made = plan.meta["visuals"]["scenes"][0]
+        return plan, made
+
+    for face in ((0.56, 0.30, 0.08), (0.56, 0.45, 0.12)):
+        plan, made = dressed(track_of((0.0, 14.0, *face)))
+        _, plain = dressed(None)
+        assert made["window"] == plain["window"], face
+        assert made.get("heading") == plain.get("heading")
+        window = Rect(**{k: made["window"][k] for k in ("x", "y", "width", "height")})
+        for block in plan.blocks:
+            if block.start < made["end"] and block.end > made["start"]:
+                assert not block.seated and not _overlaps(block.rect, window), (face, block.start)
+        assert any(b.seated for b in plan.blocks)  # вне сцены блоки у говорящего
+
+
+def _cutout(tmp_path, size=(400, 400)) -> str:
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(im).ellipse((0, 0, size[0] - 1, size[1] - 1), fill=(200, 30, 30, 255))
+    path = tmp_path / "thing.png"
+    im.save(path)
+    return str(path)
+
+
+def _with_picture(asset: str, *, word: int = 6, aspect: float = 1.0) -> EDL:
+    from src.core.edl import Broll, BrollAnim
+
+    edl = steady_edl(6)
+    edl.broll = [Broll(word_idx=word, duration=2.0, query="thing", anim=BrollAnim.POP_IN,
+                       anchor="card", asset=asset, asset_aspect=aspect)]
+    return edl
+
+
+@pytest.mark.parametrize("face", [(0.56, 0.30, 0.08), (0.56, 0.40, 0.07), (0.56, 0.45, 0.12)])
+def test_a_block_under_a_cutout_stands_below_it_and_leaves_it_full_size(tmp_path, face):
+    """Вставка-вырезка: говорящий размыт, блок стоит под предметом по центру,
+    а предмет того же размера, что при блоках внизу."""
+    from src.core.render_plan import INSERT_CAPTION_Y
+
+    edl = _with_picture(_cutout(tmp_path))
+    plan = plan_of(edl, track_of((0.0, 12.0, *face)))
+    plain = plan_of(edl, None)
+    pic, pic_plain = plan.broll[0], plain.broll[0]
+    assert pic.glass and (pic.rect.width, pic.rect.height) == (pic_plain.rect.width, pic_plain.rect.height)
+    under = [b for b in plan.blocks if b.start < pic.end and b.end > pic.start]
+    inside = [b for b in under if b.start >= pic.start - 0.2 and b.end <= pic.end + 0.2]
+    assert inside
+    for block in under:
+        assert not _overlaps(block.rect, pic.rect)
+        assert block.rect.y > pic.rect.y + pic.rect.height - 1  # текст ПОД предметом
+    for block in inside:
+        assert block.rect.center_y == pytest.approx(INSERT_CAPTION_Y * H, abs=1.0)
+        assert block.rect.center_x == pytest.approx(W / 2, abs=1.0)
+    after = [b for b in plan.blocks if b.start >= pic.end]
+    assert after and all(b.seated for b in after)  # после вставки блок снова у груди
+
+
+def test_a_block_under_a_photo_card_stays_at_the_bottom(tmp_path):
+    from PIL import Image
+
+    photo = tmp_path / "photo.jpg"
+    Image.new("RGB", (400, 300), (90, 120, 150)).save(photo)
+    edl = _with_picture(str(photo), aspect=4 / 3)
+    plan = plan_of(edl, track_of((0.0, 12.0, 0.56, 0.45, 0.12)))
+    home = plan_of(edl, None)
+    pic = plan.broll[0]
+    assert not pic.glass and pic.rect == home.broll[0].rect
+    for block, at_home in zip(plan.blocks, home.blocks):
+        if block.start < pic.end and block.end > pic.start:
+            assert not block.seated and block.rect == at_home.rect
+
+
+def _people(track: FaceTrack, other: tuple[float, float, float], seconds: float = 10.0) -> FaceTrack:
+    from src.core.track import PersonBox
+
+    lead = track.points[0]
+    boxes = []
+    for i in range(round(seconds * 2)):
+        boxes.append(PersonBox(t=i / 2, cx=lead.cx, cy=lead.cy, h=lead.h))
+        boxes.append(PersonBox(t=i / 2, cx=other[0], cy=other[1], h=other[2]))
+    return track.model_copy(update={"group": True, "people": boxes})
+
+
+@pytest.mark.parametrize(
+    "lead, other",
+    [
+        ((0.36, 0.30, 0.10), (0.70, 0.52, 0.10)),  # один стоит, второй сидит рядом
+        ((0.40, 0.28, 0.11), (0.66, 0.50, 0.09)),  # взрослый и ребёнок
+        ((0.30, 0.40, 0.10), (0.70, 0.41, 0.10)),  # двое на одной высоте
+    ],
+)
+def test_with_two_people_a_block_never_lands_on_the_second_face(lead, other):
+    from src.core.render_plan import FACE_GUARD_DOWN, FACE_GUARD_UP, FACE_WIDTH_RATIO
+
+    track = _people(track_of((0.0, 10.0, *lead)), other)
+    fh = other[2] * H
+    half = FACE_WIDTH_RATIO * fh / 2
+    face = Rect(other[0] * W - half, other[1] * H - FACE_GUARD_UP * fh, 2 * half,
+                (FACE_GUARD_UP + FACE_GUARD_DOWN) * fh)
+    blocks = plan_of(steady_edl(), track).blocks
+    assert not any(_overlaps(b.rect, face) for b in blocks)
+    # Без проб второго человека тот же блок лёг бы на него (кроме случая, где
+    # люди на одной высоте и грудь первого ниже лица второго).
+    blind = plan_of(steady_edl(), track.model_copy(update={"people": []})).blocks
+    if other[1] > lead[1] + 0.15:
+        assert any(_overlaps(b.rect, face) for b in blind)
+
+
+def test_an_old_track_without_people_still_loads():
+    raw = json.loads(track_of((0.0, 1.0, 0.5, 0.4, 0.1)).model_dump_json())
+    raw.pop("people")
+    raw.pop("group")
+    old = FaceTrack.model_validate(raw)
+    assert old.people == [] and not old.group
+    assert plan_of(steady_edl(), old).blocks

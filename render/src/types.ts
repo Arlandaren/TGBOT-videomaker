@@ -111,6 +111,11 @@ export type PlanBlock = {
     first: number;
     last: number;
   } | null;
+  /**
+   * Блок стоит у говорящего (`src/core/seat.py`): место — `rect`, а не полоса
+   * позиции темы. Нет поля — план собран до 08.12.2026.
+   */
+  seated?: boolean;
   icon?: {
     emoji: string;
     size: number;
@@ -225,6 +230,10 @@ export type Preset = {
     align: "center" | "left";
     /** Плотность мягкой тени слова: множитель к прозрачности слоёв; нет — 1. */
     shadow_strength?: number;
+    /** Блок стоит у говорящего: место считает Python (`PlanBlock.seated`). */
+    follow_speaker?: boolean;
+    /** Свечение выделенного слова его цветом: прозрачность ореола; нет — 0. */
+    accent_glow?: number;
     /**
      * Тихий регистр субтитра (STYLE_PLAN §1.4.1): числа, которыми рисуется блок
      * с `quiet: true`. Всё остальное в этой секции описывает ПЛАКАТ.

@@ -2234,15 +2234,16 @@ def test_a_block_stays_after_its_last_word_and_the_next_one_waits():
 # ------------------------------------------------------------------ тема Spotlight
 
 
-def test_spotlight_sets_the_accent_word_alone_and_in_capitals():
-    """Образец: тонкая строка, красное слово ПРОПИСНЫМИ на своей строке, тонкая
-    строка. Остальные слова и остальные темы регистр не меняют."""
+def test_spotlight_sets_the_accent_word_alone_and_keeps_its_case():
+    """Образец: мелкая строка, большое слово на своей строке, мелкая строка.
+    Регистр слова — как сказано: у образцов 08.12.2026 оно строчное («тачку»),
+    а прописными (так было с узким Oswald) широкое слово в строку не влезает."""
     edl = sample_edl(captions=[CaptionBlock(words=[
         CaptionWord(word_idx=0), CaptionWord(word_idx=1, emphasis=Emphasis.ACCENT),
         CaptionWord(word_idx=2),
     ])])
     spot = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=load_preset("spotlight"))
-    assert [[w.text for w in line] for line in spot.blocks[0].lines] == [["сл0"], ["СЛ1"], ["сл2"]]
+    assert [[w.text for w in line] for line in spot.blocks[0].lines] == [["сл0"], ["сл1"], ["сл2"]]
     other = build_plan(edl, "v.mp4", apply_cuts=False, cfg=cfg(), preset=load_preset("slant"))
     assert "сл1" in [w.text for w in other.blocks[0].words]
 

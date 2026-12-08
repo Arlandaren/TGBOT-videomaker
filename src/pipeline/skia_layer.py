@@ -529,7 +529,7 @@ def _accent_font(preset: dict[str, Any]) -> Any:
 # контекстных замен (`calt`), а только их браузеру и приходится выключать
 # (`ACCENT_FONT_FEATURES` в `Captions.tsx`) — отсюда выключить их нечем. Список
 # сверен с таблицей GSUB каждого файла (`tests/test_skia_layer.py`).
-SKIA_ACCENT_FONTS = frozenset({"Oswald-SemiBold.ttf"})
+SKIA_ACCENT_FONTS = frozenset({"Oswald-SemiBold.ttf", "Unbounded-ExtraBold.ttf"})
 
 
 def _accent_drawn(preset: dict[str, Any]) -> bool:
@@ -871,6 +871,20 @@ def _shadows(preset: dict[str, Any]) -> list[tuple[float, float, float, float]]:
     ]
 
 
+# Радиус свечения выделенного слова, доля его кегля (`GLOW_RADIUS` в
+# `Captions.tsx`).
+GLOW_RADIUS = 0.2
+
+
+def _glow(preset: dict[str, Any], word: PlanWord, size: float, color: str) -> tuple[float, float]:
+    """Свечение слова его цветом, как `wordShadow` в `Captions.tsx`: (радиус
+    размытия CSS, прозрачность) или (0, 0), если слову свечения не положено."""
+    glow = float((preset.get("caption") or {}).get("accent_glow") or 0.0)
+    if glow <= 0 or not _accented(word) or not _HEX.match(str(color)):
+        return 0.0, 0.0
+    return float(_js_round(size * GLOW_RADIUS)), min(1.0, glow)
+
+
 class _Fonts:
     """Шрифт субтитра и цветной шрифт эмодзи в одной коллекции SkParagraph."""
 
@@ -1023,7 +1037,8 @@ def word_sprite(fonts: _Fonts, preset: dict[str, Any], box: _WordBox, color: str
     word_px = float(font.get("word_spacing") or 0.0) * fs
     shadows = _shadows(preset)
     shadow_hex = preset["colors"].get("shadow") or "#000000"
-    reach = math.ceil(max(r * 1.6 + abs(dy) for _dx, dy, r, _a in shadows)) + 2
+    glow_r, glow_a = _glow(preset, box.word, box.size, color)
+    reach = math.ceil(max(glow_r * 1.6, *(r * 1.6 + abs(dy) for _dx, dy, r, _a in shadows))) + 2
     w, h = box.width + 2 * reach, box.height + 2 * reach
 
     text = box.word.text
@@ -1052,6 +1067,9 @@ def word_sprite(fonts: _Fonts, preset: dict[str, Any], box: _WordBox, color: str
         # CSS рисует первую тень списка верхней: копим с конца.
         for dx, dy, r, alpha in reversed(shadows):
             _over(out, _shadow(mask, dx, dy, r, 1.0, rgb, alpha))
+        if glow_a > 0:
+            # Ореол — первая тень списка, то есть верхняя (`wordShadow`).
+            _over(out, _shadow(mask, 0, 0, glow_r, 1.0, _channels(color), glow_a))
     _over(out, body)
     return Sprite(_to_u8(out), -reach, -reach, 1.0)
 

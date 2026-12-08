@@ -497,6 +497,24 @@ const softShadow = (preset: Preset): string => {
   ].join(", ");
 };
 
+// Радиус свечения выделенного слова, доля его кегля. То же число — в
+// `skia_layer.py` (`GLOW_RADIUS`).
+const GLOW_RADIUS = 0.2;
+
+/**
+ * Тень слова: мягкая тень темы, а у выделенного слова темы со свечением
+ * (`caption.accent_glow`) ещё и ореол его же цветом. Ореол стоит первым,
+ * то есть верхним: тёмная тень под ним гасит фон, а не его.
+ */
+const wordShadow = (word: PlanWord, preset: Preset, color: string, size: number): string => {
+  const glow = preset.caption.accent_glow ?? 0;
+  const loud = word.emphasis === "accent" || word.emphasis === "shout";
+  if (!(glow > 0) || !loud || !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) {
+    return softShadow(preset);
+  }
+  return `0 0 ${Math.round(size * GLOW_RADIUS)}px ${rgba(color, glow)}, ${softShadow(preset)}`;
+};
+
 // Печать числа (`number_type_ms`): пределы длительности и уход курсора, мс.
 // Те же числа — в `skia_layer.py` (`TYPE_MIN_MS`, `TYPE_MAX_MS`, `TYPE_CURSOR_OUT_MS`).
 const TYPE_MIN_MS = 240;
@@ -708,7 +726,7 @@ const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string; gone?: n
           style={{
             display: "inline-block",
             opacity,
-            textShadow: softShadow(preset),
+            textShadow: wordShadow(word, preset, color, s),
             filter: blur > 0.01 ? `blur(${blur.toFixed(2)}px)` : undefined,
             clipPath:
               typedShare < 1
@@ -752,7 +770,7 @@ const Word: React.FC<{ word: PlanWord; preset: Preset; neutral: string; gone?: n
         transform: `translate(${shake.toFixed(2)}px, ${rise}px) scale(${scale}) rotate(${rotate}deg)`,
         transformOrigin: "center bottom",
         willChange: "transform, opacity",
-        textShadow: softShadow(preset),
+        textShadow: wordShadow(word, preset, color, wordSize(word, preset)),
         filter: blur > 0.01 ? `blur(${blur.toFixed(2)}px)` : undefined,
       }}
     >
@@ -1151,8 +1169,13 @@ export const Captions: React.FC<{
         // лицо, а не под край кадра, и безопасную зону Python уже учёл.
         // Блок за головой стоит там же, где его мерила маска: место — число из
         // плана, а не полоса темы (`matte.measure_blocks`). Титр ставит тема.
+        // Блок у говорящего (`seated`, `src/core/seat.py`) — так же: его место
+        // посчитано по лицу, и стоит он в своём прямоугольнике, где бы ни была
+        // полоса его позиции.
         const spot =
-          (block.pill || (block.behind && !block.title_card)) && block.rect ? block.rect : null;
+          (block.pill || (block.behind && !block.title_card) || block.seated) && block.rect
+            ? block.rect
+            : null;
         const left = spot
           ? spot.x
           : quiet && quiet.edge === "left"
@@ -1173,10 +1196,10 @@ export const Captions: React.FC<{
               position: "absolute",
               inset: 0,
               display: "flex",
-              alignItems: justify(block.position),
+              alignItems: spot ? "flex-start" : justify(block.position),
               justifyContent: left === null ? "center" : "flex-start",
-              paddingTop: block.position === "top" ? margin : 0,
-              paddingBottom: block.position === "bottom" ? margin : 0,
+              paddingTop: spot || block.position === "top" ? margin : 0,
+              paddingBottom: !spot && block.position === "bottom" ? margin : 0,
               paddingLeft: left === null ? badgeRoom : left,
               fontFamily: `"ReelbotCaption", "${ps.font.family}", sans-serif`,
               fontWeight: ps.font.weight,

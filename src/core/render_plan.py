@@ -41,6 +41,7 @@ import math
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal, Sequence
 
+from src.core import seat
 from src.core.anchor import fallbacks, follow_offsets
 from src.core.behind import BehindDecision
 from src.core.config import Settings, settings as default_settings
@@ -198,6 +199,10 @@ class PlanBlock:
     # Блок уходит ЗА голову говорящего: маска человека на его кадрах. Бывает
     # только у титра, и только когда замер по маске это разрешил.
     behind: PlanBehind | None = None
+    # Блок стоит у говорящего (`core.seat`), а не в полосе темы: место — это
+    # `rect`, и рендерер ставит блок ровно в него, как плашку и блок за
+    # головой. `False` — любой блок до 08.12.2026 и блок без лица в кадре.
+    seated: bool = False
 
     @property
     def words(self) -> list[PlanWord]:
@@ -289,6 +294,7 @@ class RenderPlan:
                     pill=PlanPill(**b["pill"]) if b.get("pill") else None,
                     icon=PlanIcon(**b["icon"]) if b.get("icon") else None,
                     behind=PlanBehind(**b["behind"]) if b.get("behind") else None,
+                    seated=bool(b.get("seated", False)),
                 )
                 for b in data.get("blocks", [])
             ],
@@ -336,6 +342,7 @@ class RenderPlan:
                     "pill": asdict(b.pill) if b.pill else None,
                     "icon": asdict(b.icon) if b.icon else None,
                     "behind": asdict(b.behind) if b.behind else None,
+                    "seated": b.seated,
                 }
                 for b in self.blocks
             ],
@@ -499,11 +506,13 @@ class _Ruler:
 # как сказка». Список по имени темы, а не поле пресета, временно: `preset.py` в
 # этот день правила соседняя сессия; место этому — `Caption`.
 ACCENT_OWN_LINE = frozenset({"spotlight"})
-# Темы, где выделенное слово набрано ЗАГЛАВНЫМИ, а строка вокруг — как сказано:
-# у образца Spotlight красное слово — плакатные прописные между двумя тонкими
-# строчными строками. У второго шрифта своего регистра нет (`AccentFont`), а
-# `font.uppercase` поднял бы всю надпись.
-ACCENT_UPPERCASE = frozenset({"spotlight"})
+# Темы, где выделенное слово набрано ЗАГЛАВНЫМИ, а строка вокруг — как сказано.
+# У второго шрифта своего регистра нет (`AccentFont`), а `font.uppercase`
+# поднял бы всю надпись. Spotlight здесь был до 08.12.2026, пока его большое
+# слово набиралось узким Oswald; у образцов, под которые тема подогнана
+# теперь, оно строчное («влюбился», «тачку») и широким шрифтом — прописными
+# слово из восьми букв не влезло бы в строку.
+ACCENT_UPPERCASE: frozenset[str] = frozenset()
 
 
 def _greedy(words: Sequence[PlanWord], ruler: _Ruler) -> list[list[PlanWord]]:
@@ -1474,6 +1483,74 @@ def build_plan(
 
     homes = settle_rhythm(laid, phrases)
 
+    # Место блока у говорящего (`core.seat`). Считается ЗДЕСЬ — после ритма и
+    # до картинок: прямоугольник блока меняется в его единственной позиции, и
+    # дальше весь общий код (картинка уступает тексту, уклонение, привязка,
+    # маска «за головой») видит блок там, где он будет нарисован.
+    #
+    # Переезжает только обычный плакат, стоящий внизу: тихий регистр, блок с
+    # явным верхом или центром, карточка со стеклом и блок, который ведёт
+    # голова (`anchor_track`), стоят по своим правилам.
+    seated: set[int] = set()
+    hooked: set[int] = set()
+
+    def speaker_track(start: float, end: float) -> FaceTrack | None:
+        """Трек лица того, кто говорит в этом промежутке.
+
+        Шов под трекер нескольких лиц: сейчас трек один, и говорящий — тот,
+        кого он ведёт. Появится трек на каждого — выбирать его здесь.
+        """
+        return track
+
+    if ps.caption.follow_speaker and track is not None and seat.enabled():
+        safe_x = safe_margin_x(ps, width)
+        safe_top = height * ps.geometry.safe_area_ratio
+        place_now: seat.Seat | None = None
+        seen_until = -math.inf
+        for n, item in enumerate(laid):
+            spot = item.places.get("bottom")
+            if (
+                spot is None
+                or len(item.places) != 1
+                or spot.rect is None
+                or spot.quiet
+                or getattr(item.block, "panel", False)
+                or getattr(item.block, "anchor_track", None) is not None
+            ):
+                continue
+            face = seat.median_face(
+                speaker_track(item.start, item.end), item.start, item.end, frame,
+                min_conf=FACE_MIN_CONF,
+            )
+            fresh = seat.chest_seat(face, frame) if face is not None else None
+            if fresh is not None:
+                place_now = seat.settle(place_now, fresh, frame)
+                seen_until = item.end
+            elif place_now is None or item.start - seen_until > seat.SEAT_KEEP_S:
+                place_now = None
+                continue  # лица нет — блок стоит внизу по центру, как стоял
+            # Кандидаты по порядку: верх у головы (только первый блок ролика),
+            # прежнее место, место заново по этому блоку. Первый, что не лёг
+            # на лицо, и есть место; не подошёл ни один — блок остаётся внизу.
+            options: list[tuple[Rect, bool, seat.Seat]] = []
+            if n == 0 and face is not None and fresh is not None:
+                above = seat.hook_rect(face, fresh, spot.rect, frame, safe_x, safe_top)
+                if above is not None:
+                    options.append((above, True, place_now))
+            options.append((seat.seat_rect(place_now, spot.rect, frame, safe_x), False, place_now))
+            if fresh is not None and fresh != place_now:
+                options.append((seat.seat_rect(fresh, spot.rect, frame, safe_x), False, fresh))
+            for rect_at, on_top, used in options:
+                if covers_face(item.start, item.end, rect_at):
+                    continue
+                place_now = used
+                if rect_at != spot.rect:
+                    spot.rect = rect_at
+                    seated.add(id(item))
+                    if on_top:
+                        hooked.add(id(item))
+                break
+
     def text_zones(start: float, end: float) -> list[Rect]:
         """Прямоугольники, которые текст может занять в этом промежутке.
 
@@ -1677,11 +1754,14 @@ def build_plan(
             # меряется фон), а Captions.tsx сдвигает панель тем же числом.
             room = icon.size + icon.gap
             rect = Rect(rect.x - room / 2, rect.y, rect.width + room, rect.height)
+        # Блок у говорящего стоит в своём прямоугольнике (`seated`). Первый
+        # блок, вставший у головы, ещё и считается верхним: уходит он вверх.
+        at_speaker = id(item) in seated and rect is not None and position == "bottom"
         blocks.append(
             PlanBlock(
                 start=item.start,
                 end=item.end,
-                position=position,
+                position="top" if at_speaker and id(item) in hooked else position,
                 lines=chosen.lines,
                 rect=rect,
                 bg_luma=getattr(item.block, "bg_luma", None),
@@ -1689,6 +1769,7 @@ def build_plan(
                 anchor_path=anchor_path_of(item, rect),
                 quiet=chosen.quiet,
                 icon=icon,
+                seated=at_speaker,
             )
         )
 

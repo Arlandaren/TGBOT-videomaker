@@ -3,17 +3,17 @@
   "title": "Spotlight",
   "order": -1,
   "font": {
-    "family": "Jost Light",
-    "file": "Jost-Light.ttf",
-    "weight": 300,
+    "family": "Golos Text Regular",
+    "file": "GolosText-Regular.ttf",
+    "weight": 400,
     "size": 60,
     "uppercase": false,
     "letter_spacing": 0.0
   },
   "accent_font": {
-    "family": "Oswald SemiBold",
-    "file": "Oswald-SemiBold.ttf",
-    "weight": 600,
+    "family": "Unbounded ExtraBold",
+    "file": "Unbounded-ExtraBold.ttf",
+    "weight": 800,
     "scale": 1.0
   },
   "colors": {
@@ -44,13 +44,15 @@
   "caption": {
     "position": "bottom",
     "margin": 380,
-    "line_height": 0.84,
+    "line_height": 0.92,
     "align": "center",
     "max_lines": 3,
     "min_word_scale": 0.45,
-    "fill_max_scale": 1.25,
+    "fill_max_scale": 1.0,
     "pinned": true,
-    "shadow_strength": 1.9
+    "shadow_strength": 1.9,
+    "follow_speaker": true,
+    "accent_glow": 0.45
   },
   "geometry": {
     "max_line_width_ratio": 0.8

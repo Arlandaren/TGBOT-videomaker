@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -77,6 +78,10 @@ def progress_key(job_id: str) -> str:
 # вытеснением тяжёлых этапов в поток, и ровный такт ему никто не гарантирует.
 JOB_HEARTBEAT_TTL = 120
 JOB_HEARTBEAT_EVERY = 30
+# Значение пульса — имя сервера, на котором идёт монтаж. Сторожу хватает самого
+# ключа, а выкладка (`deploy/update.sh`) по значению узнаёт, занят ли воркер
+# ИМЕННО этого сервера, и ждёт конца ролика, прежде чем его перезапускать.
+HOST = socket.gethostname()
 # Пульс задачи, которую отменил SIGTERM: arq поставит её заново, и новый воркер
 # подхватит её, когда поднимется. Старый воркер дожидается своих потоков
 # (распознавание, ffmpeg), новый грузит модели — на выкладке это полминуты, а
@@ -142,7 +147,7 @@ async def heartbeat(redis: Any, job_id: str) -> AsyncIterator[None]:
     """
     key = heartbeat_key(job_id)
     ttl = heartbeat_ttl()
-    await redis.set(key, "1", ex=ttl)
+    await redis.set(key, HOST, ex=ttl)
 
     async def beat() -> None:
         while True:
@@ -150,7 +155,7 @@ async def heartbeat(redis: Any, job_id: str) -> AsyncIterator[None]:
             try:
                 # Со сроком: удар, повисший в зависшем туннеле, не должен
                 # задержать следующий.
-                await asyncio.wait_for(redis.set(key, "1", ex=ttl), JOB_HEARTBEAT_EVERY)
+                await asyncio.wait_for(redis.set(key, HOST, ex=ttl), JOB_HEARTBEAT_EVERY)
             except Exception as e:  # noqa: BLE001 — потеря удара не повод ронять монтаж
                 log.warning("пульс задачи %s не поставлен: %s", job_id, e)
 
@@ -167,7 +172,7 @@ async def heartbeat(redis: Any, job_id: str) -> AsyncIterator[None]:
             await task
         with suppress(Exception):
             if cancelled:
-                await redis.set(key, "1", ex=RESTART_GRACE)
+                await redis.set(key, HOST, ex=RESTART_GRACE)
             else:
                 await redis.delete(key)
 

@@ -315,7 +315,7 @@ async def test_the_pulse_beats_while_the_reel_is_being_made(monkeypatch, tmp_pat
     with pytest.raises(tasks.JobError):
         await tasks.process_job({"redis": redis}, str(job.id))
 
-    assert beats == ["1"], "пульса не было, когда прогон уже шёл"
+    assert beats == [tasks.HOST], "пульса не было, когда прогон уже шёл"
     assert tasks.heartbeat_key(str(job.id)) not in redis.keys, (
         "пульс остался после конца задачи — сторож будет считать её живой"
     )
@@ -354,6 +354,8 @@ async def test_a_job_cancelled_by_a_restart_keeps_its_pulse_for_the_next_worker(
 
     value, ttl = redis.keys[tasks.heartbeat_key("job-1")]
     assert ttl == tasks.RESTART_GRACE
+    # По имени сервера выкладка узнаёт, чей это ролик (`deploy/update.sh`).
+    assert value == tasks.HOST
     assert tasks.RESTART_GRACE > tasks.JOB_HEARTBEAT_TTL
 
 

@@ -31,6 +31,60 @@ cd "$(dirname "$0")/.."
 #
 # Грязное дерево помечается отдельно: rsync везёт рабочие файлы, а не
 # коммит, и «выложен 9cb0c6c» без этой пометки было бы неправдой.
+# Ролик, который монтируется на этом сервере, выкладка не обрывает: ждёт его
+# конца и только потом трогает код. 08.12.2026 пуш посреди монтажа оборвал
+# ролик на 8-й минуте, и он начался заново — человек ждал 27 минут вместо десяти.
+# Ждём ДО rsync, а не перед перезапуском: воркер подгружает модули по ходу
+# ролика, и новый код под старым процессом дал бы смесь версий.
+#
+# Занят ли воркер, видно по пульсу задачи в Redis: его значение — имя сервера
+# (`worker.tasks.HOST`). Дольше DEPLOY_WAIT секунд не ждём: выкладка идёт как
+# раньше, ролик начнётся заново. DEPLOY_WAIT=0 — не ждать совсем. Сбой самой
+# проверки выкладку не держит. Ролик, взятый в те секунды, пока едет код,
+# по-прежнему оборвётся — это окно не закрыто.
+WAIT="${DEPLOY_WAIT:-1200}"
+ssh "$HOST" "WAIT='$WAIT' bash -s" <<'REMOTE' || echo "⚠ занятость воркера не проверена — выкладываю как есть"
+set -uo pipefail
+R=~/reelbot-runtime
+cd ~/reelbot 2>/dev/null || exit 0
+[ -x "$R/venv/bin/python" ] || exit 0
+systemctl --user is-active -q reelbot-worker || exit 0
+"$R/venv/bin/python" - <<'PY'
+import os
+import socket
+import time
+
+import redis
+
+from src.core.config import settings
+
+limit = float(os.environ.get("WAIT") or 0)
+me = socket.gethostname()
+client = redis.Redis.from_url(
+    settings.redis_url, socket_timeout=10, socket_connect_timeout=10, decode_responses=True
+)
+started = time.monotonic()
+said = False
+while True:
+    try:
+        mine = [key for key in client.scan_iter("reelbot:alive:*") if client.get(key) == me]
+    except redis.RedisError as e:
+        print(f"⚠ очередь не отвечает ({e}) — выкладываю, не дожидаясь")
+        break
+    if not mine:
+        if said:
+            print(f"ролик доделан, ждал {time.monotonic() - started:.0f} с")
+        break
+    if time.monotonic() - started >= limit:
+        print(f"⚠ на {me} всё ещё монтируется ролик, ждал {limit:.0f} с — выкладываю, он начнётся заново")
+        break
+    if not said:
+        print(f"→ на {me} монтируется ролик — жду конца (до {limit / 60:.0f} мин)", flush=True)
+        said = True
+    time.sleep(15)
+PY
+REMOTE
+
 SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "без-git")
 [ -n "$(git status --porcelain 2>/dev/null)" ] && SHA="$SHA+несохранённые-правки"
 STAMP="$SHA $(date -Is) $(whoami)@$(hostname)"

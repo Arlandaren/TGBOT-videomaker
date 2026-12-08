@@ -116,7 +116,9 @@ jobs:
     needs: test
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Выкладка ждёт конца ролика на каждом из двух серверов (deploy/update.sh,
+    # DEPLOY_WAIT, до 20 минут на сервер) — отсюда час, а не полчаса.
+    timeout-minutes: 60
     environment: production
     # Очередь на уровне ВЫКЛАДКИ, а не всего workflow. Две выкладки
     # одновременно перезапускали бы службы друг другу посреди работы; новая

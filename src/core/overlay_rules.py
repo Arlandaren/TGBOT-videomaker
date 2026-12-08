@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 from pydantic import BaseModel, ValidationError
 
 from src.core.config import REPO_ROOT, settings as default_settings
+from src.core.edl import broll_window
 from src.core.geometry import single_emoji
 from src.core.overlay_models import (
     OVERLAY_LIFE,
@@ -320,13 +321,13 @@ class _Ruler:
         return {digits for a, b, digits in self.numbers if b >= low and a <= high}
 
     def _broll_windows(self, edl: "EDL") -> list[Window]:
-        # Окно вставки считается ровно как в `render_plan.build_plan`: от начала
-        # слова на `duration` секунд, но не дальше конца ролика.
+        # Окно вставки считается ровно как в `render_plan.build_plan`: одной
+        # функцией `edl.broll_window` (вход раньше слова, не дальше конца ролика).
         out: list[Window] = []
         for item in getattr(edl, "broll", None) or []:
             window = self.window_of(item.word_idx)
             if window is not None:
-                out.append((window[0], min(window[0] + item.duration, self.duration)))
+                out.append(broll_window(window, item.duration, self.duration))
         return out
 
     def _list_windows(self, edl: "EDL") -> list[Window]:

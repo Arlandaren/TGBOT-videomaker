@@ -49,7 +49,7 @@ from typing import Any, Callable, Iterable, Sequence
 from pydantic import ValidationError
 
 from src.core.config import REPO_ROOT, Settings, settings as default_settings
-from src.core.edl import EDL, Timeline, list_runs
+from src.core.edl import EDL, Timeline, broll_window, list_runs
 from src.core.geometry import (
     Rect,
     caption_zone,
@@ -391,7 +391,7 @@ def _blockers(
     for item in edl.broll:
         window = window_of(item.word_idx)
         if window is not None:
-            out.append((window[0], min(window[0] + item.duration, duration), "broll"))
+            out.append((*broll_window(window, item.duration, duration), "broll"))
     for run in list_runs(edl.captions):
         spans = [
             window

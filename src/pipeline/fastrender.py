@@ -104,6 +104,9 @@ BROLL_TAIL_FRAMES = 1
 # читает их оттуда и сверяет).
 FADE_MS = 220
 ENTER_MS = 600
+# Под вырезкой без фона (`PlanBroll.glass`) кадр уходит в размытие и
+# возвращается быстрее, чем под карточкой в рамке, и без пола в восемь кадров.
+CUTOUT_BACKDROP_MS = 200
 BACKDROP_BLUR = 0.022
 BACKDROP_BRIGHTNESS = 0.55
 SOFT = (0.33, 0, 0.25, 1)
@@ -499,6 +502,7 @@ def card_backdrops(plan: RenderPlan) -> list[CardBackdrop]:
     enter_ms = animation.get("broll_in_ms")
     enter = _anim_frames(enter_ms if isinstance(enter_ms, (int, float)) else ENTER_MS, fps)
     fade = _anim_frames(FADE_MS, fps)
+    veil = _fade_frames(CUTOUT_BACKDROP_MS, fps)
     out = []
     for item in plan.broll:
         size = _rect_of(item.rect)
@@ -506,7 +510,11 @@ def card_backdrops(plan: RenderPlan) -> list[CardBackdrop]:
             continue
         if size[0] >= w - 1 and size[1] >= h - 1:
             continue
-        out.append(CardBackdrop(_js_round(item.start * fps), _js_round(item.end * fps), enter, fade))
+        first, last = _js_round(item.start * fps), _js_round(item.end * fps)
+        if getattr(item, "glass", False):  # `cutout` из `Broll.tsx`
+            out.append(CardBackdrop(first, last, veil, veil))
+        else:
+            out.append(CardBackdrop(first, last, enter, fade))
     return out
 
 

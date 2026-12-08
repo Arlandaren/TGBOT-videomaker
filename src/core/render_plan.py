@@ -45,7 +45,7 @@ from src.core import seat
 from src.core.anchor import fallbacks, follow_offsets
 from src.core.behind import BehindDecision
 from src.core.config import Settings, settings as default_settings
-from src.core.edl import EDL, LIST_MIN_ITEMS, Emphasis, Timeline, list_runs
+from src.core.edl import EDL, LIST_MIN_ITEMS, Emphasis, Timeline, broll_window, list_runs
 from src.core.geometry import (
     CAPTION_POSITIONS,
     FontMetrics,
@@ -230,10 +230,17 @@ class PlanBroll:
     # пропорции без неё обрезается, нарисованная вертикаль 9:16 с ней — только
     # портится.
     aspect: float | None = None
-    # Картинка — вырезка на прозрачном фоне (`broll.GLASS_PROMPT`): карточка
-    # рисуется стеклянной рамкой, сквозь которую виден размытый кадр, как в
-    # образце владельца (ролик Brandly, 04.12.2026), а не непрозрачным фото.
+    # Картинка — вырезка на прозрачном фоне (`broll.GLASS_PROMPT`): предмет
+    # рисуется БЕЗ рамки поверх размытого кадра, как в образцах конкурента
+    # (08.12.2026); до того, с 04.12, — в стеклянной рамке, отсюда имя поля.
     glass: bool = False
+
+
+# Где по высоте кадра висит центр вырезки без фона (доля высоты): в образцах
+# конкурента предмет стоит в верхней-средней части, субтитр — под ним. Это
+# пожелание, а не гарантия: `broll_rect` держит карточку внутри свободной
+# полосы, и если 40 % в неё не попадают, предмет встаёт у ближайшего её края.
+CUTOUT_CENTER = 0.40
 
 
 def has_alpha(path: str | None) -> bool:
@@ -1592,8 +1599,9 @@ def build_plan(
         if window is None:
             continue
         anim = b.anim.value if hasattr(b.anim, "value") else str(b.anim)
-        start = round(window[0], 3)
-        end = round(min(window[0] + b.duration, duration), 3)
+        # Картинка входит РАНЬШЕ слова и стоит, пока оно звучит (`broll_window`).
+        start, end = (round(t, 3) for t in broll_window(window, b.duration, duration))
+        cutout = has_alpha(getattr(b, "asset", None))
         broll.append(
             PlanBroll(
                 start=start,
@@ -1611,10 +1619,14 @@ def build_plan(
                     # чем содержимое: `object-fit: cover` режет источник (§8.3).
                     aspect=getattr(b, "asset_aspect", None),
                     zones=text_zones(start, end),
+                    # Вырезка без фона висит в верхней-средней части кадра, а
+                    # субтитр идёт ПОД ней — как в образцах конкурента. Фото в
+                    # рамке остаётся посередине свободной полосы.
+                    center=CUTOUT_CENTER if cutout and b.anchor == "card" else None,
                 ),
                 kb_dir=1 if getattr(b, "kb_dir", 1) >= 0 else -1,
                 aspect=getattr(b, "asset_aspect", None),
-                glass=has_alpha(getattr(b, "asset", None)),
+                glass=cutout,
             )
         )
 
@@ -1661,6 +1673,15 @@ def build_plan(
         """
         anchor = getattr(item.block, "anchor_track", None)
         if anchor is None or track is None or rect is None:
+            return None
+        if any(
+            pic.asset and pic.anchor == "card" and pic.start < item.end and pic.end > item.start
+            for pic in broll
+        ):
+            # Блок живёт под карточкой-вставкой: говорящий размыт, ходить за
+            # его головой незачем, а путь увёл бы блок с места, от которого
+            # карточка считала свою свободную полосу (`text_zones`), — прямо
+            # на картинку. Под вставкой блок стоит в покое, под предметом.
             return None
         start_frame = round(item.start * fps)
         frames = max(1, round(item.end * fps) - start_frame + 1)

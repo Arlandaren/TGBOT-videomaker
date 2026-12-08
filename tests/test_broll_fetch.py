@@ -125,14 +125,15 @@ def test_fullscreen_card_lasts_long_enough_to_arrive_and_be_seen():
 
     Секундная карточка (04-08.12.2026) мелькала: вход занимает 600 мс. Владелец
     08.12.2026: «должно быть как было до этого, плавная анимация вставки». Что
-    бы ни попросила модель, полный кадр живёт 1.5-2 с.
+    бы ни попросила модель, полный кадр живёт 1.5-2.5 с — считая от входа,
+    который на `BROLL_LEAD` раньше слова (`edl.broll_window`).
     """
     short, long = sanitize_items(
         edl_for_broll(24),
         [raw(duration=0.8), raw(word_idx=12, duration=3.0)],
     )
-    assert FULLSCREEN_SECONDS == (1.5, 2.0)
-    assert (short.duration, long.duration) == (1.5, 2.0)
+    assert FULLSCREEN_SECONDS == (1.5, 2.5)
+    assert (short.duration, long.duration) == (1.5, 2.5)
 
 
 def test_cards_closer_than_the_window_are_thinned():

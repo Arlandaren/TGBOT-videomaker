@@ -985,7 +985,8 @@ def test_rendered_prompt_names_every_sticker_and_every_limit_of_the_reel():
     assert "Потолок элементов (`overlays`): 7" in user
     assert "Потолок сцен (`scenes`): 2" in user
     assert f"не больше {planner.TASTE_DECOR_MAX} на ролик" in system
-    assert "слова 44–47 — вставка" in user and "слова 31–34 — список" in user
+    # Вставка занята с 0.4 с ДО своего слова (`edl.broll_window`): слово 43 — уже под ней.
+    assert "слова 43–47 — вставка" in user and "слова 31–34 — список" in user
 
 
 def test_prompt_states_the_honesty_rule_and_forbids_timecodes():

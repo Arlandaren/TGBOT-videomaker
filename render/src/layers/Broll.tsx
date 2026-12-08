@@ -26,7 +26,15 @@ import {
   useVideoConfig,
 } from "remotion";
 import type { PlanBroll, Preset, Rect } from "../types";
-import { MIN_ANIM_FRAMES, animFrames, animNum, easeOut, motionPx, popBump } from "../style";
+import {
+  MIN_ANIM_FRAMES,
+  animFrames,
+  animNum,
+  easeOut,
+  fadeFrames,
+  motionPx,
+  popBump,
+} from "../style";
 
 /**
  * Уход карточки. Длительность знает `src/pipeline/broll.py` (`inset_floor_seconds`),
@@ -127,14 +135,29 @@ const INSET_POP = 0.72;
 const CARD_POP = 0.9;
 const CARD_RISE = 0.02;
 /**
- * Стеклянная карточка (`item.glass`): картинка — вырезка без фона, рамка
- * прозрачная, сквозь неё виден размытый кадр. Образец владельца (ролик Brandly,
- * 04.12.2026): карточка проступает за три-четыре кадра и при этом чуть
- * ОСЕДАЕТ — с 1.06 до 1, без подъёма и без расфокуса картинки; уходит резом.
+ * Вырезка без фона (`item.glass`): предмет БЕЗ рамки поверх размытого кадра —
+ * как в образцах конкурента (08.12.2026: «говорят про машину — она
+ * появляется»). С 04.12 по 08.12 вырезка стояла в стеклянной рамке; рамка
+ * осталась только у фотографии без прозрачности.
+ *
+ * - кадр уходит в размытие и возвращается за `CUTOUT_BACKDROP_MS` (чистая
+ *   прозрачность, поэтому `fadeFrames`, без пола в восемь кадров);
+ * - предмет проступает за `CUTOUT_IN_MS`, подрастая с `CARD_POP` до 1, без
+ *   перелёта и без расфокуса;
+ * - дальше едва заметно парит: синус с размахом `2 · CUTOUT_FLOAT` высоты
+ *   кадра и периодом `CUTOUT_FLOAT_MS`; первое движение — вверх, от субтитра;
+ * - под предметом мягкая тень по его контуру (`drop-shadow`, а не `box-shadow`:
+ *   у вырезки нет прямоугольника);
+ * - уходит быстрым затуханием вместе с размытием.
+ *
+ * Подложку в быстрой сборке рисует Python: `CUTOUT_BACKDROP_MS` он читает
+ * отсюда же (`fastrender.card_backdrops`, сверяет `tests/test_fastrender.py`).
  */
-const GLASS_POP = 1.06;
-const GLASS_FILL = 0.06;
-const GLASS_EDGE = 0.42;
+const CUTOUT_BACKDROP_MS = 200;
+const CUTOUT_IN_MS = 250;
+const CUTOUT_FLOAT = 0.006;
+const CUTOUT_FLOAT_MS = 2400;
+const CUTOUT_SHADOW = 0.6;
 const BACKDROP_BLUR = 0.022;
 const BACKDROP_BRIGHTNESS = 0.55;
 
@@ -160,7 +183,17 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
   if (frame < startFrame || frame > endFrame) return null;
 
   const framesIn = frame - startFrame;
-  const fade = animFrames(FADE_MS, fps);
+  // План без прямоугольника (собран до Ф4) — вставка полноэкранная: это
+  // единственная геометрия, которую можно взять, ничего не решая самому.
+  const rest: Rect = item.rect ?? { x: 0, y: 0, width, height };
+  const isFull = rest.width >= width - 1 && rest.height >= height - 1;
+  // Свободной полосы не нашлось — Python отдал полный кадр, и карточка
+  // становится обычной полноэкранной вставкой.
+  const isCard = item.anchor === "card" && !isFull;
+  // Вырезка без фона: предмет без рамки (см. `CUTOUT_*`).
+  const cutout = isCard && item.glass === true;
+  const veil = fadeFrames(CUTOUT_BACKDROP_MS, fps);
+  const fade = cutout ? veil : animFrames(FADE_MS, fps);
   const a = preset.animation;
   const enterFrames = animFrames(animNum(a, "broll_in_ms", ENTER_MS), fps);
   const appear = interpolate(framesIn, [0, enterFrames], [0, 1], { ...clamp, easing: SOFT });
@@ -210,17 +243,20 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
     easing: SOFT,
   });
 
-  // План без прямоугольника (собран до Ф4) — вставка полноэкранная: это
-  // единственная геометрия, которую можно взять, ничего не решая самому.
-  const rest: Rect = item.rect ?? { x: 0, y: 0, width, height };
-  const isFull = rest.width >= width - 1 && rest.height >= height - 1;
-  // Свободной полосы не нашлось — Python отдал полный кадр, и карточка
-  // становится обычной полноэкранной вставкой.
-  const isCard = item.anchor === "card" && !isFull;
   // Источник уже в пропорции кадра — значит `cover` ничего не срежет и
   // подложка под ним не нужна. Допуск в 1 % берёт и ровные 9:16, и то, что
   // модель отдаёт на пиксель мимо (1080×1920 против 1024×1820).
   const fitsFrame = item.aspect != null && Math.abs(item.aspect - width / height) < 0.01;
+
+  // Вход вырезки и её подложки — свои, короткие: предмет обязан стоять к
+  // началу слова (`edl.BROLL_LEAD`), а кадр — уйти в размытие ещё раньше.
+  const cutIn = animFrames(CUTOUT_IN_MS, fps);
+  const shown = cutout
+    ? interpolate(framesIn, [0, cutIn], [0, 1], { ...clamp, easing: SOFT })
+    : appear;
+  const veiled = cutout
+    ? interpolate(framesIn, [0, veil], [0, 1], { ...clamp, easing: SOFT })
+    : appear;
 
   let scale = 1;
   let shiftX = 0;
@@ -265,8 +301,10 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
     chrome = isFull ? 0 : k;
   } else if (isFull) {
     scale = push;
-  } else if (isCard && item.glass) {
-    scale = interpolate(enter, [0, 1], [GLASS_POP, 1]);
+  } else if (cutout) {
+    scale = interpolate(framesIn, [0, cutIn], [CARD_POP, 1], { ...clamp, easing: SETTLE });
+    shiftY =
+      -height * CUTOUT_FLOAT * Math.sin((2 * Math.PI * framesIn * 1000) / (fps * CUTOUT_FLOAT_MS));
   } else if (isCard) {
     scale = interpolate(enter, [0, 1], [CARD_POP, 1]) + bump;
     shiftY = interpolate(enter, [0, 1], [height * CARD_RISE, 0]);
@@ -277,10 +315,7 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
     scale = interpolate(enter, [0, 1], [INSET_POP, 1]) + bump;
   }
 
-  const glass = isCard && item.glass === true;
-  const border = glass
-    ? Math.max(2, Math.round(height * 0.0016))
-    : preset.panel.border_width * 2 * chrome;
+  const border = cutout ? 0 : preset.panel.border_width * 2 * chrome;
 
   /**
    * Ken Burns (М3): картинка едет всю свою жизнь, от появления до ухода.
@@ -303,7 +338,9 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
   });
   const kbScale = 1 + animNum(preset.animation, "kb_scale", 0.04) * p;
   const kbRatio = animNum(preset.animation, "kb_shift_ratio", 0.012);
-  const kbShift = (item.kb_dir ?? 1) * rest.height * kbRatio * p;
+  // Вырезку вместо проезда качает парение (`shiftY`): два сдвига разом — это
+  // дрожь, а не полёт.
+  const kbShift = cutout ? 0 : (item.kb_dir ?? 1) * rest.height * kbRatio * p;
 
   // Скругление карточки растёт с её размером: радиус пресета подобран под
   // плашку субтитра, а на карточке в 80 % ширины он читается как прямой угол.
@@ -316,7 +353,7 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
           style={{
             position: "absolute",
             inset: 0,
-            opacity: appear * leave,
+            opacity: veiled * leave,
             backdropFilter: `blur(${Math.round(height * BACKDROP_BLUR)}px) brightness(${BACKDROP_BRIGHTNESS})`,
           }}
         />
@@ -328,15 +365,15 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
           top: rest.y,
           width: rest.width,
           height: rest.height,
-          opacity: appear * leave,
+          opacity: shown * leave,
           transform: `translate(${shiftX}px, ${shiftY}px) scale(${scale})`,
-          borderRadius: radius * chrome,
-          overflow: "hidden",
-          boxShadow: glass
+          borderRadius: cutout ? 0 : radius * chrome,
+          // Вырезку бокс не обрезает: тень предмета ложится за его пределы.
+          overflow: cutout ? "visible" : "hidden",
+          boxShadow: cutout
             ? undefined
             : `0 ${height * 0.012}px ${height * 0.03}px rgba(0,0,0,${0.45 * chrome})`,
-          background: glass ? `rgba(255,255,255,${GLASS_FILL})` : undefined,
-          border: `${border}px solid rgba(255,255,255,${glass ? GLASS_EDGE : 0.16 * chrome})`,
+          border: cutout ? undefined : `${border}px solid rgba(255,255,255,${0.16 * chrome})`,
           // Remotion инжектит `box-sizing` только в Player: без этого рамка
           // прибавлялась к размеру и прямоугольник расходился с посчитанным.
           boxSizing: "border-box",
@@ -401,16 +438,16 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
             <Img
               src={staticFile(item.asset)}
               style={
-                glass
+                cutout
                   ? {
-                      // Вырезка вписана целиком и с полями: рамка — стекло
-                      // вокруг предмета, а не кадрирование фотографии.
+                      // Вырезка вписана целиком: файл уже обрезан по контуру
+                      // (`broll.trim_cutout`), бокс — в его пропорции.
                       position: "absolute",
-                      left: "5%",
-                      top: "4%",
-                      width: "90%",
-                      height: "92%",
+                      inset: 0,
+                      width: "100%",
+                      height: "100%",
                       objectFit: "contain",
+                      filter: `drop-shadow(0 ${(height * 0.014).toFixed(1)}px ${(height * 0.02).toFixed(1)}px rgba(0,0,0,${CUTOUT_SHADOW}))`,
                     }
                   : {
                       position: "absolute",

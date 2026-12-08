@@ -90,7 +90,9 @@ def test_graphics_and_titles_go_to_the_browser_on_their_frames_only():
 BROLL_TSX = Path(__file__).resolve().parents[1] / "render" / "src" / "layers" / "Broll.tsx"
 
 
-@pytest.mark.parametrize("name", ["FADE_MS", "ENTER_MS", "BACKDROP_BLUR", "BACKDROP_BRIGHTNESS"])
+@pytest.mark.parametrize(
+    "name", ["FADE_MS", "ENTER_MS", "CUTOUT_BACKDROP_MS", "BACKDROP_BLUR", "BACKDROP_BRIGHTNESS"]
+)
 def test_backdrop_constants_match_the_browser(name):
     m = re.search(rf"const {name} = ([0-9.]+);", BROLL_TSX.read_text(encoding="utf-8"))
     assert m, name
@@ -137,6 +139,19 @@ def test_only_cards_get_a_backdrop():
         _card(asset=None),
     ]
     assert fr.card_backdrops(plan) == [fr.CardBackdrop(first=30, last=60, enter=18, fade=8)]
+
+
+def test_the_backdrop_under_a_cutout_comes_and_goes_in_a_fifth_of_a_second():
+    """Под вырезкой без фона кадр уходит в размытие за 0.2 с и так же
+    возвращается — как в образце конкурента; под фото в рамке — как раньше."""
+    plan = _plan()
+    plan.broll = [_card(1.0, 3.0, glass=True), _card(5.0, 7.0)]
+    cutout, framed = fr.card_backdrops(plan)
+    assert (cutout.enter, cutout.fade) == (6, 6)  # 200 мс при 30 fps
+    assert (framed.enter, framed.fade) == (18, 8)
+    assert cutout.opacity(30) == 0 and 0 < cutout.opacity(33) < 1
+    assert cutout.opacity(36) == pytest.approx(1) and cutout.opacity(84) == pytest.approx(1)
+    assert 0 < cutout.opacity(87) < 1 and cutout.opacity(90) == 0
 
 
 def test_the_backdrop_fades_in_and_out_like_the_card():

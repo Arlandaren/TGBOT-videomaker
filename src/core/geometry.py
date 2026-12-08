@@ -1198,8 +1198,13 @@ def broll_rect(
     aspect: float | None = None,
     positions: Iterable[str] | None = None,
     zones: Iterable[Rect] | None = None,
+    center: float | None = None,
 ) -> Rect:
     """Прямоугольник вставной картинки.
+
+    `center` — где по высоте кадра (доля) хочется видеть центр карточки; без
+    него карточка стоит посередине свободной полосы. Свободную полосу желание
+    не отменяет: карточка сдвигается к нему ВНУТРИ полосы.
 
     `aspect` — отношение ширины к высоте ИСТОЧНИКА. Карточка наследует его, а не
     остаётся квадратной: при квадрате `object-fit: cover` срезал у картинки 2:3
@@ -1249,7 +1254,10 @@ def broll_rect(
     margin = width * geometry.broll_margin_ratio
 
     if anchor in ("center", "card"):
-        return Rect((width - w) / 2, band_top + (band_h - h) / 2, w, h)
+        y = band_top + (band_h - h) / 2
+        if center is not None:
+            y = min(max(height * center - h / 2, band_top), band_bottom - h)
+        return Rect((width - w) / 2, y, w, h)
 
     top = anchor.startswith("top")
     left = anchor.endswith("left")

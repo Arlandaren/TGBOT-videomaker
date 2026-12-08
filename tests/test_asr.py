@@ -1110,3 +1110,114 @@ def test_text_goes_over_local_timings_when_whisper_api_is_gone(monkeypatch, tmp_
                                  language="ru", model_name="large-v3-turbo")
     assert got.backend == "faster_whisper"
     assert [w.text for w in got.words] == ["Привет,", "Cliply."]
+
+
+def test_a_squeezed_word_gets_its_time_back_from_the_bloated_preposition():
+    """Whisper в слитной речи отдаёт время слова стоящему перед ним предлогу:
+    «с» — 0.60 с, «Магой» — 0.06 (ролик владельца 06.12.2026). Главное слово
+    вставало на полсекунды позже звука. Конец сжатого слова верен — возвращаем
+    границу; порядок слов и внешние края пары не меняются."""
+    from src.core.edl import Word
+    from src.pipeline.asr import expected_duration, repair_squeezed_words
+
+    ws = [
+        Word(idx=0, text="нас", start=3.57, end=3.65),
+        Word(idx=1, text="с", start=3.65, end=4.25),
+        Word(idx=2, text="Магой", start=4.25, end=4.31),
+        Word(idx=3, text="отличная", start=4.31, end=4.87),
+    ]
+    assert repair_squeezed_words(ws) >= 1
+    assert ws[2].end == 4.31 and ws[3].start == 4.31
+    assert ws[2].end - ws[2].start >= 0.8 * expected_duration("Магой")
+    assert ws[1].end == ws[2].start and ws[1].end - ws[1].start <= 0.3
+    assert all(a.end <= b.start and a.start < a.end for a, b in zip(ws, ws[1:]))
+
+
+def test_a_squeezed_word_after_a_pause_grows_into_the_next_one_or_into_the_pause():
+    from src.core.edl import Word
+    from src.pipeline.asr import repair_squeezed_words
+
+    # «через» после паузы: начало верно, а время ушло следующему слову.
+    ws = [
+        Word(idx=0, text="недели,", start=45.9, end=46.24),
+        Word(idx=1, text="через", start=46.52, end=46.56),
+        Word(idx=2, text="2", start=46.56, end=46.96),
+    ]
+    repair_squeezed_words(ws)
+    assert ws[1].start == 46.52 and ws[1].end - ws[1].start >= 0.2 and ws[2].start == ws[1].end
+    # Соседям отдать нечего — слово растёт назад, в паузу, но не в чужое слово.
+    ws = [
+        Word(idx=0, text="начало,", start=29.42, end=29.98),
+        Word(idx=1, text="дальше", start=30.74, end=30.78),
+        Word(idx=2, text="будем", start=30.78, end=31.04),
+    ]
+    repair_squeezed_words(ws)
+    assert 29.98 <= ws[1].start < 30.5 and ws[1].end == 30.78
+
+
+def test_a_preposition_stretched_over_a_pause_moves_next_to_its_word():
+    """«с» на 2.7 секунды: в его окне пауза. Предлог произносится слитно со
+    своим словом — встаёт перед ним, а не висит на экране один."""
+    from src.core.edl import Word
+    from src.pipeline.asr import repair_squeezed_words
+
+    ws = [
+        Word(idx=0, text="полюбите", start=67.38, end=67.92),
+        Word(idx=1, text="с", start=67.92, end=70.66),
+        Word(idx=2, text="нами", start=70.66, end=70.80),
+        Word(idx=3, text="работать,", start=70.80, end=71.56),
+    ]
+    repair_squeezed_words(ws)
+    assert ws[1].start > 70.0 and ws[1].end == ws[2].start
+    assert ws[2].end - ws[2].start >= 0.2
+    # Местоимение с паузой после себя — не предлог, его не двигаем.
+    ws = [
+        Word(idx=0, text="мы", start=16.64, end=17.28),
+        Word(idx=1, text="поисках", start=17.28, end=17.62),
+    ]
+    assert repair_squeezed_words(ws) == 0
+
+
+def test_healthy_words_are_left_alone():
+    from src.core.edl import Word
+    from src.pipeline.asr import repair_squeezed_words
+
+    ws = [Word(idx=i, text=t, start=s, end=e) for i, (t, s, e) in enumerate([
+        ("Привет", 0.0, 0.4), ("я", 0.4, 0.5), ("в", 0.5, 0.58), ("Москве,", 0.58, 1.1),
+        ("а", 1.5, 1.6), ("ты", 1.6, 1.8),
+    ])]
+    before = [(w.start, w.end) for w in ws]
+    assert repair_squeezed_words(ws) == 0 and [(w.start, w.end) for w in ws] == before
+
+
+def test_speech_without_words_is_reported_and_short_noises_are_not():
+    """Детектор голоса слышит речь на любом языке, распознавание — на одном
+    (ролик владельца 07.12.2026: узбекский перед русским). Речь без единого
+    слова отдаётся режиссёру; смешок или вдох между словами — нет."""
+    from src.core.edl import Word
+    from src.pipeline.asr import UNHEARD_MIN, unheard_speech
+
+    words = [Word(idx=0, text="если", start=46.3, end=46.6),
+             Word(idx=1, text="что", start=46.7, end=47.0),
+             Word(idx=2, text="пас", start=50.0, end=50.4)]
+    spans = [(0.2, 20.0), (24.0, 47.1), (48.0, 49.0), (49.8, 57.0)]
+    got = unheard_speech(words, spans)
+    assert got[0] == (0.2, 20.0)
+    assert got[1][0] == 24.0 and got[1][1] == pytest.approx(46.05)  # до первого слова
+    assert got[2][0] == pytest.approx(50.65) and got[2][1] == 57.0  # речь после слов
+    assert len(got) == 3 and all(b - a >= UNHEARD_MIN for a, b in got)
+    assert unheard_speech(words, [(46.0, 47.3)]) == []  # всё распознано
+
+
+def test_a_broken_voice_detector_does_not_break_recognition(monkeypatch, tmp_path):
+    from src.pipeline import asr
+
+    def boom(_wav):
+        raise RuntimeError("нет модели")
+
+    monkeypatch.setattr(asr, "_speech_spans", boom)
+    assert asr.find_unheard_speech([], tmp_path / "a.wav") == []
+    monkeypatch.setattr(asr, "_speech_spans", lambda _wav: [(0.0, 9.0)])
+    assert asr.find_unheard_speech([], tmp_path / "a.wav") == [(0.0, 9.0)]
+    monkeypatch.setenv("KEEP_UNHEARD_SPEECH", "0")
+    assert asr.find_unheard_speech([], tmp_path / "a.wav") == []

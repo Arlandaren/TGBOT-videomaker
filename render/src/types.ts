@@ -223,6 +223,8 @@ export type Preset = {
     max_line_chars: number;
     line_height: number;
     align: "center" | "left";
+    /** Плотность мягкой тени слова: множитель к прозрачности слоёв; нет — 1. */
+    shadow_strength?: number;
     /**
      * Тихий регистр субтитра (STYLE_PLAN §1.4.1): числа, которыми рисуется блок
      * с `quiet: true`. Всё остальное в этой секции описывает ПЛАКАТ.

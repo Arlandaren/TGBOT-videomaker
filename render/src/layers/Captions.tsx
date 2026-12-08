@@ -485,11 +485,15 @@ const lookFor = (preset: Preset, bgLuma: number | null | undefined): Look => {
 const softShadow = (preset: Preset): string => {
   const s = preset.font.size;
   const c = preset.colors.shadow;
+  // Плотность тени темы (`caption.shadow_strength`): тонкому шрифту обычной
+  // мало. Те же числа — в `_shadows` (skia_layer.py).
+  const k = preset.caption.shadow_strength ?? 1;
+  const a = (alpha: number) => Math.min(1, alpha * k);
   return [
-    `0 0 ${Math.round(s * 0.07)}px ${rgba(c, 0.5)}`,
-    `0 ${Math.max(1, Math.round(s * 0.012))}px ${Math.round(s * 0.03)}px ${rgba(c, 0.55)}`,
-    `0 ${Math.round(s * 0.05)}px ${Math.round(s * 0.1)}px ${rgba(c, 0.42)}`,
-    `0 ${Math.round(s * 0.11)}px ${Math.round(s * 0.26)}px ${rgba(c, 0.3)}`,
+    `0 0 ${Math.round(s * 0.07)}px ${rgba(c, a(0.5))}`,
+    `0 ${Math.max(1, Math.round(s * 0.012))}px ${Math.round(s * 0.03)}px ${rgba(c, a(0.55))}`,
+    `0 ${Math.round(s * 0.05)}px ${Math.round(s * 0.1)}px ${rgba(c, a(0.42))}`,
+    `0 ${Math.round(s * 0.11)}px ${Math.round(s * 0.26)}px ${rgba(c, a(0.3))}`,
   ].join(", ");
 };
 

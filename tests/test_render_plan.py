@@ -2273,3 +2273,54 @@ def test_a_slow_reveal_starts_ahead_of_the_sound():
     # Окна блоков, которые считают до плана, сдвинуты так же.
     assert block_windows(edl, apply_cuts=False, cfg=cfg(), preset=spot)[0][0] == pytest.approx(
         led.blocks[0].start, abs=1e-3)
+
+
+def test_the_last_word_of_a_block_comes_early_when_speech_runs_on():
+    """Последнее слово блока в слитной речи видно, только пока звучит: следующий
+    блок встаёт сразу (ролик владельца 06.12.2026 — у 16 блоков из 34 меньше
+    0.4 с). Оно встаёт раньше звука, но не раньше предыдущего слова; перед
+    паузой блок достоит и так — там слово идёт по звуку."""
+    from src.core.render_plan import LAST_WORD_EARLY_MAX
+
+    words = [
+        Word(idx=0, text="раз", start=0.0, end=0.4),
+        Word(idx=1, text="два", start=0.4, end=0.9),
+        Word(idx=2, text="три", start=0.9, end=1.1),   # короткое, дальше речь без паузы
+        Word(idx=3, text="четыре", start=1.1, end=1.6),
+        Word(idx=4, text="пять", start=1.6, end=1.8),  # короткое, но дальше тишина
+    ]
+    edl = sample_edl(
+        words=words, source_duration=4.0,
+        cuts=[Cut(src_in=0.0, src_out=4.0, reason="keep")],
+        captions=[
+            CaptionBlock(words=[CaptionWord(word_idx=i) for i in (0, 1, 2)]),
+            CaptionBlock(words=[CaptionWord(word_idx=i) for i in (3, 4)]),
+        ],
+    )
+    plan = build_plan(edl, "v.mp4", apply_cuts=True, cfg=cfg())
+    lead = plan.blocks[0].words[0].start - 0.0  # опережение темы, одно на все слова
+    first, second = plan.blocks
+    # Слово перед последним тоже подтягивается: хвост встаёт лесенкой, не разом.
+    assert 0.0 <= (0.4 + lead) - first.words[1].start <= LAST_WORD_EARLY_MAX + 0.001
+    assert first.words[1].start > first.words[0].start
+    early = (0.9 + lead) - first.words[2].start
+    assert 0.1 <= early <= LAST_WORD_EARLY_MAX + 0.001
+    assert first.words[2].start > first.words[1].start
+    assert second.words[1].start == pytest.approx(1.6 + lead, abs=0.002)
+
+
+def test_the_default_theme_has_a_denser_shadow_under_its_thin_lines():
+    """Тонкая белая строка Spotlight терялась на сером и светлом (06.12.2026).
+    Плотность тени — число темы, оба рендерера множат на него слои одинаково."""
+    from src.pipeline import skia_layer
+
+    spot = load_preset("spotlight")
+    assert spot.caption.shadow_strength > 1.5
+    assert load_preset("glass").caption.shadow_strength == 1.0
+    usual = skia_layer._shadows(load_preset("glass").model_dump())
+    dense = skia_layer._shadows({**load_preset("glass").model_dump(),
+                                 "caption": {"shadow_strength": 2.0}})
+    assert [d[:3] for d in dense] == [u[:3] for u in usual], "геометрия тени не меняется"
+    assert all(d[3] == pytest.approx(min(1.0, 2.0 * u[3])) for d, u in zip(dense, usual))
+    ts = (Path(__file__).resolve().parents[1] / "render/src/layers/Captions.tsx").read_text(encoding="utf-8")
+    assert "shadow_strength" in ts

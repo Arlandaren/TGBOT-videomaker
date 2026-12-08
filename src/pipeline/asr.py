@@ -36,6 +36,7 @@ import unicodedata
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any, Literal
 
 import numpy as np
@@ -462,6 +463,151 @@ def snap_word_onsets(words: list[Word], wav: Path) -> int:
         w.start = round(at, 3)
         changed += 1
     return changed
+
+
+# ------------------------------------------------------------------ сжатые слова
+
+# Whisper (и API, и локальный) в слитной речи систематически отдаёт время слова
+# стоящему перед ним предлогу: «с» звучит 0.60 с, а «Магой» за ним — 0.06;
+# «в» — 0.36, «таком» — 0.04; «с» — 2.74, «нами» — 0.14 (ролик владельца
+# 06.12.2026, 12 таких пар на 160 слов). Субтитр проявляет слово по его метке —
+# главное слово фразы вставало на полсекунды позже звука и тут же уходило.
+# Энергия здесь не помощник: речь слитная, границы слов в огибающей не видно.
+# Поэтому мерило — сколько слово ДОЛЖНО звучать по числу букв: сжатое слово
+# забирает недостающее у раздутого соседа, а предлог, растянутый на секунды,
+# встаёт вплотную к своему слову (он проклитика и отдельно не произносится).
+_SPEECH_BASE = 0.06  # с на слово: смычка, пауза между словами
+_SPEECH_PER_LETTER = 0.065  # с на букву: ~15 букв в секунду, обычная речь
+_SQUEEZED_SHARE = 0.5  # короче этой доли ожидаемого — слово сжато
+_SQUEEZED_MAX = 0.16  # и короче этого: скороговорку длинного слова не трогаем
+_TOUCH = 0.05  # слова «вплотную»: между ними нет паузы
+_KEEP_SHARE = 0.8  # столько от ожидаемого сосед оставляет себе
+# Служебные слова, которые произносятся слитно со следующим и сами не тянутся.
+# Местоимения («мы», «я») сюда не входят: их говорят и отдельно, с паузой после.
+_PROCLITICS = frozenset(
+    "в во с со к ко у о об и а на по за от из до не ни но да для при про над под без".split()
+)
+_PROCLITIC_STRETCH = 0.3  # предлог длиннее — в его окне сидит пауза
+_PROCLITIC_ROOM = 1.5  # столько ожидаемых длительностей ему остаётся
+
+
+def expected_duration(text: str) -> float:
+    """Сколько слово звучит в обычной речи, с. Цифра читается словом (≈3 буквы)."""
+    letters = sum(3 if ch.isdigit() else 1 for ch in text if ch.isalnum())
+    return min(0.9, _SPEECH_BASE + _SPEECH_PER_LETTER * max(1, letters))
+
+
+def repair_squeezed_words(words: list[Word]) -> int:
+    """Вернуть сжатым словам их время. Правит список на месте, порядок не меняет.
+
+    Возвращает число передвинутых границ.
+    """
+    changed = 0
+    for k, w in enumerate(words):
+        want = expected_duration(w.text)
+        short = want - (w.end - w.start)
+        if (w.end - w.start) >= min(_SQUEEZED_MAX, _SQUEEZED_SHARE * want):
+            continue
+        prev = words[k - 1] if k else None
+        nxt = words[k + 1] if k + 1 < len(words) else None
+        if prev is not None and w.start - prev.end < _TOUCH:
+            # Конец сжатого слова верен (с него начинается следующее), граница
+            # с предыдущим уехала вправо — возвращаем её.
+            spare = (prev.end - prev.start) - max(_TRIM_MIN_WORD, _KEEP_SHARE * expected_duration(prev.text))
+            take = min(short, spare)
+            if take >= _SNAP_MIN:
+                cut = round(w.start - take, 3)
+                prev.end, w.start = min(prev.end, cut), cut
+                changed += 1
+                continue
+        if nxt is not None and nxt.start - w.end < _TOUCH:
+            # Слово после паузы: его начало верно, а конец отдан следующему.
+            spare = (nxt.end - nxt.start) - max(_TRIM_MIN_WORD, _KEEP_SHARE * expected_duration(nxt.text))
+            take = min(short, spare)
+            if take >= _SNAP_MIN:
+                cut = round(w.end + take, 3)
+                w.end, nxt.start = cut, max(nxt.start, cut)
+                changed += 1
+                continue
+        if prev is not None:
+            # Соседям отдать нечего — слово растёт назад, в паузу перед собой.
+            room = w.start - prev.end
+            take = min(short, room)
+            if take >= _SNAP_MIN:
+                w.start = round(w.start - take, 3)
+                changed += 1
+    for k, w in enumerate(words[:-1]):
+        # Предлог, растянутый на паузу, встаёт к слову, к которому он относится.
+        nxt = words[k + 1]
+        if (
+            w.text.strip().lower() in _PROCLITICS
+            and w.end - w.start > _PROCLITIC_STRETCH
+            and nxt.start - w.end < _TOUCH
+        ):
+            start = round(w.end - _PROCLITIC_ROOM * expected_duration(w.text), 3)
+            if start - w.start >= _SNAP_MIN:
+                w.start = start
+                changed += 1
+    return changed
+
+
+# ------------------------------------------------------------------ неуслышанная речь
+
+# Whisper слушает запись на ОДНОМ языке. Ролик владельца 07.12.2026 (58 с):
+# 46 секунд узбекской речи, потом 12 русской — слова вышли только у русского
+# хвоста, и монтаж вырезал первые 38.6 с как «тишину». Тишина там, где не
+# говорят, а не там, где распознавание не поняло: детектор голоса (Silero из
+# faster-whisper, локальный и бесплатный) языка не знает и слышит речь любую.
+# Куски речи без единого слова уходят режиссёру как неприкосновенные
+# (`director.keep_unheard_speech`).
+UNHEARD_MIN = 2.0  # короче — мычание, смех, вдох: их резать можно, как раньше
+UNHEARD_WORD_PAD = 0.25  # край слова неточен — речь у самого слова «услышана»
+_UNHEARD_JOIN_MS = 500  # пауза короче — та же реплика
+
+
+def _speech_spans(wav: Path) -> list[tuple[float, float]]:
+    """Отрезки речи по детектору голоса, секунды."""
+    from faster_whisper.audio import decode_audio
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    audio = decode_audio(str(wav), sampling_rate=16000)
+    stamps = get_speech_timestamps(
+        audio, VadOptions(min_silence_duration_ms=_UNHEARD_JOIN_MS, speech_pad_ms=100)
+    )
+    return [(float(s["start"]) / 16000, float(s["end"]) / 16000) for s in stamps]
+
+
+def unheard_speech(
+    words: Sequence[Word], spans: Sequence[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """Отрезки речи, в которых распознавание не дало ни одного слова."""
+    taken = sorted((w.start - UNHEARD_WORD_PAD, w.end + UNHEARD_WORD_PAD) for w in words)
+    out: list[tuple[float, float]] = []
+    for start, end in spans:
+        cursor = start
+        for a, b in taken:
+            if b <= cursor:
+                continue
+            if a >= end:
+                break
+            if a - cursor >= UNHEARD_MIN:
+                out.append((round(cursor, 3), round(a, 3)))
+            cursor = max(cursor, b)
+        if end - cursor >= UNHEARD_MIN:
+            out.append((round(cursor, 3), round(end, 3)))
+    return out
+
+
+def find_unheard_speech(words: Sequence[Word], wav: Path) -> list[tuple[float, float]]:
+    """То же по файлу. Любой сбой детектора — пустой список: монтаж как раньше."""
+    if os.environ.get("KEEP_UNHEARD_SPEECH", "1") == "0":
+        return []
+    try:
+        return unheard_speech(words, _speech_spans(wav))
+    except Exception as e:  # noqa: BLE001 — защита не должна ронять распознавание
+        log.warning("детектор голоса не справился (%s: %s) — неуслышанная речь не ищется",
+                    type(e).__name__, e)
+        return []
 
 
 # ------------------------------------------------------------------ язык и галлюцинации
@@ -1370,12 +1516,21 @@ def transcribe(
             result.meta["trimmed_words"] = trimmed
             if trimmed:
                 log.info("обрезано тишины на краях слов: %d слов из %d", trimmed, len(result.words))
+        squeezed = repair_squeezed_words(result.words)
+        result.meta["squeezed_words"] = squeezed
+        if squeezed:
+            log.info("сжатым словам возвращено время: %d границ из %d слов", squeezed, len(result.words))
         if settings.asr_snap_word_onsets:
             snapped = snap_word_onsets(result.words, wav)
             result.meta["snapped_words"] = snapped
             if snapped:
                 log.info("начало слова поставлено на начало звука: %d слов из %d",
                          snapped, len(result.words))
+        unheard = find_unheard_speech(result.words, wav)
+        result.meta["unheard_speech"] = [list(span) for span in unheard]
+        if unheard:
+            log.info("речь без слов (другой язык или неразборчиво): %d кусков, %.1f с — монтаж их не режет",
+                     len(unheard), sum(b - a for a, b in unheard))
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)

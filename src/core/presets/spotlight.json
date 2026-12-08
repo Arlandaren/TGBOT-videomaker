@@ -49,7 +49,8 @@
     "max_lines": 3,
     "min_word_scale": 0.45,
     "fill_max_scale": 1.25,
-    "pinned": true
+    "pinned": true,
+    "shadow_strength": 1.9
   },
   "geometry": {
     "max_line_width_ratio": 0.8
@@ -68,8 +69,8 @@
     "pop_scale": 1.0,
     "pop_ms": 260,
     "block_in_ms": 300,
-    "block_out_ms": 280,
-    "block_gap_ms": 100,
+    "block_out_ms": 200,
+    "block_gap_ms": 60,
     "block_in_zoom": 0.0,
     "block_shift_px": 12,
     "block_leave_px": 28,

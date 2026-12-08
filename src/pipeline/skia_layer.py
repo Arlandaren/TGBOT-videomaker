@@ -861,11 +861,13 @@ def _color4(hex_color: str, alpha: float = 1.0) -> Any:
 def _shadows(preset: dict[str, Any]) -> list[tuple[float, float, float, float]]:
     """`softShadow`: (сдвиг x, сдвиг y, радиус размытия CSS, альфа), сверху вниз."""
     s = float(preset["font"]["size"])
+    # Плотность тени темы (`caption.shadow_strength`) — как в `softShadow`.
+    k = float((preset.get("caption") or {}).get("shadow_strength") or 1.0)
     return [
-        (0, 0, _js_round(s * 0.07), 0.5),
-        (0, max(1, _js_round(s * 0.012)), _js_round(s * 0.03), 0.55),
-        (0, _js_round(s * 0.05), _js_round(s * 0.1), 0.42),
-        (0, _js_round(s * 0.11), _js_round(s * 0.26), 0.3),
+        (0, 0, _js_round(s * 0.07), min(1.0, 0.5 * k)),
+        (0, max(1, _js_round(s * 0.012)), _js_round(s * 0.03), min(1.0, 0.55 * k)),
+        (0, _js_round(s * 0.05), _js_round(s * 0.1), min(1.0, 0.42 * k)),
+        (0, _js_round(s * 0.11), _js_round(s * 0.26), min(1.0, 0.3 * k)),
     ]
 
 

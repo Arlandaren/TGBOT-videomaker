@@ -383,6 +383,52 @@ def build_cuts(
     return cuts
 
 
+# Речь, которую распознавание не поняло (`asr.find_unheard_speech`): слов в ней
+# нет, и `build_cuts` видит на её месте тишину. Ролик владельца 07.12.2026 —
+# 46 с узбекской речи перед русской — выходил без первых 38.6 с. Такой кусок
+# возвращается в монтаж целиком, без субтитров: вырезать человека на полуслове
+# хуже, чем показать его без подписи.
+UNHEARD_SNAP = 0.4  # край куска ближе этого к краю реза — рез не дробится
+
+
+def keep_unheard_speech(edl: EDL, spans: Iterable[Sequence[float]] | None) -> float:
+    """Вернуть в монтаж вырезанные куски с речью без слов. Отдаёт, сколько секунд."""
+    speech = sorted((float(a), float(b)) for a, b in spans or () if float(b) > float(a))
+    if not speech:
+        return 0.0
+    # Слово, выброшенное нарочно (заминка, запинка), остаётся вырезанным: кусок
+    # возвращается только там, где слов нет вовсе.
+    mids = [w.mid for w in edl.words]
+    cuts: list[Cut] = []
+    back = 0.0
+    for cut in edl.cuts:
+        if cut.kept:
+            cuts.append(cut)
+            continue
+        cursor = cut.src_in
+        for a, b in speech:
+            a, b = max(a, cut.src_in), min(b, cut.src_out)
+            if a - cut.src_in < UNHEARD_SNAP:
+                a = cut.src_in
+            if cut.src_out - b < UNHEARD_SNAP:
+                b = cut.src_out
+            a = max(a, cursor)
+            if b - a < EPS or any(a <= m <= b for m in mids):
+                continue
+            if a - cursor > EPS:
+                cuts.append(Cut(src_in=round(cursor, 3), src_out=round(a, 3), reason=cut.reason))
+            cuts.append(Cut(src_in=round(a, 3), src_out=round(b, 3), reason="keep"))
+            back += b - a
+            cursor = b
+        if cut.src_out - cursor > EPS:
+            cuts.append(Cut(src_in=round(cursor, 3), src_out=round(cut.src_out, 3), reason=cut.reason))
+    if back:
+        edl.cuts = cuts
+        assign_framing(edl.cuts)
+        log.info("речь без слов возвращена в монтаж: %.1f с", back)
+    return back
+
+
 # --------------------------------------------------------------------------- блоки
 
 
@@ -1007,8 +1053,31 @@ STEADY_SIZE = "m"
 # блоков на живых листах; с порогом 1 с — 4 %). Паузы длиннее `cut_max_gap`
 # вырезаются из ролика вовсе.
 STEADY_GAP = 1.0
-# На сколько слов рез может уйти от ровного деления к границе фразы.
-STEADY_SHIFT = 2
+# Цена нарезки связной речи на блоки (`steady_captions`): чем меньше сумма, тем
+# лучше читается ролик без звука. Блок обязан быть фразой: точка посреди блока
+# («с нами. Это только начало,») склеивает две мысли в одну строку, а блок,
+# оборванный на предлоге («и дальше уже будем с»), оставляет читателя без слова,
+# к которому предлог относится (ролик владельца 06.12.2026).
+STEADY_COST_BLOCK = 1.0  # каждый блок: меньше блоков — меньше мельканий
+STEADY_COST_SENTENCE_INSIDE = 6.0  # конец предложения не на краю блока
+STEADY_COST_CUT_COMMA = 0.5  # рез после запятой
+STEADY_COST_CUT_MID = 2.5  # рез посреди оборота
+STEADY_COST_CUT_LINK = 1.2  # рез перед союзом: «…стричь | и просто двигаться»
+STEADY_LINKS = frozenset(
+    "и а но или что чтобы который которая которые которое потому поэтому если когда где".split()
+)
+STEADY_COST_HANGING = 3.0  # блок кончается предлогом или союзом
+STEADY_COST_ORPHAN = 3.0  # блок из одного слова посреди фразы
+STEADY_COST_SHORT = 0.4  # блок из двух слов: читается, но мелькает
+STEADY_COST_TAIL = 1.5  # блок начинается хвостом прошлой фразы: «будет, только газ…»
+STEADY_COST_PAUSE_INSIDE = 2.0  # заметная пауза посреди блока
+# Пауза, после которой рез естествен и без запятой: человек сам сделал остановку.
+STEADY_BREATH = 0.3
+# Служебные слова, на которых блок не обрывают: они относятся к следующему.
+STEADY_HANGING = frozenset(
+    "в во с со к ко у о об и а на по за от из до не ни но да для при про над под без "
+    "что чтобы как если или то же ли бы".split()
+)
 # Запятая и её родня: рез после них лучше, чем посреди оборота.
 STEADY_SOFT_MARKS = (",", ";", ":", "—", "–")
 
@@ -1043,47 +1112,79 @@ def steady_captions(edl: EDL, *, cfg: Settings | None = None) -> EDL:
         else:
             runs.append([item])
 
+    punctuated = any(SENTENCE_END.search(w.text.rstrip()) for w in edl.words)
+
     def rank(run: list[tuple[CaptionWord, int]], c: int) -> int:
         """Насколько хорош рез перед словом `c`: 0 — после конца предложения."""
         before = by_idx[run[c - 1][0].word_idx].text.rstrip()
-        # Whisper API отдаёт слова без знаков: конец предложения там виден
-        # только по заглавной букве следующего слова.
-        if SENTENCE_END.search(before) or by_idx[run[c][0].word_idx].text.lstrip()[:1].isupper():
+        if SENTENCE_END.search(before):
             return 0
-        if before.endswith(STEADY_SOFT_MARKS) or run[c - 1][1] != run[c][1]:
+        # Whisper API отдаёт слова без знаков: конец предложения там виден
+        # только по заглавной букве следующего слова. В транскрипте со знаками
+        # заглавная посреди фразы — имя («у нас с Магой»), а не начало.
+        if not punctuated and by_idx[run[c][0].word_idx].text.lstrip()[:1].isupper():
+            return 0
+        if before.endswith(STEADY_SOFT_MARKS):
             return 1
         return 2
-
-    def chunks(run: list[tuple[CaptionWord, int]], parts: int) -> list[list[tuple[CaptionWord, int]]]:
-        n = len(run)
-        cuts = [0]
-        for k in range(1, parts):
-            ideal = round(k * n / parts)
-            options = [
-                (rank(run, c), abs(c - ideal), c)
-                for c in range(ideal - STEADY_SHIFT, ideal + STEADY_SHIFT + 1)
-                if cuts[-1] < c < n
-                and c - cuts[-1] <= STEADY_MAX_WORDS
-                and n - c <= (parts - k) * STEADY_MAX_WORDS
-            ]
-            cuts.append(min(options)[2] if options else max(cuts[-1] + 1, min(ideal, n - 1)))
-        cuts.append(n)
-        return [run[a:b] for a, b in zip(cuts, cuts[1:]) if b > a]
 
     def chars(chunk: list[tuple[CaptionWord, int]]) -> int:
         return sum(len(by_idx[cw.word_idx].text) + 1 for cw, _ in chunk) - 1
 
+    def chunks(run: list[tuple[CaptionWord, int]]) -> list[list[tuple[CaptionWord, int]]]:
+        """Самая дешёвая нарезка куска речи на блоки (цены — `STEADY_COST_*`)."""
+        n = len(run)
+        ranks = [0] + [rank(run, c) for c in range(1, n)] + [0]
+
+        def bare(i: int) -> str:
+            return by_idx[run[i][0].word_idx].text.strip().strip(".,!?…:;—–\"«»()").lower()
+
+        def pause(c: int) -> float:
+            """Пауза перед словом `c` куска, с."""
+            return by_idx[run[c][0].word_idx].start - by_idx[run[c - 1][0].word_idx].end
+
+        def block_cost(a: int, b: int) -> float | None:
+            size = b - a
+            if size > STEADY_MAX_WORDS or (size > 1 and chars(run[a:b]) > STEADY_MAX_CHARS):
+                return None
+            cost = STEADY_COST_BLOCK
+            cost += STEADY_COST_SENTENCE_INSIDE * sum(1 for c in range(a + 1, b) if ranks[c] == 0)
+            if b < n:
+                mid = STEADY_COST_CUT_LINK if bare(b) in STEADY_LINKS else STEADY_COST_CUT_MID
+                if pause(b) >= STEADY_BREATH:
+                    mid = STEADY_COST_CUT_COMMA
+                cost += (0.0, STEADY_COST_CUT_COMMA, mid)[ranks[b]]
+                if ranks[b] and bare(b - 1) in STEADY_HANGING:
+                    cost += STEADY_COST_HANGING
+            if size > 1 and ranks[a] == 2 and ranks[a + 1] < 2 and pause(a) < STEADY_BREATH:
+                cost += STEADY_COST_TAIL
+            cost += STEADY_COST_PAUSE_INSIDE * sum(
+                1 for c in range(a + 1, b) if pause(c) >= STEADY_BREATH
+            )
+            if size == 1 and n > 1:
+                # Слово-фраза («дружелюбных,») — полцены: оно читается само.
+                whole = ranks[a] < 2 and ranks[b] < 2
+                cost += STEADY_COST_ORPHAN / 3 if whole else STEADY_COST_ORPHAN
+            elif size == 2 and n > 2:
+                cost += STEADY_COST_SHORT
+            return cost
+
+        best: list[tuple[float, int]] = [(0.0, 0)] + [(math.inf, 0)] * n
+        for b in range(1, n + 1):
+            for a in range(max(0, b - STEADY_MAX_WORDS), b):
+                cost = block_cost(a, b)
+                if cost is not None and best[a][0] + cost < best[b][0]:
+                    best[b] = (best[a][0] + cost, a)
+        cuts = [n]
+        while cuts[-1] > 0:
+            cuts.append(best[cuts[-1]][1])
+        cuts.reverse()
+        return [run[a:b] for a, b in zip(cuts, cuts[1:])]
+
     out: list[CaptionBlock] = []
     panelled: set[int] = set()
     for run in runs:
-        parts = math.ceil(len(run) / STEADY_MAX_WORDS)
-        split = chunks(run, parts)
-        while parts < len(run) and any(
-            chars(c) > STEADY_MAX_CHARS or len(c) > STEADY_MAX_WORDS for c in split
-        ):
-            parts += 1
-            split = chunks(run, parts)
-        for chunk in split:
+        for chunk in chunks(run):
             owners = [bi for _, bi in chunk]
             src_i = max(dict.fromkeys(owners), key=owners.count)
             src = edl.captions[src_i]

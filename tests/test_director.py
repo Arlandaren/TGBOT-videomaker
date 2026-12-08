@@ -714,3 +714,43 @@ def test_a_plan_without_the_panel_field_means_no_panel():
     plan = {"hook_end_word": None, "drop_words": [], "blocks": [{"words": [0, 1, 2]}]}
     edl = edl_from_plan(ws, 2.0, plan, cfg=cfg())
     assert [b.panel for b in edl.captions] == [False]
+
+
+# ------------------------------------------------------------------ речь без слов
+
+
+def test_speech_nobody_recognised_is_not_cut_as_silence():
+    """Ролик владельца 07.12.2026: 46 с узбекской речи, потом русская. Слова
+    вышли только у русского хвоста, и первые 38.6 с ушли как «тишина». Речь,
+    которую слышит детектор голоса, возвращается в монтаж; настоящая тишина
+    между репликами остаётся вырезанной."""
+    from src.pipeline.director import keep_unheard_speech
+
+    ws = mk([("если", 46.3, 46.6), ("что", 46.7, 47.0), ("пас", 47.2, 47.6)])
+    edl = deterministic_edl(ws, 58.0, cfg=cfg(min_speech_ratio=0.0))
+    assert not any(c.kept and c.src_in < 40 for c in edl.cuts)
+
+    back = keep_unheard_speech(edl, [(0.2, 20.0), (24.0, 45.9)])
+    assert back == pytest.approx(41.9, abs=0.3)
+    assert validate_edl(edl) == []
+    kept = [(c.src_in, c.src_out) for c in edl.cuts if c.kept]
+    assert kept[0] == (0.0, 20.0)  # край ролика рядом — рез не дробится
+    assert any(a == 24.0 for a, _ in kept)
+    dropped = [(c.src_in, c.src_out) for c in edl.cuts if not c.kept]
+    assert (20.0, 24.0) in dropped  # пауза между репликами — по-прежнему рез
+    assert edl.timeline().duration == pytest.approx(41.9 + 1.7, abs=0.6)
+
+
+def test_a_word_dropped_on_purpose_stays_dropped():
+    """Заминку вырезают нарочно: детектор слышит в ней голос, но кусок со
+    словом внутри в монтаж не возвращается."""
+    from src.pipeline.director import keep_unheard_speech
+
+    ws = mk([("раз", 0.5, 0.9), ("ээээ", 1.2, 4.2), ("два", 4.5, 4.9)])
+    cuts = build_cuts(ws, 6.0, drop=[1], cfg=cfg())
+    edl = deterministic_edl(ws, 6.0, cut_pauses=False, cfg=cfg())
+    edl.cuts = cuts
+    before = [(c.src_in, c.src_out, c.reason) for c in edl.cuts]
+    assert keep_unheard_speech(edl, [(1.0, 4.4)]) == 0.0
+    assert [(c.src_in, c.src_out, c.reason) for c in edl.cuts] == before
+    assert keep_unheard_speech(edl, None) == 0.0

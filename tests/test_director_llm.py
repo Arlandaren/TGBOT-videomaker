@@ -445,3 +445,70 @@ async def test_a_fix_shifted_onto_the_neighbour_is_refused():
         heard("на", "всю", "пленку", "36"), [{"i": 1, "fix": "плёнку"}, {"i": 2, "fix": "36"}]
     )
     assert n == 0 and [w.text for w in out] == ["на", "всю", "пленку", "36"]
+
+
+def _phrase_edl(spec: list[tuple[str, float]]):
+    """Слова подряд: (текст, пауза перед словом)."""
+    from src.core.edl import EDL, CaptionBlock, CaptionWord, Cut
+
+    ws, t = [], 0.0
+    for i, (text, gap) in enumerate(spec):
+        t += gap
+        ws.append(Word(idx=i, text=text, start=round(t, 2), end=round(t + 0.3, 2)))
+        t += 0.3
+    return EDL(
+        source_duration=t + 1.0, words=ws,
+        cuts=[Cut(src_in=0.0, src_out=t + 1.0, reason="keep")],
+        captions=[
+            CaptionBlock(words=[CaptionWord(word_idx=i) for i in range(k, min(k + 3, len(ws)))])
+            for k in range(0, len(ws), 3)
+        ],
+    )
+
+
+def _phrases(edl) -> list[str]:
+    by = {w.idx: w.text for w in edl.words}
+    return [" ".join(by[cw.word_idx] for cw in b.words) for b in edl.captions]
+
+
+def test_a_block_is_a_phrase_not_two_halves_of_neighbours():
+    """Ролик владельца 06.12.2026, «чтобы без звука было читаемо»: блоки шли
+    «с нами. Это только начало,» и «и дальше уже будем с» — точка посреди блока
+    и предлог без своего слова. Блок обязан быть фразой."""
+    from src.pipeline.director import steady_captions
+
+    text = ("которые умеют отлично стричь, снимать контент и просто двигаться вместе с нами. "
+            "Это только начало, дальше будем развиваться, поэтому все, кто хотят к нам, "
+            "пишите в комментариях.")
+    edl = _phrase_edl([(w, 0.0) for w in text.split()])
+    steady_captions(edl, cfg=cfg())
+    got = _phrases(edl)
+    assert validate_edl(edl) == []
+    assert all(len(p.split()) <= 5 for p in got)
+    assert not any("." in p[:-1] for p in got), f"точка посреди блока: {got}"
+    hanging = {"с", "в", "к", "и", "на"}
+    assert not any(p.split()[-1].strip(".,").lower() in hanging for p in got), got
+    assert "Это только начало," in got
+
+
+def test_a_name_in_the_middle_of_a_phrase_does_not_start_a_block():
+    """Заглавная буква — начало предложения только в транскрипте без знаков.
+    Со знаками это имя: «у нас с | Магой отличная новость» рвало фразу."""
+    from src.pipeline.director import steady_captions
+
+    edl = _phrase_edl([(w, 0.0) for w in
+                       "всех приветствую, у нас с Магой отличная новость для вас, мы открываем барбершоп.".split()])
+    steady_captions(edl, cfg=cfg())
+    got = _phrases(edl)
+    assert not any(p.endswith(" с") for p in got), got
+    assert any("с Магой" in p for p in got), got
+
+
+def test_a_pause_is_a_place_to_cut_even_without_a_comma():
+    from src.pipeline.director import steady_captions
+
+    spec = [(w, 0.0) for w in "приедете на собеседование и дальше уже будем с вами общаться".split()]
+    spec[3] = ("и", 0.45)  # человек остановился перед «и»
+    edl = _phrase_edl(spec)
+    steady_captions(edl, cfg=cfg())
+    assert _phrases(edl)[0] == "приедете на собеседование"

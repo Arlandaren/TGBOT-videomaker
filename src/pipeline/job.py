@@ -40,7 +40,9 @@ from src.pipeline.audio_post import build_audio
 from src.pipeline.crop import autocrop, framing_spans
 from src.pipeline.fps import to_output_fps
 from src.pipeline.cut import apply_cuts
-from src.pipeline.director import clean_transcript, direct, make_metadata, voice_clip
+from src.pipeline.director import (
+    clean_transcript, direct, keep_unheard_speech, make_metadata, voice_clip,
+)
 from src.pipeline.lazy import load_lazy, media_info
 from src.pipeline.luma import measure_bg_luma
 from src.pipeline.music import music_spec, pick_music
@@ -329,6 +331,9 @@ async def process_video(
             stumbles=options.cut,
         )
         mark("direct", t)
+        # Речь на языке, которого распознавание не поняло, — не тишина: такие
+        # куски монтаж не режет (ролик владельца 07.12.2026, узбекский + русский).
+        keep_unheard_speech(edl, asr.meta.get("unheard_speech"))
         errors = validate_edl(edl)
         if errors:
             raise JobError("Не удалось собрать монтажный лист: " + "; ".join(errors[:3]), "edl_invalid")

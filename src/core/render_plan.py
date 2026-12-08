@@ -864,6 +864,20 @@ def caption_rhythm(
 REVEAL_LEAD_MAX = 0.12
 
 
+# Хвост блока в слитной речи видно ровно столько, сколько он звучит: следующий
+# блок встаёт на его место сразу, а уход блока съедает ещё четверть секунды.
+# На ролике владельца 06.12.2026 у 16 блоков из 34 последнее слово жило меньше
+# 0.4 с («вместе с нами» — «нами» два кадра): без звука его не прочитать.
+# Задержать следующий блок нельзя (субтитр не отстаёт от речи больше чем на
+# 0.1 с, `sub_hold`), поэтому хвостовые слова встают РАНЬШЕ своего звука:
+# опережение на четверть секунды глаз не замечает, а отставание замечает.
+LAST_WORD_STAND = 0.5  # столько последнее слово должно простоять до ухода блока
+LAST_WORD_STEP = 0.15  # и на столько раньше него — каждое слово перед ним
+LAST_WORD_EARLY_MAX = 0.25  # слово опережает звук не больше чем на столько
+LAST_WORD_AFTER_PREV = 0.1  # и встаёт не раньше, чем через столько после предыдущего
+LAST_WORD_PAUSE = 0.4  # дальше пауза такой длины — блок достоит и так
+
+
 def reveal_lead(preset: Any) -> float:
     """На сколько секунд раньше звука начинает проявляться слово темы."""
     ms = float(getattr(getattr(preset, "animation", None), "word_lead_ms", 0) or 0)
@@ -1227,6 +1241,10 @@ def build_plan(
         return chosen
 
     lead = reveal_lead(ps)
+    _anim = getattr(ps, "animation", None)
+    _gap = float(getattr(_anim, "block_gap_ms", 0) or 0)
+    # Тема с паузой между блоками гасит блок до его конца (`Captions.tsx`).
+    block_exit = (_gap + float(getattr(_anim, "block_out_ms", 0) or 0)) / 1000 if _gap > 0 else 0.0
 
     def spoken(block: Any) -> list[PlanWord]:
         """Слова блока на выходном таймлайне; вырезанные и неизвестные выпадают."""
@@ -1258,6 +1276,18 @@ def build_plan(
                     word_idx=cw.word_idx,
                 )
             )
+        if len(out) >= 2:
+            after = by_idx.get(out[-1].word_idx + 1)
+            follows = tl.word_window(after) if after is not None else None
+            if follows is not None and led(follows, lead)[0] - out[-1].end < LAST_WORD_PAUSE:
+                # Блок начинает уходить раньше, чем встаёт следующий.
+                leaves = led(follows, lead)[0] - block_exit
+                for back, word in enumerate(reversed(out[1:])):
+                    due = leaves - LAST_WORD_STAND - back * LAST_WORD_STEP
+                    if due < word.start:
+                        word.start = max(due, word.start - LAST_WORD_EARLY_MAX)
+                for prev, word in zip(out, out[1:]):
+                    word.start = round(min(word.end, max(word.start, prev.start + LAST_WORD_AFTER_PREV)), 3)
         return out
 
     def lay_list(run: Sequence[int]) -> list[PlanBlock] | None:

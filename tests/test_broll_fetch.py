@@ -120,23 +120,27 @@ def test_ken_burns_direction_alternates_and_never_random():
     assert [i.kb_dir for i in again] == [-1, 1]
 
 
-def test_fullscreen_card_lasts_exactly_one_second():
-    """Вставка закрывает кадр: владелец 04.12.2026 — «нужно 1 сек только».
+def test_fullscreen_card_lasts_long_enough_to_arrive_and_be_seen():
+    """Вставка закрывает кадр, но обязана успеть въехать и постоять.
 
-    Что бы ни попросила модель, полный кадр живёт секунду.
+    Секундная карточка (04-08.12.2026) мелькала: вход занимает 600 мс. Владелец
+    08.12.2026: «должно быть как было до этого, плавная анимация вставки». Что
+    бы ни попросила модель, полный кадр живёт 1.5-2 с.
     """
     short, long = sanitize_items(
         edl_for_broll(24),
         [raw(duration=0.8), raw(word_idx=12, duration=3.0)],
     )
-    assert FULLSCREEN_SECONDS == (1.0, 1.0)
-    assert short.duration == long.duration == 1.0
+    assert FULLSCREEN_SECONDS == (1.5, 2.0)
+    assert (short.duration, long.duration) == (1.5, 2.0)
 
 
 def test_cards_closer_than_the_window_are_thinned():
-    """Две вставки ближе 20 с — «кадр вырезается слишком часто»: остаётся первая."""
-    kept = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=8)])
+    """Две вставки ближе 12 с — «кадр вырезается слишком часто»: остаётся первая."""
+    kept = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=4)])
     assert [i.word_idx for i in kept] == [0]
+    spaced = sanitize_items(edl_for_broll(24), [raw(), raw(word_idx=8)])
+    assert [i.word_idx for i in spaced] == [0, 8], "через 16 с вторая вставка на месте"
 
 
 def test_flight_to_the_corner_gets_time_to_land():

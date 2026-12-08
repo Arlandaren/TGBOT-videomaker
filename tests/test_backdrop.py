@@ -49,10 +49,14 @@ def test_a_backdrop_without_a_description_is_hollow():
 
 def test_backdrops_are_counted_apart_from_ordinary_scenes():
     paper = Scene(layout="phone", word_from=1, word_to=5)
-    scenes = [behind(8, 12), paper, behind(20, 24), Scene(layout="phone", word_from=30, word_to=34), behind(40, 44)]
+    scenes = [
+        behind(8, 12), paper, behind(20, 24), Scene(layout="phone", word_from=30, word_to=34),
+        behind(40, 44), Scene(layout="phone", word_from=48, word_to=52),
+    ]
     kept = planner._few_scenes(scenes, 2)
-    assert [s.layout for s in kept] == ["backdrop", "phone", "backdrop"]
-    assert [s.layout for s in planner._few_scenes(scenes, 0)] == ["phone"]
+    # Обычных сцен — `TASTE_SCENE_MAX` (с 08.12.2026 две), смен фона — сколько разрешено.
+    assert [s.layout for s in kept] == ["backdrop", "phone", "backdrop", "phone"]
+    assert [s.layout for s in planner._few_scenes(scenes, 0)] == ["phone", "phone"]
 
 
 def test_the_cap_needs_a_key_matting_and_a_non_zero_setting(tmp_path):

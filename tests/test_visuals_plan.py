@@ -981,9 +981,10 @@ def test_rendered_prompt_names_every_sticker_and_every_limit_of_the_reel():
     assert "{{" not in system and "{{" not in user
     for key, emoji in sticker_index().items():
         assert f"`{key}` {emoji}" in system
-    # Мера расстановщика (`TASTE_*`), а не потолок правил: 28 с — это 4 элемента и сцена.
-    assert "Потолок элементов (`overlays`): 4" in user
-    assert "Потолок сцен (`scenes`): 1" in user
+    # Мера расстановщика (`TASTE_*`) с 08.12.2026: 28 с — это 7 элементов и две сцены.
+    assert "Потолок элементов (`overlays`): 7" in user
+    assert "Потолок сцен (`scenes`): 2" in user
+    assert f"не больше {planner.TASTE_DECOR_MAX} на ролик" in system
     assert "слова 44–47 — вставка" in user and "слова 31–34 — список" in user
 
 
@@ -991,7 +992,14 @@ def test_prompt_states_the_honesty_rule_and_forbids_timecodes():
     system = load_prompt(VISUALS_PROMPT).system.lower()
     assert "таймкод" in system and "индекс" in system
     assert "правило честности" in system
-    assert "нормальный ответ" in system, "пустой лист разрешён: лишний стикер хуже пустого места"
+    # Владелец, 08.12.2026: «стикеры куда то пропали, должно быть как было» —
+    # промпт снова просит плотность, а не «редкий акцент» и пустой лист.
+    assert "раз в 4-6 секунд" in system and "повод в каждой фразе" in system
+    assert "нормальный ответ" not in system and "редкий акцент" not in system
+    # Схема ответа уходит модели вместе с промптом и не должна ему перечить.
+    schema = json.dumps(planner.VISUALS_SCHEMA, ensure_ascii=False)
+    assert "нормальный ответ" not in schema and "Редкий приём" not in schema
+    assert "значок-дубль" in system, "от правки 04.12 осталось: дубль слова субтитра — не повод"
 
 
 def _prompt_example() -> tuple[EDL, dict[str, Any]]:
@@ -1029,6 +1037,9 @@ def test_the_example_in_the_prompt_obeys_the_rules_it_teaches():
     assert len(visuals.overlays) == len(answer["overlays"])
     assert len(visuals.scenes) == len(answer["scenes"]) == 1
     assert validate_visuals(edl, visuals) == []
+    # Пример укладывается и в меру расстановщика: его не пришлось бы прореживать.
+    assert planner.tasteful(visuals, edl) == visuals
+    assert "sticker" in {o.kind for o in visuals.overlays}, "пример показывает стикер, а не одни плашки"
     # И таблица примера выглядит ровно так, как её увидит модель.
     shown = load_prompt(VISUALS_PROMPT).system.split("## Пример", 1)[1].split("```", 2)[1]
     assert timed_words_table(edl) == shown.strip("\n")
@@ -1129,7 +1140,7 @@ async def test_the_call_uses_the_prompt_file_the_schema_and_the_words_table():
 
 
 def test_taste_thins_a_valid_sheet_numbers_first_decor_last():
-    """Мера: не чаще элемента на 8 с, входы не ближе 3 с, декора не больше двух."""
+    """Мера: не чаще элемента на 4.5 с, входы не ближе 2 с, декора не больше четырёх."""
     edl = story()
     full = sanitize_visuals(
         sheet(
@@ -1140,7 +1151,8 @@ def test_taste_thins_a_valid_sheet_numbers_first_decor_last():
     )
     got = planner.tasteful(full, edl)
     assert validate_visuals(edl, got) == []
-    assert len(full.overlays) > len(got.overlays) == planner.taste_cap(edl.timeline().duration) == 4
+    assert len(full.overlays) > len(got.overlays) == planner.taste_cap(edl.timeline().duration) == 7
+    assert {o.kind for o in got.overlays} == {"chip", "sticker", "decor"}, "стикеры и знаки на месте"
     assert [o.kind for o in got.overlays].count("chip") >= 3, "числа остаются первыми"
     assert [o.kind for o in got.overlays].count("decor") <= planner.TASTE_DECOR_MAX
     assert [o.seed for o in got.overlays] == list(range(len(got.overlays)))
@@ -1196,10 +1208,11 @@ async def test_answer_over_the_caps_is_trimmed_without_a_retry():
     assert report["from_llm"] is True
     assert validate_visuals(edl, got) == []
     assert len(answer["overlays"]) == 11
-    # Правила пропустили бы 7 элементов и 2 сцены; мера оставляет не больше 4 и одну.
+    # Мера с 08.12.2026 — не больше 7 элементов и двух сцен на 28 с.
     assert scene_cap(edl.timeline().duration) == 2
-    assert len(got.scenes) == planner.TASTE_SCENE_MAX == 1
-    assert 0 < len(got.overlays) <= planner.taste_cap(edl.timeline().duration) == 4
+    assert len(got.scenes) == planner.TASTE_SCENE_MAX == 2
+    assert 0 < len(got.overlays) <= planner.taste_cap(edl.timeline().duration) == 7
+    assert {"sticker", "decor"} <= {o.kind for o in got.overlays}, "стикер и знаки не срезаны"
     # Числа важнее стикеров: плашки вне сцен идут первыми.
     assert set(texts(got)) - {None} <= {"3 года", "11,5 млн", "21%"}
     assert [o.kind for o in got.overlays].count("chip") >= 2
@@ -1282,19 +1295,18 @@ async def test_an_answer_with_nothing_usable_is_retried_with_the_rule_errors():
     assert got == free(edl)
 
 
-async def test_an_empty_answer_is_filled_with_numbers_only():
-    """Пустой лист модели добирается ЧИСЛАМИ: ролик с ценами без плашек — провал.
+async def test_an_empty_answer_is_filled_by_the_free_placer():
+    """Пустой лист модели добирается расстановщиком: и числа, и стикеры.
 
     На проде модель после повтора сдалась пустым ответом, и ролик с ценами в
-    речи ушёл без единой плашки. Но стикеры и знаки по словарю поверх её «не
-    нужно» не ставятся: это и есть «ненужные стикеры» (владелец, 04.12.2026).
-    Повтора за пустой ответ нет.
+    речи ушёл без единой плашки. 04-08.12.2026 от словаря брались одни числа, и
+    ролик без чисел выходил голым — владелец: «стикеры куда то пропали, должно
+    быть как было». Повтора за пустой ответ нет.
     """
     llm = client_with({"overlays": [], "scenes": []})
     got = await plan_visuals(story(), llm=llm, cfg=flag())
-    assert got.overlays and {o.kind for o in got.overlays} == {"chip"}
-    assert set(texts(got)) <= set(texts(fallback_visuals(story())))
-    assert got.transitions == free(story()).transitions
+    assert got == free(story())
+    assert {"chip", "sticker"} <= {o.kind for o in got.overlays}
     assert len(llm.fake.calls) == 1
 
 
@@ -1303,7 +1315,7 @@ async def test_an_answer_lost_to_excess_only_is_not_retried():
     llm = client_with({"overlays": [], "scenes": [{"layout": "phone", "word_from": 50,
                                                   "word_to": 56}]})
     got = await plan_visuals(story(), llm=llm, cfg=flag())
-    assert {o.kind for o in got.overlays} == {"chip"} and len(llm.fake.calls) == 1
+    assert got.overlays == free(story()).overlays and len(llm.fake.calls) == 1
 
 
 async def test_an_unknown_sticker_drops_only_itself():

@@ -250,7 +250,7 @@ def test_a_slide_gets_a_swish_and_the_others_stay_silent():
             Transition(word_idx=40, kind="slide_right"),
         ]
     )
-    got = [(s.at_word_idx, s.name) for s in plan_sfx(edl, preset=load_preset("pulse"))]
+    got = [(s.at_word_idx, s.name) for s in plan_sfx(edl, preset=load_preset("pulse"), key_clicks=False)]
     assert got == [(10, SFX_SWISH), (40, SFX_SWISH)]
 
 

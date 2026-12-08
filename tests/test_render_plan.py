@@ -2177,6 +2177,41 @@ def test_block_windows_match_the_plan():
     assert block_windows(edl, cfg=cfg()) == pytest.approx(caps)
 
 
+@pytest.mark.parametrize("theme", ["glass", "spotlight", "pulse"])
+@pytest.mark.parametrize("gap", [0.5, 0.2])
+def test_word_reveals_match_the_plan(theme, gap):
+    """Появление слов до плана — то же, что в плане: по нему ставится щелчок
+    клавиши, и разойдись они, звук ушёл бы от слова в кадре. Речь слитная
+    (работает лесенка хвоста) и быстрая (блок ждёт, пока достоит предыдущий);
+    кусок в середине вырезан."""
+    from src.core.render_plan import word_reveals
+
+    words = [Word(idx=i, text=f"сл{i}", start=i * gap, end=i * gap + gap * 0.8)
+             for i in range(60)]
+    edl = EDL(
+        source_duration=60 * gap, words=words, preset=theme,
+        cuts=[Cut(src_in=0.0, src_out=20 * gap - 0.01, reason="keep"),
+              Cut(src_in=26 * gap - 0.01, src_out=60 * gap, reason="keep")],
+        captions=[CaptionBlock(words=[CaptionWord(word_idx=i + k) for k in range(3)], quiet=False)
+                  for i in range(0, 60, 3)],
+    )
+    ps = load_preset(theme)
+    plan = build_plan(edl, "in.mp4", preset=ps, cfg=cfg())
+    in_plan = {
+        w.word_idx: max(w.start, b.start)
+        for b in plan.blocks if not b.title_card
+        for line in b.lines for w in line
+    }
+    got = word_reveals(edl, preset=ps, cfg=cfg())
+    assert len(got) == len(edl.captions) and got[7] == []  # блок 21-23 вырезан целиком
+    before = {idx: at for block in got for idx, at in block}
+    assert before.keys() == in_plan.keys()
+    for idx, at in in_plan.items():
+        assert before[idx] == pytest.approx(at, abs=1e-3), idx
+    heard = {w.idx: edl.timeline().word_window(w) for w in words}
+    assert any(abs(before[i] - heard[i][0]) > 0.03 for i in before), "звук и показ совпали всюду"
+
+
 def test_blocks_of_the_split_part_sit_on_the_seam():
     """Пока кадр поделён, субтитр стоит на шве, плакатом и без привязки к
     голове; после раскрытия живёт по правилам темы."""

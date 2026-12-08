@@ -906,6 +906,40 @@ def led(window: tuple[float, float], lead: float) -> tuple[float, float]:
     return start, max(start, window[1] - lead)
 
 
+def block_exit_lead(preset: Any) -> float:
+    """На сколько секунд раньше своего конца блок темы начинает уходить.
+
+    Тема с паузой между блоками гасит блок до его конца (`Captions.tsx`).
+    """
+    anim = getattr(preset, "animation", None)
+    gap = float(getattr(anim, "block_gap_ms", 0) or 0)
+    return (gap + float(getattr(anim, "block_out_ms", 0) or 0)) / 1000 if gap > 0 else 0.0
+
+
+def stagger_tail(
+    starts: Sequence[float], ends: Sequence[float], follows: float | None, block_exit: float
+) -> list[float]:
+    """Времена входа слов блока с лесенкой хвоста (`LAST_WORD_*`).
+
+    `follows` — когда встаёт слово, идущее в речи сразу за блоком; `None` —
+    дальше тишина или вырезка, и блок достоит сам. Одна арифметика на план
+    (`build_plan`) и на всё, что считает появление слов до него
+    (`word_reveals`): щелчок клавиши обязан попасть в тот же кадр, что и слово.
+    """
+    out = list(starts)
+    if len(out) < 2 or follows is None or follows - ends[-1] >= LAST_WORD_PAUSE:
+        return out
+    # Блок начинает уходить раньше, чем встаёт следующий.
+    leaves = follows - block_exit
+    for back, i in enumerate(range(len(out) - 1, 0, -1)):
+        due = leaves - LAST_WORD_STAND - back * LAST_WORD_STEP
+        if due < out[i]:
+            out[i] = max(due, out[i] - LAST_WORD_EARLY_MAX)
+    for i in range(1, len(out)):
+        out[i] = round(min(ends[i], max(out[i], out[i - 1] + LAST_WORD_AFTER_PREV)), 3)
+    return out
+
+
 def held_start(start: float, speech_end: float, prev_end: float | None, cfg: Settings) -> float:
     """Начало блока с учётом того, что предыдущий обязан ДОСТОЯТЬ.
 
@@ -962,6 +996,55 @@ def block_windows(
     if out and tl.duration > 0:
         out[-1][1] = min(out[-1][1], tl.duration)
     return [(a, b) for a, b in out]
+
+
+def word_reveals(
+    edl: EDL, *, apply_cuts: bool = True, cfg: Settings | None = None,
+    preset: Preset | None = None,
+) -> list[list[tuple[int, float]]]:
+    """Когда каждое слово субтитра появляется в кадре: по списку на блок листа.
+
+    Элемент — `(word_idx, секунда ролика)`; у блока, вырезанного целиком, список
+    пуст. Нужна до плана, как и `block_windows`: звук сводится раньше, чем
+    собирается план, а щелчок клавиши (`audio_post.plan_sfx`) ставится на
+    появление слова, а не на его звук. Расходятся они в трёх местах, и все три
+    здесь повторены: опережение проявления (`reveal_lead`), лесенка хвостовых
+    слов (`stagger_tail`) и задержка блока, пока достаивает предыдущий
+    (`held_start`) — слова, сказанные до неё, встают вместе с блоком.
+
+    Одного отсюда не узнать: список, вставший стопкой плашек, план раскладывает
+    по своим правилам, а встанет ли он — решает раскладка. Его пункты считаются
+    здесь обычными блоками. Совпадение с планом держит
+    `test_word_reveals_match_the_plan`.
+    """
+    cfg = cfg or default_settings
+    tl = edl.timeline() if apply_cuts else Timeline([], edl.source_duration)
+    by_idx = {w.idx: w for w in edl.words}
+    ps = preset or load_preset(edl.preset)
+    lead = reveal_lead(ps)
+    block_exit = block_exit_lead(ps)
+    out: list[list[tuple[int, float]]] = []
+    prev_end: float | None = None
+    for block in edl.captions:
+        spans = [
+            (cw.word_idx, led(win, lead))
+            for cw in block.words
+            if cw.word_idx in by_idx and (win := tl.word_window(by_idx[cw.word_idx])) is not None
+        ]
+        if not spans:
+            out.append([])
+            continue
+        starts = [round(win[0], 3) for _, win in spans]
+        ends = [round(win[1], 3) for _, win in spans]
+        after = by_idx.get(spans[-1][0] + 1)
+        follows = tl.word_window(after) if after is not None else None
+        starts = stagger_tail(
+            starts, ends, led(follows, lead)[0] if follows is not None else None, block_exit
+        )
+        shown = round(held_start(starts[0], ends[-1], prev_end, cfg), 3)
+        out.append([(idx, max(start, shown)) for (idx, _), start in zip(spans, starts)])
+        prev_end = ends[-1]
+    return out
 
 
 @dataclass(slots=True)
@@ -1257,10 +1340,7 @@ def build_plan(
         return chosen
 
     lead = reveal_lead(ps)
-    _anim = getattr(ps, "animation", None)
-    _gap = float(getattr(_anim, "block_gap_ms", 0) or 0)
-    # Тема с паузой между блоками гасит блок до его конца (`Captions.tsx`).
-    block_exit = (_gap + float(getattr(_anim, "block_out_ms", 0) or 0)) / 1000 if _gap > 0 else 0.0
+    block_exit = block_exit_lead(ps)
 
     def spoken(block: Any) -> list[PlanWord]:
         """Слова блока на выходном таймлайне; вырезанные и неизвестные выпадают."""
@@ -1295,15 +1375,14 @@ def build_plan(
         if len(out) >= 2:
             after = by_idx.get(out[-1].word_idx + 1)
             follows = tl.word_window(after) if after is not None else None
-            if follows is not None and led(follows, lead)[0] - out[-1].end < LAST_WORD_PAUSE:
-                # Блок начинает уходить раньше, чем встаёт следующий.
-                leaves = led(follows, lead)[0] - block_exit
-                for back, word in enumerate(reversed(out[1:])):
-                    due = leaves - LAST_WORD_STAND - back * LAST_WORD_STEP
-                    if due < word.start:
-                        word.start = max(due, word.start - LAST_WORD_EARLY_MAX)
-                for prev, word in zip(out, out[1:]):
-                    word.start = round(min(word.end, max(word.start, prev.start + LAST_WORD_AFTER_PREV)), 3)
+            starts = stagger_tail(
+                [word.start for word in out],
+                [word.end for word in out],
+                led(follows, lead)[0] if follows is not None else None,
+                block_exit,
+            )
+            for word, start in zip(out, starts):
+                word.start = start
         return out
 
     def lay_list(run: Sequence[int]) -> list[PlanBlock] | None:

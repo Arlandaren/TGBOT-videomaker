@@ -11,7 +11,9 @@
 2. подложка из `assets/music/` (`preset.audio.music`), зациклённая под длину
    ролика, с фейдами `preset.audio.music_fade_s` на входе и выходе;
 3. дакинг подложки под голос через `sidechaincompress` на `preset.audio.duck_db`;
-4. `whoosh` на входе картинки и `swish` на резе с укрупнением — из `assets/sfx/`.
+4. `whoosh` на входе картинки и `swish` на резе с укрупнением — из `assets/sfx/`;
+5. щелчок клавиши на появлении слов субтитра (`KEY_CLICKS`) — все щелчки ролика
+   сводятся заранее в одну дорожку и подмешиваются одним входом.
 
 Результат кладётся в `RenderPlan.audio`; оба рендерера (Remotion и ASS) глушат
 звук видео и берут эту дорожку.
@@ -34,11 +36,14 @@ import math
 import os
 import re
 import tempfile
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from src.core.config import Settings, settings as default_settings
-from src.core.edl import EDL, Music, Sfx, Timeline, Word
+from src.core.edl import EDL, Emphasis, Music, Sfx, Timeline, Word, broll_window
 from src.core.preset import Preset, load_preset
 from src.core.proc import capture, ffmpeg
 from src.pipeline.audio import AUDIO_PASS_TIMEOUT, loudnorm_filter, measure_loudness
@@ -54,6 +59,9 @@ AFORMAT = f"aformat=sample_fmts=fltp:sample_rates={SAMPLE_RATE}:channel_layouts=
 SFX_WHOOSH = "whoosh"
 SFX_SWISH = "swish"
 SFX_TICK = "tick"
+# Щелчок клавиши: четыре варианта одного звука (чуть разная высота и длина),
+# чтобы подряд не звучал один и тот же сэмпл — ухо узнаёт повтор за три щелчка.
+SFX_KEYS = ("key1", "key2", "key3", "key4")
 MUSIC_SUFFIXES = (".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac")
 SFX_SUFFIXES = (".flac", ".wav", ".mp3", ".m4a", ".ogg")
 # Whoosh на входе картинки. Выключен по просьбе пользователя (03.12.2026: «убери
@@ -78,9 +86,33 @@ CAPTION_SFX_MIN_GAP_S = 1.5
 # ровно на атаке слога — худшее место с точки зрения разборчивости речи.
 CAPTION_SFX_LEAD_S = 0.04
 # Щелчок на каждом субтитре выключен по просьбе владельца (19.11.2026): нынешний
-# шумовой тик режет слух. Механизм цел — включается здесь, когда будет выбран
-# звук приятнее. Картинки (whoosh) и резы (swish) звучат как раньше.
+# шумовой тик режет слух. Звук приятнее пришёл 08.12.2026, и другим путём:
+# владелец показал ролики конкурента — «приятный звук местами, когда появляются
+# субтитры, будто механическая клавиатура кликает». Это щелчок клавиши
+# (`KEY_CLICKS` ниже): свой звук и своя расстановка — по словам, а не по блокам.
+# Шумовой тик остаётся выключенным, механизм его цел. Резы (swish) как раньше.
 CAPTION_TICKS = False
+
+# Щелчок клавиши на появлении слова субтитра (просьба владельца 08.12.2026, см.
+# выше). В разобранном образце он стоит на КАЖДОМ слове первого блока ролика и
+# блоков, идущих поверх картинки-вставки, а в остальных блоках одиночный — та же
+# расстановка и здесь (`_key_clicks`). Звук синтезирован своим кодом
+# (`SFX_PROFILES`), из чужого ролика не взято ни сэмпла.
+# Выключить только щелчки, не трогая остальные акценты: `KEY_CLICKS=0` в
+# окружении воркера (`key_clicks_enabled`) или константа здесь. Галочка
+# «звуковые эффекты» в задании снимает их вместе со всеми акцентами.
+KEY_CLICKS = True
+# Ближе этого два щелчка сливаются в стрекот: на быстрой речи и там, где блок
+# встаёт сразу с несколькими уже сказанными словами, лишние пропускаются.
+KEY_MIN_GAP_S = 0.07
+# Щелчок сидит ПОД голосом: он должен ощущаться, а не спорить с речью. Эффекты
+# нормированы на пик −3 dBFS, `sfx_gain_db` темы −6 — вместе с этой поправкой
+# пик щелчка выходит около −25 dBFS, на 20+ дБ ниже пиков голоса при −16 LUFS
+# (мерено на миксе: пик голоса −4.5 dBFS, щелчки от −26 до −24).
+KEY_TRIM_DB = 16.0
+# Щелчки чуть разной громкости (±столько дБ, от номера слова): ровная строчка
+# одинаковых ударов звучит как метроном, а не как клавиатура.
+KEY_GAIN_SPREAD_DB = 1.0
 
 # Дакинг. sidechaincompress не умеет «убавь ровно на N дБ»: он давит на
 # over_db * (1 - 1/ratio), где over_db — насколько ключ выше порога. Порог
@@ -150,7 +182,7 @@ class SfxProfile:
         return max(self.bands, key=lambda b: b.freq).peak
 
 
-SFX_PROFILES: dict[str, SfxProfile] = {
+SFX_NOISE_PROFILES: dict[str, SfxProfile] = {
     SFX_WHOOSH: SfxProfile(
         bands=(
             Band(320, 0.00, 0.26, 0.30),
@@ -181,6 +213,119 @@ SFX_PROFILES: dict[str, SfxProfile] = {
         seeds=(3761, 9043),
     ),
 }
+
+
+@dataclass(frozen=True, slots=True)
+class KeyProfile:
+    """Рецепт щелчка клавиши: низкий «ток» корпуса и короткий удар сверху.
+
+    Две части, как у настоящей клавиши. Удар — шум в двух полосах, 3-6 и
+    6-9.3 кГц, с подъёмом за миллисекунду и спадом за несколько: это и есть
+    «клик». Корпус — два затухающих тона в 150-400 Гц, которые звучат втрое
+    дольше и дают звуку тело; без них остаётся голый высокий тик, тот самый, что
+    «режет слух» (владелец, 19.11.2026). Между ними пусто намеренно: 500-3000 Гц
+    — форманты речи, щелчку там делать нечего. Выше 10 кГц пусто тоже — там
+    живёт шип, а не клавиша.
+
+    Считается numpy, а не шумом ffmpeg, как whoosh: у 30 мс узкополосного шума
+    доля полосы гуляет от зерна к зерну в разы (мерено: низ от 29 % до 77 %), а
+    здесь доли энергии задаются числом — `KEY_ENERGY`. Шум берётся из сырого
+    выхода PCG64 с зерном: он не меняется от версии numpy, и один и тот же
+    рецепт всегда даёт один и тот же файл.
+
+    `pitch` и `stretch` двигают высоту и длину варианта на несколько процентов.
+    """
+
+    pitch: float
+    stretch: float
+    # Зерно шума удара. Каналы одинаковые: щелчок слушают с динамика телефона,
+    # а в моно-сумме независимые шумы потеряли бы половину энергии и баланс
+    # съехал бы к корпусу. Зёрна отобраны так, чтобы при общем пике −3 dBFS
+    # варианты были равны и по энергии (в пределах 1 дБ).
+    seed: int
+
+    @property
+    def duration(self) -> float:
+        return round(KEY_LENGTH_S * self.stretch, 4)
+
+    @property
+    def peak_at(self) -> float:
+        """Момент удара внутри файла: вершина огибающей клика."""
+        return KEY_ATTACK_S
+
+
+KEY_LENGTH_S = 0.032  # весь щелчок; варианты — от 29 до 36 мс
+KEY_ATTACK_S = 0.001  # подъём удара: короче — треск, длиннее — уже не клик
+KEY_BODY_HZ = (215.0, 330.0)  # тоны корпуса
+KEY_BODY_ATTACK_S = 0.003
+KEY_BODY_DECAY_S = 0.008  # постоянная спада корпуса
+KEY_CLICK_BANDS = ((3000.0, 6000.0, 0.0035), (6000.0, 9300.0, 0.0025))  # от, до, спад
+KEY_BAND_EDGE_HZ = 400.0  # ширина плавного края полосы
+KEY_TOP_HZ = 9500.0  # выше не поднимается ни один вариант
+# Доли энергии: корпус, полоса 3-6 кГц, полоса 6-9.3 кГц. Пропорция образца
+# (22 : 28 : 38 при замере его щелчка), пересчитанная на эти три части.
+KEY_ENERGY = (0.25, 0.32, 0.43)
+
+SFX_PROFILES: dict[str, SfxProfile | KeyProfile] = {
+    **SFX_NOISE_PROFILES,
+    SFX_KEYS[0]: KeyProfile(1.00, 1.00, 1006),
+    SFX_KEYS[1]: KeyProfile(0.93, 1.12, 1027),
+    SFX_KEYS[2]: KeyProfile(1.06, 0.90, 1038),
+    SFX_KEYS[3]: KeyProfile(0.97, 1.05, 1067),
+}
+
+
+def _band_noise(n: int, seed: int, low: float, high: float) -> np.ndarray:
+    """`n` сэмплов шума в полосе `low`-`high` Гц с плавными краями."""
+    size = 1 << (max(n, 1) * 4 - 1).bit_length()  # с запасом: фильтр в частотах кольцевой
+    raw = np.random.PCG64(seed).random_raw(size)
+    white = (raw >> np.uint64(11)).astype(np.float64) / float(1 << 53) * 2.0 - 1.0
+    freqs = np.fft.rfftfreq(size, 1.0 / SAMPLE_RATE)
+    edge = KEY_BAND_EDGE_HZ
+    rise = np.clip((freqs - (low - edge)) / edge, 0.0, 1.0)
+    fall = np.clip(((high + edge) - freqs) / edge, 0.0, 1.0)
+    mask = np.sin(rise * np.pi / 2) ** 2 * np.sin(fall * np.pi / 2) ** 2
+    shaped = np.fft.irfft(np.fft.rfft(white) * mask, size)
+    start = (size - n) // 2
+    return shaped[start : start + n]
+
+
+def _key_samples(profile: KeyProfile) -> np.ndarray:
+    """Щелчок клавиши: float64, форма (сэмплы, 2), пик не нормирован."""
+    n = round(profile.duration * SAMPLE_RATE)
+    t = np.arange(n) / SAMPLE_RATE
+    out_fade = np.clip((profile.duration - t) / 0.004, 0.0, 1.0) ** 2  # в ноль к концу файла
+
+    def scaled(x: np.ndarray, share: float) -> np.ndarray:
+        energy = float(np.sum(x * x))
+        return x * math.sqrt(share / energy) if energy > 0 else x
+
+    attack = np.sin(np.clip(t / KEY_BODY_ATTACK_S, 0.0, 1.0) * np.pi / 2) ** 2
+    decay = np.exp(-t / (KEY_BODY_DECAY_S * profile.stretch))
+    body = sum(
+        np.sin(2 * np.pi * hz * profile.pitch * t) / (i + 1) for i, hz in enumerate(KEY_BODY_HZ)
+    )
+    body = scaled(body * attack * decay * out_fade, KEY_ENERGY[0])
+
+    rise = np.sin(np.clip(t / KEY_ATTACK_S, 0.0, 1.0) * np.pi / 2) ** 2
+    click = np.zeros(n)
+    for i, (low, high, tau) in enumerate(KEY_CLICK_BANDS):
+        low, high = low * profile.pitch, min(high * profile.pitch, KEY_TOP_HZ - KEY_BAND_EDGE_HZ)
+        fall = np.exp(-np.maximum(t - KEY_ATTACK_S, 0.0) / (tau * profile.stretch))
+        noise = _band_noise(n, profile.seed + i, low, high)
+        click += scaled(noise * rise * fall * out_fade, KEY_ENERGY[1 + i])
+    mono = body + click
+    return np.stack([mono, mono], axis=1)
+
+
+def _write_wav(path: Path, samples: np.ndarray) -> None:
+    """Стерео float (−1…1) → wav s16 на `SAMPLE_RATE`."""
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).round().astype("<i2")
+    with wave.open(str(path), "wb") as f:
+        f.setnchannels(pcm.shape[1])
+        f.setsampwidth(2)
+        f.setframerate(SAMPLE_RATE)
+        f.writeframes(pcm.tobytes())
 
 
 def _peak_dbfs(path: Path) -> float | None:
@@ -247,6 +392,9 @@ def _synth_channel(profile: SfxProfile, stream: int, out_label: str) -> list[str
 def synth_sfx(dst: str | Path, *, kind: str = SFX_WHOOSH, peak_dbfs: float = -3.0) -> Path:
     """Синтез эффекта: шум → полосы → огибающая → нормировка по пику.
 
+    Щелчок клавиши (`KeyProfile`) считается numpy, остальное — шумом ffmpeg;
+    нормировка и запись у них общие.
+
     Два прохода, потому что уровень суммы полос заранее неизвестен, а эффект с
     предсказуемым пиком нужен: только тогда `gain_db` в пресете означает одно и
     то же для всех эффектов.
@@ -259,7 +407,7 @@ def synth_sfx(dst: str | Path, *, kind: str = SFX_WHOOSH, peak_dbfs: float = -3.
 
     inputs: list[str] = []
     parts: list[str] = []
-    for stream, seed in enumerate(profile.seeds):
+    for stream, seed in enumerate(profile.seeds if isinstance(profile, SfxProfile) else ()):
         source = (
             f"anoisesrc=d={profile.duration:g}:c={profile.color}"
             f":r={SAMPLE_RATE}:a=0.8:seed={seed}"
@@ -277,10 +425,17 @@ def synth_sfx(dst: str | Path, *, kind: str = SFX_WHOOSH, peak_dbfs: float = -3.
     try:
         with tempfile.TemporaryDirectory(prefix="reelbot-sfx-") as tmp:
             raw = Path(tmp) / "raw.wav"
-            ffmpeg([*inputs, "-filter_complex", ";".join(parts), "-map", "[out]",
-                    "-c:a", "pcm_s16le", str(raw)], timeout=120)
-            peak = _peak_dbfs(raw)
-            gain = 0.0 if peak is None else peak_dbfs - peak
+            if isinstance(profile, KeyProfile):
+                # Пик известен точно — нормируем сразу, без прохода замера.
+                samples = _key_samples(profile)
+                top = max(1e-9, float(np.abs(samples).max()))
+                _write_wav(raw, samples * (10 ** (peak_dbfs / 20) / top))
+                gain = 0.0
+            else:
+                ffmpeg([*inputs, "-filter_complex", ";".join(parts), "-map", "[out]",
+                        "-c:a", "pcm_s16le", str(raw)], timeout=120)
+                peak = _peak_dbfs(raw)
+                gain = 0.0 if peak is None else peak_dbfs - peak
             # sample_fmt задаём явно: flac по умолчанию берёт разрядность из фильтра
             # (float32) и файл выходит больше исходного wav при том же звуке.
             ffmpeg(["-i", str(raw), "-af", f"volume={gain:.2f}dB", "-c:a", codec,
@@ -450,6 +605,8 @@ def plan_sfx(
     preset: Preset,
     apply_cuts: bool = True,
     caption_ticks: bool | None = None,
+    key_clicks: bool | None = None,
+    cfg: Settings | None = None,
 ) -> list[Sfx]:
     """Куда ставить звуковые акценты. Чистая функция от готового монтажа.
 
@@ -463,10 +620,14 @@ def plan_sfx(
     остаются только картинки.
 
     `caption_ticks` — щелчок на появлении субтитра; `None` — как в
-    `CAPTION_TICKS`.
+    `CAPTION_TICKS`. `key_clicks` — щелчок клавиши на появлении слов
+    (`_key_clicks`); `None` — как решит `key_clicks_enabled`. `cfg` нужен только
+    ему: задержка блока субтитров (`sub_hold`) сдвигает появление слов.
     """
     if caption_ticks is None:
         caption_ticks = CAPTION_TICKS
+    if key_clicks is None:
+        key_clicks = key_clicks_enabled()
     tl = _timeline(edl, apply_cuts=apply_cuts)
     by_idx = {w.idx: w for w in edl.words}
     gain = preset.audio.sfx_gain_db
@@ -526,7 +687,101 @@ def plan_sfx(
         )
         accepted.sort(key=lambda item: item[0])
 
+    # Щелчки клавиш никому не уступают и никого не вытесняют: они на 16 дБ тише
+    # остальных акцентов и живут своим зазором, а не общим.
+    if key_clicks:
+        accepted += _key_clicks(edl, tl, preset=preset, apply_cuts=apply_cuts, cfg=cfg)
+        accepted.sort(key=lambda item: item[0])
+
     return [s for _, s in accepted]
+
+
+def key_clicks_enabled() -> bool:
+    """Ставить ли щелчки клавиш. Выключатель без выкладки: `KEY_CLICKS=0` воркеру."""
+    return KEY_CLICKS and os.environ.get("KEY_CLICKS", "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+def _insert_windows(
+    edl: EDL, tl: Timeline, *, preset: Preset, cfg: Settings
+) -> list[tuple[float, float]]:
+    """Когда в кадре стоит картинка-вставка или сцена: окна на таймлайне ролика.
+
+    Вставка — по общей формуле `edl.broll_window`, той же, что у плана
+    (`render_plan.build_plan`): картинка входит раньше своего слова и держится,
+    пока оно звучит. Сцена — по тем же правилам времени, что и в сборке графики
+    (`overlays`): сцена, которой время не досталось, не считается.
+    """
+    from src.core import overlays
+
+    window_of = overlays._word_windows(edl, tl)
+    out: list[tuple[float, float]] = []
+    for item in edl.broll:
+        win = window_of(item.word_idx)
+        if win is not None:
+            out.append(broll_window(win, item.duration, tl.duration))
+    sheet = overlays._sheet(edl.visuals)
+    if sheet is not None and sheet.scenes:
+        blocked = overlays._blockers(edl, window_of, tl.duration, preset, cfg)
+        out += [win for _, _, win in overlays._live_scenes(sheet, window_of, tl.duration, blocked)]
+    return sorted(out)
+
+
+def _key_clicks(
+    edl: EDL, tl: Timeline, *, preset: Preset, apply_cuts: bool, cfg: Settings | None
+) -> list[tuple[float, Sfx]]:
+    """Щелчки клавиш: (секунда ролика, метка). Расстановка — как в образце.
+
+    На КАЖДОЕ слово щёлкают два рода блоков: первый блок ролика (хук — зритель
+    решает, смотреть ли дальше, и набор текста под звук держит взгляд) и блоки
+    поверх картинки-вставки или сцены (лица в кадре нет или оно в стороне,
+    читают текст). Блок считается «поверх», если на картинку пришлась хотя бы
+    половина его слов: блок, задевший вставку одним словом, не стрекочет целиком.
+    В остальных блоках щелчок один — на главном (крупном) слове, а где такого
+    нет, на первом: речь идёт сплошь, и щелчок на каждом слове спорил бы с ней.
+
+    Время щелчка — появление слова в кадре, а не его звук
+    (`render_plan.word_reveals`). Вариант звука и поправка громкости берутся от
+    номера слова, без `random`: перерендер листа обязан дать тот же звук.
+    """
+    from src.core.render_plan import word_reveals
+
+    cfg = cfg or default_settings
+    inserts = _insert_windows(edl, tl, preset=preset, cfg=cfg)
+    wanted: list[tuple[float, int]] = []
+    hook = True
+    for block, shown in zip(
+        edl.captions, word_reveals(edl, apply_cuts=apply_cuts, cfg=cfg, preset=preset)
+    ):
+        if not shown:
+            continue  # блок вырезан целиком
+        covered = sum(
+            1 for _, at in shown if any(a <= at < b for a, b in inserts)
+        )
+        if hook or covered * 2 >= len(shown):
+            wanted += [(at, idx) for idx, at in shown]
+        else:
+            loud = {cw.word_idx for cw in block.words if cw.emphasis != Emphasis.NONE}
+            idx, at = next((item for item in shown if item[0] in loud), shown[0])
+            wanted.append((at, idx))
+        hook = False
+
+    base = preset.audio.sfx_gain_db - KEY_TRIM_DB
+    out: list[tuple[float, Sfx]] = []
+    last_at: float | None = None
+    last_name = ""
+    for at, idx in sorted(wanted):
+        if last_at is not None and at - last_at < KEY_MIN_GAP_S - 1e-6:
+            continue  # быстрая речь или слова, вставшие разом с блоком
+        mixed = (idx * 2654435761) & 0xFFFFFFFF  # перемешать соседние номера слов
+        pick = (mixed >> 16) % len(SFX_KEYS)
+        if SFX_KEYS[pick] == last_name:
+            pick = (pick + 1) % len(SFX_KEYS)  # один и тот же сэмпл подряд не звучит
+        spread = ((mixed >> 8) % 5 - 2) / 2 * KEY_GAIN_SPREAD_DB
+        last_at, last_name = at, SFX_KEYS[pick]
+        out.append((at, Sfx(at_word_idx=idx, name=last_name, gain_db=round(base + spread, 1))))
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,10 +792,14 @@ class SfxMark:
     path: Path
     gain_db: float
     head_trim: float = 0.0  # сколько срезать с начала файла, чтобы удар попал в кадр
+    # Сводится заранее в общую дорожку (`_bake_marks`), а не идёт своим входом
+    # ffmpeg: щелчков клавиш в ролике десятки.
+    baked: bool = False
 
 
 def sfx_marks(
-    edl: EDL, sfx: list[Sfx], *, cfg: Settings | None = None, apply_cuts: bool = True
+    edl: EDL, sfx: list[Sfx], *, cfg: Settings | None = None, apply_cuts: bool = True,
+    preset: Preset | None = None,
 ) -> list[SfxMark]:
     """`Sfx` → метки на выходном таймлайне.
 
@@ -551,11 +810,23 @@ def sfx_marks(
 
     Swish привязан к резу, а не к слову: `at_word_idx` в контракте `Sfx` — это
     ссылка на событие, а точное время реза берётся из таймлайна (`_punch_ins`).
+    Щелчок клавиши привязан к ПОЯВЛЕНИЮ слова в кадре: оно расходится со звуком
+    слова на опережение темы, лесенку хвоста и задержку блока
+    (`render_plan.word_reveals`; `preset` нужен только для этого).
     """
     cfg = cfg or default_settings
     tl = _timeline(edl, apply_cuts=apply_cuts)
     by_idx = {w.idx: w for w in edl.words}
     punch_at = dict(_punch_ins(edl, tl)) if apply_cuts else {}
+    shown_at: dict[int, float] = {}
+    if any(s.name in SFX_KEYS for s in sfx):
+        from src.core.render_plan import word_reveals
+
+        shown_at = {
+            idx: at
+            for block in word_reveals(edl, apply_cuts=apply_cuts, cfg=cfg, preset=preset)
+            for idx, at in block
+        }
     marks: list[SfxMark] = []
     for s in sfx:
         w = by_idx.get(s.at_word_idx)
@@ -563,6 +834,8 @@ def sfx_marks(
         if win is None:
             continue
         at = punch_at.get(s.at_word_idx, win[0]) if s.name == SFX_SWISH else win[0]
+        if s.name in SFX_KEYS:
+            at = shown_at.get(s.at_word_idx, at)
         path = sfx_path(s.name, cfg=cfg)
         if path is None:
             continue
@@ -576,10 +849,72 @@ def sfx_marks(
                 path=path,
                 gain_db=s.gain_db,
                 head_trim=max(0.0, -start),
+                baked=s.name in SFX_KEYS,
             )
         )
     marks.sort(key=lambda m: m.at)
     return marks
+
+
+def _read_wav(path: Path) -> np.ndarray:
+    """Стерео wav s16 → float32 (−1…1), форма (сэмплы, 2)."""
+    with wave.open(str(path), "rb") as f:
+        pcm = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
+    return pcm.reshape(-1, 2).astype(np.float32) / 32768.0
+
+
+def _bake_marks(marks: list[SfxMark], dst: Path) -> Path:
+    """Все метки — одной дорожкой wav: щелчки клавиш одним входом ffmpeg.
+
+    Свой вход с `adelay` на каждый щелчок — это полсотни входов и полсотни
+    цепочек в `filter_complex` на минутный ролик: командная строка на килобайты,
+    полсотни открытых файлов и `amix` на полсотни ног. Дорожка считается здесь:
+    каждый файл читается один раз, щелчки раскладываются по сэмплам с точностью,
+    какой `adelay` (целые миллисекунды) не даёт.
+
+    Пишется потоком, без массива на всю длину ролика: тишина между щелчками
+    уходит в файл нулями, в памяти живёт только хвост последнего щелчка. Дорожка
+    кончается последним щелчком — длину микса задаёт голос (`amix duration=first`).
+    """
+    marks = sorted(marks, key=lambda m: m.at)
+    paths = list(dict.fromkeys(m.path for m in marks))
+    with tempfile.TemporaryDirectory(prefix="reelbot-keys-") as tmp:
+        args: list[str] = []
+        for path in paths:
+            args += ["-i", str(path)]
+        for i in range(len(paths)):
+            args += ["-map", f"{i}:a:0", "-ar", str(SAMPLE_RATE), "-ac", "2",
+                     "-c:a", "pcm_s16le", str(Path(tmp) / f"{i}.wav")]
+        ffmpeg(args, timeout=120)  # один вызов на все варианты звука
+        sounds = {path: _read_wav(Path(tmp) / f"{i}.wav") for i, path in enumerate(paths)}
+
+    def frames(x: np.ndarray) -> bytes:
+        return (np.clip(x, -1.0, 1.0) * 32767.0).round().astype("<i2").tobytes()
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(dst), "wb") as f:
+        f.setnchannels(2)
+        f.setsampwidth(2)
+        f.setframerate(SAMPLE_RATE)
+        cursor = 0  # сколько сэмплов уже записано
+        tail = np.zeros((0, 2), dtype=np.float32)  # звук с `cursor`, ещё не записанный
+        for m in marks:
+            clip = sounds[m.path][round(m.head_trim * SAMPLE_RATE):] * 10 ** (m.gain_db / 20)
+            ahead = max(0, round(m.at * SAMPLE_RATE) - cursor)
+            if ahead >= len(tail):
+                f.writeframes(frames(tail))
+                f.writeframes(bytes(4 * (ahead - len(tail))))
+                tail = clip
+            else:
+                # Метки наложились (свой длинный файл вместо щелчка): складываем.
+                f.writeframes(frames(tail[:ahead]))
+                both = np.zeros((max(len(tail) - ahead, len(clip)), 2), dtype=np.float32)
+                both[: len(tail) - ahead] += tail[ahead:]
+                both[: len(clip)] += clip
+                tail = both
+            cursor += ahead
+        f.writeframes(frames(tail))
+    return dst
 
 
 # --------------------------------------------------------------------------- сведение
@@ -791,8 +1126,24 @@ def build_audio(
     if not sfx:
         edl.sfx = []
     elif not edl.sfx:
-        edl.sfx = plan_sfx(edl, preset=preset, apply_cuts=apply_cuts)
-    marks = sfx_marks(edl, edl.sfx, cfg=cfg, apply_cuts=apply_cuts)
+        edl.sfx = plan_sfx(edl, preset=preset, apply_cuts=apply_cuts, cfg=cfg)
+    elif not key_clicks_enabled():
+        # Лист пришёл с готовой расстановкой (перерендер), а щелчки с тех пор
+        # выключили: выключатель обязан действовать и на старые листы.
+        edl.sfx = [s for s in edl.sfx if s.name not in SFX_KEYS]
+    marks = sfx_marks(edl, edl.sfx, cfg=cfg, apply_cuts=apply_cuts, preset=preset)
+    # Щелчки клавиш — одной дорожкой, остальные акценты — своими входами.
+    key_track: Path | None = None
+    if any(m.baked for m in marks):
+        try:
+            key_track = _bake_marks(
+                [m for m in marks if m.baked], out.with_name(f"{out.stem}.keys.wav")
+            )
+        except Exception as e:  # noqa: BLE001 — щелчки не повод ронять звук ролика
+            log.warning("дорожка щелчков не собрана (%s) — ролик выйдет без них", e)
+            edl.sfx = [s for s in edl.sfx if s.name not in SFX_KEYS]
+    clicks = sum(1 for m in marks if m.baked) if key_track is not None else 0
+    marks = [m for m in marks if not m.baked]
     music = resolve_music(edl, preset=preset, cfg=cfg, music_file=music_file)
     # edl.json — артефакт джоба, и он обязан описывать РЕАЛЬНЫЙ микс. Раньше
     # незарезолвленная подложка оставалась в EDL, и два артефакта одного джоба
@@ -869,6 +1220,12 @@ def build_audio(
         mix.append(f"[sfx{i}]")
         stream += 1
 
+    if key_track is not None:
+        inputs += ["-i", str(key_track)]
+        parts.append(f"[{stream}:a]{AFORMAT}[keys]")
+        mix.append("[keys]")
+        stream += 1
+
     tail = mix[0]
     if len(mix) > 1:
         # normalize=0: amix иначе делит на число входов, и голос проседает от
@@ -881,11 +1238,15 @@ def build_audio(
         f"{tail}alimiter=limit={LIMITER_CEILING}:attack={LIMITER_ATTACK_MS}:level=0[out]"
     )
 
-    ffmpeg(
-        [*inputs, "-filter_complex", ";".join(parts), "-map", "[out]",
-         "-t", f"{total:.3f}", "-c:a", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", "2", str(out)],
-        timeout=3600,
-    )
+    try:
+        ffmpeg(
+            [*inputs, "-filter_complex", ";".join(parts), "-map", "[out]", "-t", f"{total:.3f}",
+             "-c:a", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", "2", str(out)],
+            timeout=3600,
+        )
+    finally:
+        if key_track is not None:
+            key_track.unlink(missing_ok=True)  # в папке задания она больше не нужна
     # Длину читаем с готового файла, а не повторяем то, что просили: рассинхрон
     # звука с видео — самый дорогой дефект этапа (субтитры уезжают от речи), и
     # узнавать о нём надо здесь, а не по жалобе на ролик.
@@ -904,7 +1265,7 @@ def build_audio(
         path=out,
         duration=real if real is not None else total,
         music=music[1].track if music else None,
-        sfx=len(marks),
+        sfx=len(marks) + clicks,
         lufs_in=lufs_in,
         target_lufs=target,
     )

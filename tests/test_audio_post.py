@@ -41,6 +41,16 @@ def _whoosh_on(request, monkeypatch):
         monkeypatch.setattr("src.pipeline.audio_post.BROLL_WHOOSH", True)
 
 
+@pytest.fixture(autouse=True)
+def _key_clicks_off(monkeypatch):
+    """Щелчки клавиш здесь выключены: у них свой файл, `test_key_clicks.py`.
+
+    Тесты ниже считают акценты поштучно (картинка, рез, тик) и ищут удар по
+    самому громкому кадру; щелчок на каждом слове хука им только мешал бы.
+    """
+    monkeypatch.setattr("src.pipeline.audio_post.KEY_CLICKS", False)
+
+
 VOICE_HZ = 220
 MUSIC_HZ = 3000  # четыре октавы от голоса: полосовой фильтр разведёт их начисто
 

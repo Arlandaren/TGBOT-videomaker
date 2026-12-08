@@ -2,6 +2,8 @@
 
 Группа владельца зашита в `DEFAULT_CHAT_ID`, бота в неё добавляют руками.
 Переехать в другую — написать там `/notify` (только владельцы из `ADMIN_IDS`).
+В этой же группе бот отвечает на `/stats`, `/regs`, `/pays`, `/videos` — цифры
+за сегодня, вчера, неделю, месяц и всё время (`src/bot/stats.py`).
 Бот сам раз в несколько секунд берёт из базы новых
 пользователей и новые оплаты. Опрос, а не вызов из мест регистрации и оплаты:
 пользователя заводят полдюжины обработчиков и Mini App, оплата приходит звёздами
@@ -27,11 +29,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramMigrateToChat
-from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.exceptions import TelegramAPIError, TelegramMigrateToChat
+from aiogram.filters import Command, CommandObject
+from aiogram.types import BotCommand, BotCommandScopeChat, Message
 from sqlalchemy import func, select
 
+from src.bot import stats
 from src.core.config import REPO_ROOT, settings
 from src.db import repo
 from src.db.models import Payment, User
@@ -199,9 +202,15 @@ async def poll_once(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None =
 
 
 async def run(bot: Bot) -> None:
+    menu_tried = False
     while True:
         try:
             ensure_state()
+            if not menu_tried:
+                menu_tried = True
+                state = load_state()
+                if state is not None:
+                    await show_menu(bot, state.chat_id)
             await poll_once(bot)
         except Exception as e:  # noqa: BLE001 — уведомления не повод ронять бота
             log.warning("уведомления не ушли: %s", e)
@@ -227,7 +236,58 @@ async def on_notify(message: Message) -> None:
         # Отсчёт с этой минуты: прошлые регистрации в группу не вываливаем.
         save_state(State(message.chat.id, users_since=now, payments_since=now))
         log.info("уведомления: группа %s, подключил %s", message.chat.id, user.id)
-    await message.answer("✅ Буду писать сюда о новых регистрациях и успешных оплатах.")
+    await show_menu(message.bot, message.chat.id)
+    await message.answer(
+        "✅ Буду писать сюда о новых регистрациях и успешных оплатах.\n"
+        "Цифры по запросу: /stats · /regs · /pays · /videos"
+    )
+
+
+# Группа, которой уже показан список команд: Telegram хранит его сам, слать
+# повторно незачем.
+_menu_chat: int | None = None
+
+
+async def show_menu(bot: Bot, chat_id: int) -> None:
+    """Подсказка команд по «/» — только в группе уведомлений, не в личных чатах."""
+    global _menu_chat
+    if _menu_chat == chat_id:
+        return
+    try:
+        await bot.set_my_commands(
+            [BotCommand(command=name, description=text) for name, text in stats.COMMANDS.items()],
+            scope=BotCommandScopeChat(chat_id=chat_id),
+        )
+    except TelegramAPIError as e:
+        # Бота ещё не добавили в группу — попробуем при первой же команде оттуда.
+        log.info("уведомления: список команд группе %s не поставлен: %s", chat_id, e)
+        return
+    _menu_chat = chat_id
+
+
+@router.message(F.migrate_to_chat_id)
+async def on_migrate(message: Message) -> None:
+    """Группу сделали супергруппой: у неё новый id, иначе команды там замолчат."""
+    state = load_state()
+    if state is not None and state.chat_id == message.chat.id:
+        state.chat_id = message.migrate_to_chat_id
+        save_state(state)
+        log.info("уведомления: группа переехала в %s", state.chat_id)
+
+
+@router.message(Command(*stats.COMMANDS))
+async def on_stats(message: Message, command: CommandObject) -> None:
+    """Цифры видит только группа уведомлений: в чужой группе бот молчит."""
+    state = load_state()
+    if state is None or state.chat_id != message.chat.id:
+        return
+    try:
+        text = await stats.report(command.command)
+    except Exception:  # noqa: BLE001 — молчание в ответ на команду хуже ошибки
+        log.exception("уведомления: /%s не посчиталась", command.command)
+        text = "⚠ Не получилось посчитать — база не ответила. Попробуйте ещё раз."
+    await message.answer(text)
+    await show_menu(message.bot, message.chat.id)
 
 
 @router.message()

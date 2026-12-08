@@ -16,6 +16,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 
+from src.bot import notify
 from src.bot.handlers import common, fallback, menu, payments, video
 from src.bot.keyboards import set_webapp_url
 from src.core.config import settings
@@ -202,6 +203,8 @@ async def main() -> None:
     await sync_bot_name(bot, me.first_name)
 
     dp = Dispatcher()
+    # Первым: сообщения из групп не должны доходить до обработчиков личного чата.
+    dp.include_router(notify.router)
     dp.include_router(payments.router)
     dp.include_router(common.router)
     dp.include_router(video.router)
@@ -218,6 +221,7 @@ async def main() -> None:
         await bot.delete_webhook(drop_pending_updates=True)
         # Задачи, шедшие во время рестарта, иначе доделались бы в тишину.
         await video.resume_watchers(bot)
+        _keep(asyncio.create_task(notify.run(bot)))
         await dp.start_polling(bot)
     finally:
         if tunnel is not None:

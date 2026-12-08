@@ -282,7 +282,7 @@ class KeyboardOnce(BaseMiddleware):
     async def __call__(self, handler, event, data):
         result = await handler(event, data)
         user = getattr(event, "from_user", None)
-        if user is None or not isinstance(event, Message):
+        if user is None or not isinstance(event, Message) or event.chat.type != "private":
             return result
         try:
             db_user = await repo.get_user(user.id)

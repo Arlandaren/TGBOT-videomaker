@@ -53,6 +53,14 @@ async def test_silent_until_a_group_is_connected(stand):
     assert bot.sent == []
 
 
+async def test_first_start_points_at_the_owners_group_and_keeps_a_later_choice(stand):
+    notify.ensure_state(stand, now=T0)
+    assert notify.load_state(stand) == notify.State(notify.DEFAULT_CHAT_ID, T0, T0)
+    notify.save_state(notify.State(-100, T0, T0), stand)
+    notify.ensure_state(stand, now=NOW)
+    assert notify.load_state(stand).chat_id == -100
+
+
 async def test_every_event_goes_once(stand):
     notify.save_state(notify.State(-100, T0, T0), stand)
     bot = FakeBot()

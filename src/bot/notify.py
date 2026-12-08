@@ -1,7 +1,8 @@
 """Группа уведомлений: новые регистрации и успешные оплаты.
 
-Группу создаёт человек и пишет в ней `/notify` (только владельцы из
-`ADMIN_IDS`). Дальше бот сам раз в несколько секунд берёт из базы новых
+Группа владельца зашита в `DEFAULT_CHAT_ID`, бота в неё добавляют руками.
+Переехать в другую — написать там `/notify` (только владельцы из `ADMIN_IDS`).
+Бот сам раз в несколько секунд берёт из базы новых
 пользователей и новые оплаты. Опрос, а не вызов из мест регистрации и оплаты:
 пользователя заводят полдюжины обработчиков и Mini App, оплата приходит звёздами
 и через PayHot, а таблицы `users` и `payments` видят всё это сразу.
@@ -40,6 +41,8 @@ router = Router(name="notify")
 router.message.filter(F.chat.type != "private")
 
 STATE_FILE = REPO_ROOT / "data" / "notify.json"
+# Группа уведомлений владельца (названа им 08.12.2026).
+DEFAULT_CHAT_ID = -5442626176
 POLL_S = 10.0
 # Время строки ставится до фиксации транзакции: самые свежие не берём, иначе
 # строка, записанная чуть позже соседней, осталась бы позади отметки.
@@ -83,6 +86,14 @@ def save_state(state: State, path: Path = STATE_FILE) -> None:
         encoding="utf-8",
     )
     os.replace(tmp, path)
+
+
+def ensure_state(path: Path = STATE_FILE, now: datetime | None = None) -> None:
+    """Первый запуск: слать в группу владельца, начиная с этой минуты."""
+    if path.exists():
+        return
+    now = now or datetime.now(timezone.utc)
+    save_state(State(DEFAULT_CHAT_ID, users_since=now, payments_since=now), path)
 
 
 # ------------------------------------------------------------------ тексты
@@ -190,6 +201,7 @@ async def poll_once(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None =
 async def run(bot: Bot) -> None:
     while True:
         try:
+            ensure_state()
             await poll_once(bot)
         except Exception as e:  # noqa: BLE001 — уведомления не повод ронять бота
             log.warning("уведомления не ушли: %s", e)

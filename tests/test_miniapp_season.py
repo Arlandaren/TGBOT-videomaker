@@ -3,8 +3,8 @@
 Режим — украшение поверх обычной темы (тёмной или светлой), а не третья тема:
 он включается кнопкой-снежинкой в шапке или строкой в профиле, помнится на
 устройстве и предлагается только в сезон (декабрь и январь по часам телефона).
-По умолчанию выключен. На рабочих экранах (монтаж, редактор сцен, обложка)
-снега и гирлянды нет: там человек смотрит на своё видео.
+По умолчанию выключен. Снег и гирлянда — на всех экранах, монтаж, редактор
+сцен и обложка тоже (просьба владельца 09.12.2026: «на всех страницах»).
 """
 
 from __future__ import annotations
@@ -141,12 +141,15 @@ def test_the_snow_does_not_catch_taps_and_sits_under_the_bars():
     assert 'aria-hidden="true"' in re.search(r'<div class="snow"[^>]*>', HTML).group(0)
 
 
-def test_no_decoration_on_the_work_screens():
-    work = re.search(r'\.main:has\([^{]*\[data-screen="editor"\][^{]*\)[^{]*\{[^}]*display:\s*none', CSS)
-    assert work, "на монтаже, в редакторе и на обложке нет ни снега, ни гирлянды"
-    for screen in ("edit", "editor", "cover"):
-        assert f'[data-screen="{screen}"]' in work.group(0)
-
+def test_snow_falls_on_every_screen():
+    """Снег и гирлянда не прячутся ни на одном экране: ни на монтаже, ни в
+    редакторе сцен, ни на обложке."""
+    for rule in re.findall(r"[^{}]*\{[^}]*\}", CSS):
+        selector, body = rule.split("{", 1)
+        if re.search(r"\.(snow|garland)\b", selector) and "data-screen" in selector:
+            assert "display: none" not in body, selector.strip()
+    # Показ зависит только от режима.
+    assert re.search(r':root\[data-season="ny"\] \.snow\s*\{\s*display: block', CSS)
 
 def test_still_snow_for_people_who_turn_motion_off():
     blocks = re.findall(r"@media \(prefers-reduced-motion: reduce\)\s*\{(.*?)\n\}", CSS, re.S)

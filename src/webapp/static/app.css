@@ -1581,7 +1581,7 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 /* Украшение поверх темы (app.js, `applySeason`): в декабре и январе, по
    переключателю. Ночной синий фон, снег, гирлянда под шапкой, главные кнопки
    красные с золотом; фирменный зелёный остаётся у баланса, активной вкладки и
-   заголовков. На рабочих экранах (монтаж, редактор, обложка) украшений нет. */
+   заголовков. Снег и гирлянда — на всех экранах, монтаж и редактор тоже. */
 :root:not([data-season="ny"]) .ny-only { display: none !important; }
 :root[data-season="ny"] .ny-hide { display: none !important; }
 
@@ -1678,8 +1678,6 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 .garland i:nth-child(4n) { --c: #5db7ff; }
 @keyframes ny-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; box-shadow: 0 0 2px 0 var(--c); } }
 
-/* Монтаж, редактор сцен и обложка — работа с видео: ни снега, ни гирлянды. */
-.main:has(> .screens > :is([data-screen="edit"], [data-screen="editor"], [data-screen="cover"]):not([hidden])) :is(.snow, .garland) { display: none; }
 
 /* ---- снег на верхнем крае первой карточки и на нижней панели */
 :root[data-season="ny"] .snowcap { position: relative; }

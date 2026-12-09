@@ -26,12 +26,12 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-import threading
 import time
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from src.core.config import Settings, settings as default_settings
-from src.core.proc import _ffmpeg_cmd
+from src.core.proc import _ffmpeg_cmd, deadline
 from src.pipeline.fps import target_fps
 from src.pipeline.probe import MediaInfo, probe
 
@@ -144,7 +144,7 @@ class LightSource:
         self.cfg = cfg
         self.seconds = 0.0  # сколько шла сборка копии
         self._proc: subprocess.Popen[bytes] | None = None
-        self._alarm: threading.Timer | None = None
+        self._alarm: AbstractContextManager[None] | None = None
         self._t0 = 0.0
         self._log = dst.with_name(dst.name + ".log")
         self._done = False
@@ -155,19 +155,20 @@ class LightSource:
         self.dst.unlink(missing_ok=True)
         cmd = _ffmpeg_cmd(_command(self.src, self.dst, self.size, self.fps))
         self._t0 = time.perf_counter()
+        limit = max(LIGHT_MIN_TIMEOUT, self.info.duration * LIGHT_TIMEOUT_PER_SECOND)
         try:
             with self._log.open("wb") as err:
                 self._proc = subprocess.Popen(
                     cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
                 )
+                # Срок — общим будильником (`core.proc.deadline`), как у потоковых
+                # запусков fastrender: зависшая копия снимается, ролик идёт по исходнику.
+                self._alarm = deadline(self._proc, limit)
+                self._alarm.__enter__()
         except OSError as e:
             log.warning("рабочая копия не запустилась: %s — ролик пойдёт по исходнику", e)
             self._done = True
             return
-        limit = max(LIGHT_MIN_TIMEOUT, self.info.duration * LIGHT_TIMEOUT_PER_SECOND)
-        self._alarm = threading.Timer(limit, self._proc.kill)
-        self._alarm.daemon = True
-        self._alarm.start()
         log.info(
             "рабочая копия: %dx%d → %dx%d%s, собирается в фоне",
             self.info.width, self.info.height, *self.size,
@@ -182,8 +183,7 @@ class LightSource:
         if proc is None:
             return None
         code = proc.wait()
-        if self._alarm is not None:
-            self._alarm.cancel()
+        self._disarm()
         self.seconds = round(time.perf_counter() - self._t0, 2)
         if code != 0:
             log.warning(
@@ -210,10 +210,14 @@ class LightSource:
         self._result = (self.dst, made)
         return self._result
 
+    def _disarm(self) -> None:
+        alarm, self._alarm = self._alarm, None
+        if alarm is not None:
+            alarm.__exit__(None, None, None)
+
     def stop(self) -> None:
         """Снять сборку, если она ещё идёт. После `wait()` ничего не делает."""
-        if self._alarm is not None:
-            self._alarm.cancel()
+        self._disarm()
         proc = self._proc
         if proc is not None and proc.poll() is None:
             proc.kill()

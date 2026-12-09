@@ -44,6 +44,7 @@ from src.pipeline.director import (
     clean_transcript, direct, keep_unheard_speech, make_metadata, voice_clip,
 )
 from src.pipeline.lazy import load_lazy, media_info
+from src.pipeline.light import LightSource, make_light, plan_light
 from src.pipeline.luma import measure_bg_luma
 from src.pipeline.music import music_spec, pick_music
 from src.pipeline.probe import MediaInfo, is_playable, probe
@@ -257,6 +258,7 @@ async def process_video(
     keep = cfg.debug if keep_work is None else keep_work
     dressing: asyncio.Task[tuple[dict[str, Any] | None, int]] | None = None
     sound: asyncio.Task[None] | None = None
+    light: LightSource | None = None
 
     def mark(stage: str, t0: float) -> None:
         timings[stage] = round(time.perf_counter() - t0, 2)
@@ -284,6 +286,13 @@ async def process_video(
             )
         if not info.has_audio:
             raise JobError("В видео нет звуковой дорожки — субтитры делать не из чего.", "no_audio")
+
+        # Тяжёлый исходник (4K) пересжимается в лёгкую рабочую копию — в фоне,
+        # пока идут распознавание и режиссёр: им нужен только звук. Дальше
+        # нарезка, замеры и сборка читают копию (`pipeline/light.py`).
+        light = plan_light(src, work / "light.mp4", info, cfg)
+        if light is not None:
+            light.start()
 
         await _notify(progress, "asr")
         t = time.perf_counter()
@@ -451,15 +460,24 @@ async def process_video(
         await _notify(progress, "cut")
         t = time.perf_counter()
         cut_path = work / "cut.mp4"
+        # Картинку дальше читают с рабочей копии, если она есть и собралась.
+        footage, footage_info = src, info
+        if light is not None:
+            t_light = time.perf_counter()
+            ready = await asyncio.to_thread(light.wait)
+            mark("light_wait", t_light)
+            timings["light"] = light.seconds
+            if ready is not None:
+                footage, footage_info = ready
         if cut_pauses:
             # Следом кроп — картинку пересожмёт он, одним проходом (`cut.py`).
             # «Двум видео» и сборке без кропа нужна настоящая нарезка.
             await asyncio.to_thread(
-                apply_cuts, edl, src, cut_path, info=info, cfg=cfg,
+                apply_cuts, edl, footage, cut_path, info=footage_info, cfg=cfg,
                 defer_video=vertical and top_src is None and edl.split_until is None,
             )
         else:
-            await asyncio.to_thread(shutil.copy2, src, cut_path)
+            await asyncio.to_thread(shutil.copy2, footage, cut_path)
         if not await asyncio.to_thread(is_playable, cut_path):
             # Оборванный ffmpeg (упавший воркер, kill) оставляет mp4 без
             # moov-атома. Дальше он поедет в рендер и упадёт там, где причину
@@ -680,6 +698,9 @@ async def process_video(
             dressing.cancel()
         if sound is not None and not sound.done():
             sound.cancel()
+        # Копия ещё собирается, а ролик уже упал или отменён: процесс снять.
+        if light is not None:
+            light.stop()
 
 
 async def process_from_edl(
@@ -723,15 +744,24 @@ async def process_from_edl(
     if errors:
         raise JobError("Монтажный лист не проходит валидацию: " + "; ".join(errors[:3]), "edl_invalid")
 
+    # Тяжёлый исходник — через лёгкую рабочую копию, как в `process_video`.
+    # Прятать её здесь не под что (ни распознавания, ни режиссёра), но один
+    # проход по 4K вместо четырёх всё равно быстрее.
+    t = time.perf_counter()
+    footage, footage_info = await asyncio.to_thread(
+        make_light, src, work / "light.mp4", info, cfg
+    ) or (src, info)
+    mark("light", t)
+
     t = time.perf_counter()
     cut_path = work / "cut.mp4"
     if cut_pauses:
         apply_cuts(
-            edl, src, cut_path, info=info, cfg=cfg,
+            edl, footage, cut_path, info=footage_info, cfg=cfg,
             defer_video=vertical and edl.split_until is None,
         )
     else:
-        shutil.copy2(src, cut_path)
+        shutil.copy2(footage, cut_path)
     if not is_playable(cut_path):
         raise JobError("Нарезка оборвалась — файл повреждён.", "cut_broken")
     mark("cut", t)

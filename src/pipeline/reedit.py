@@ -26,6 +26,7 @@ from src.pipeline.audio_post import build_audio
 from src.pipeline.crop import autocrop, framing_spans
 from src.pipeline.cut import apply_cuts
 from src.pipeline.fps import to_output_fps
+from src.pipeline.light import make_light
 from src.pipeline.job import (
     JobError, JobResult, _cut_out_speaker, _measure_behind, _measure_luma, render_share,
 )
@@ -134,15 +135,23 @@ async def render_edit(
     )
 
     await say("Режу паузы", 0.20, "cut")
+    # Тяжёлый исходник (4K) — через лёгкую рабочую копию (`pipeline/light.py`):
+    # один проход по нему вместо четырёх.
+    t = time.perf_counter()
+    footage, footage_info = await asyncio.to_thread(
+        make_light, src_path, work / "light.mp4", info, job_cfg
+    ) or (src_path, info)
+    mark("light", t)
+
     t = time.perf_counter()
     cut_path = work / "cut.mp4"
     if cut_pauses:
         await asyncio.to_thread(
-            apply_cuts, edl, src_path, cut_path, info=info, cfg=job_cfg,
+            apply_cuts, edl, footage, cut_path, info=footage_info, cfg=job_cfg,
             defer_video=edl.split_until is None,
         )
     else:
-        await asyncio.to_thread(shutil.copy2, src_path, cut_path)
+        await asyncio.to_thread(shutil.copy2, footage, cut_path)
     if not await asyncio.to_thread(is_playable, cut_path):
         raise JobError("Нарезка оборвалась — файл повреждён.", "cut_broken")
     mark("cut", t)

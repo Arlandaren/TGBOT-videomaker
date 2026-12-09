@@ -562,6 +562,13 @@ def repair_squeezed_words(words: list[Word]) -> int:
 # Куски речи без единого слова уходят режиссёру как неприкосновенные
 # (`director.keep_unheard_speech`).
 UNHEARD_MIN = 2.0  # короче — мычание, смех, вдох: их резать можно, как раньше
+# Кусок без слов, который уже стоит показать модели текста. Короче, чем
+# `UNHEARD_MIN`: владелец 09.12.2026 — «когда говорят на одном языке и на
+# русском, то русский не показывает субтитры». Короткую русскую реплику (1-2 с)
+# между фразами на другом языке первый проход пропускает, а порог в 2 с
+# оставлял её без субтитра. Не вырезается такой кусок по-прежнему только от
+# 2 с: секундный смех или вздох монтаж режет, как раньше.
+FILL_MIN = 1.0
 UNHEARD_WORD_PAD = 0.25  # край слова неточен — речь у самого слова «услышана»
 _UNHEARD_JOIN_MS = 500  # пауза короче — та же реплика
 
@@ -587,9 +594,9 @@ def _speech_spans_cached(
 
 
 def unheard_speech(
-    words: Sequence[Word], spans: Sequence[tuple[float, float]]
+    words: Sequence[Word], spans: Sequence[tuple[float, float]], min_len: float = UNHEARD_MIN
 ) -> list[tuple[float, float]]:
-    """Отрезки речи, в которых распознавание не дало ни одного слова."""
+    """Отрезки речи не короче `min_len`, в которых распознавание не дало ни слова."""
     taken = sorted((w.start - UNHEARD_WORD_PAD, w.end + UNHEARD_WORD_PAD) for w in words)
     out: list[tuple[float, float]] = []
     for start, end in spans:
@@ -599,20 +606,22 @@ def unheard_speech(
                 continue
             if a >= end:
                 break
-            if a - cursor >= UNHEARD_MIN:
+            if a - cursor >= min_len:
                 out.append((round(cursor, 3), round(a, 3)))
             cursor = max(cursor, b)
-        if end - cursor >= UNHEARD_MIN:
+        if end - cursor >= min_len:
             out.append((round(cursor, 3), round(end, 3)))
     return out
 
 
-def find_unheard_speech(words: Sequence[Word], wav: Path) -> list[tuple[float, float]]:
+def find_unheard_speech(
+    words: Sequence[Word], wav: Path, min_len: float = UNHEARD_MIN
+) -> list[tuple[float, float]]:
     """То же по файлу. Любой сбой детектора — пустой список: монтаж как раньше."""
     if os.environ.get("KEEP_UNHEARD_SPEECH", "1") == "0":
         return []
     try:
-        return unheard_speech(words, _speech_spans(wav))
+        return unheard_speech(words, _speech_spans(wav), min_len)
     except Exception as e:  # noqa: BLE001 — защита не должна ронять распознавание
         log.warning("детектор голоса не справился (%s: %s) — неуслышанная речь не ищется",
                     type(e).__name__, e)
@@ -760,7 +769,7 @@ def fill_unheard(result: ASRResult, wav: Path) -> int:
         settings.openai_asr_text_model and (settings.openai_asr_api_key or settings.openai_api_key)
     ):
         return 0
-    unheard = find_unheard_speech(result.words, wav)
+    unheard = find_unheard_speech(result.words, wav, FILL_MIN)
     if not unheard:
         return 0
     added: list[tuple[str, float, float, float]] = []
@@ -1407,6 +1416,19 @@ def _parse_openai(payload: dict, *, model_name: str) -> ASRResult:
 # языка написала бы ту же вязь.
 _API_UNSUPPORTED_LANGUAGES = frozenset({"tg"})
 
+# Языки, которые у наших авторов звучат вперемешку с русским (владелец
+# 09.12.2026: «когда говорят на одном языке и на русском, то русский не
+# показывает субтитры»). Услышав такой язык в записи, где ждали русский,
+# whisper-1 пишет всю запись на нём: русские реплики выходят переводом,
+# транслитом или пропадают. Такая запись читается моделью текста по кускам —
+# каждый кусок на своём языке, как уже было с таджикским. Ничего не дала —
+# остаётся ответ whisper-1.
+_MIXED_WITH_RU = frozenset({"uz", "tg", "fa", "ky", "kk", "tk", "az"})
+
+
+def _mixed_with_configured(configured: str | None, heard: str) -> bool:
+    return configured == "ru" and heard in _MIXED_WITH_RU
+
 
 def _transcribe_openai_impl(
     wav: Path, *, language: str | None, local_model: str = ""
@@ -1422,6 +1444,21 @@ def _transcribe_openai_impl(
                 _openai_request(audio, mime, language=None, client=client), model_name=model_name
             )
             retry = _api_retry_language(language, result.language)
+            if retry not in _API_UNSUPPORTED_LANGUAGES and _mixed_with_configured(
+                language, result.language
+            ):
+                heard = result.language
+                by_text = ASRResult(
+                    words=[], language=heard, backend="openai",
+                    model=settings.openai_asr_text_model, duration=result.duration,
+                    meta={"cost_usd": result.meta["cost_usd"], "heard_language": heard},
+                )
+                if fill_unheard(by_text, wav):
+                    log.info("API услышал %s, а ждали %s — запись распознана моделью текста "
+                             "по кускам (речь смешанная)", heard, language)
+                    return by_text
+                result.meta["cost_usd"] = by_text.meta["cost_usd"]
+                result.meta["fill_tried"] = bool(by_text.meta.get("fill_tried"))
             if retry in _API_UNSUPPORTED_LANGUAGES:
                 cost = result.meta["cost_usd"]
                 # Сначала — модель текста по кускам: она слышит язык каждого
@@ -1692,7 +1729,7 @@ def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
         return result  # текст уже от модели текста, кусками (`fill_unheard`)
     # Речь без слов распознаётся отдельно и кусками: там слова встают у своего
     # звука, а не размазываются по всей паузе между словами первого прохода.
-    later = find_unheard_speech(result.words, wav) if fill_mode() != "off" else []
+    later = find_unheard_speech(result.words, wav, FILL_MIN) if fill_mode() != "off" else []
     try:
         audio, mime, tmp = _api_audio(wav)
         try:

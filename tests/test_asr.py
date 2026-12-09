@@ -1473,3 +1473,45 @@ def test_foreign_text_is_not_squeezed_into_one_whisper_word():
                        ("Ҳама касам мешинем. Если что, пас.", 3)):
         raw, stats = lay_text(words, text, duration=58.0, skip=[(0.6, 45.8)])
         assert [t for t, *_ in raw] == ["Ну", "Если", "что,", "пас."] and stats["left"] == left, text
+
+
+def test_a_short_russian_reply_between_foreign_phrases_gets_subtitles(monkeypatch, tmp_path):
+    """Владелец 09.12.2026: «когда говорят на одном языке и на русском, то
+    русский не показывает субтитры». Реплика в 1.5 с, которую первый проход
+    пропустил, теперь тоже уходит модели текста; беречь её от реза монтаж
+    по-прежнему начинает только с двух секунд."""
+    asr, wav, _ = _fill_setup(monkeypatch, tmp_path)
+    monkeypatch.setattr(asr, "_speech_spans", lambda _wav, join_ms=500: [(0.5, 6.0)])
+    words = [_w("Салом", 0.5, 1.0), _w("бародар", 1.1, 2.0),
+             _w("мешавад", 4.0, 4.6), _w("хуб", 4.7, 6.0)]
+    result = asr.ASRResult(words=words, language="tg", duration=20.0,
+                           backend="openai", model="whisper-1")
+    assert asr.find_unheard_speech(result.words, wav) == [], "кусок 1.5 с монтаж не бережёт"
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": "ну давай."})
+    assert asr.fill_unheard(result, wav) == 2
+    assert [w.text for w in result.words] == ["Салом", "бародар", "ну", "давай.", "мешавад", "хуб"]
+    assert all(2.0 <= w.start and w.end <= 4.0 for w in result.words[2:4])
+
+
+def test_uzbek_heard_where_russian_was_expected_is_read_in_chunks(monkeypatch, tmp_path):
+    """Запись, которую whisper-1 назвал узбекской, хотя ждали русский, — у наших
+    авторов это узбекский вперемешку с русским. Её читает модель текста кусками,
+    каждый на своём языке; ничего не дала — остаётся ответ whisper-1."""
+    asr, wav, _ = _fill_setup(monkeypatch, tmp_path)
+    uz = _api_payload("uzbek", [_api_seg("Salom do'stlar", 0.5, 2.0)],
+                      [("Salom", 0.5, 1.0), ("do'stlar", 1.1, 2.0)], duration=20.0)
+    monkeypatch.setattr(asr, "_openai_request", lambda *a, **k: uz)
+    monkeypatch.setattr(asr, "_text_request",
+                        lambda *a, **k: {"text": "Salom do'stlar, короче смотрите."})
+    got = asr._transcribe_openai(wav, language="ru", model_name="large-v3-turbo")
+    assert got.meta["heard_language"] == "uz" and got.meta["filled_words"] == len(got.words)
+    assert "смотрите." in [w.text for w in got.words]
+
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": ""})
+    got = asr._transcribe_openai(wav, language="ru", model_name="large-v3-turbo")
+    assert [w.text for w in got.words][:2] == ["Salom", "do'stlar"] and got.meta["fill_tried"]
+
+    # Узбекский там, где русский и не ждали, — обычная запись, без кусков.
+    monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": "Salom do'stlar"})
+    got = asr._transcribe_openai(wav, language="uz", model_name="large-v3-turbo")
+    assert not got.meta.get("filled_words")

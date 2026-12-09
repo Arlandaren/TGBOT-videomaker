@@ -47,7 +47,7 @@ from src.pipeline.lazy import load_lazy, media_info
 from src.pipeline.light import LightSource, make_light, plan_light
 from src.pipeline.luma import measure_bg_luma
 from src.pipeline.music import music_spec, pick_music
-from src.pipeline.probe import MediaInfo, is_playable, probe
+from src.pipeline.probe import MediaInfo, clean_source, is_playable, probe
 from src.pipeline.render import arender_remotion, render_ass
 from src.pipeline.split import choose_split_until, stage_split, top_video_seconds
 
@@ -267,6 +267,11 @@ async def process_video(
         # ---------------------------------------------------------- восприятие
         await _notify(progress, "probe")
         t = time.perf_counter()
+        # Лишние дорожки (звук `apac` и служебные `mebx` с iPhone) снимаются до
+        # первого этапа: иначе любой этап, берущий «весь звук», роняет ролик.
+        src = await asyncio.to_thread(clean_source, src, work)
+        if top_src:
+            top_src = await asyncio.to_thread(clean_source, top_src, work, name="top-clean")
         info = await asyncio.to_thread(probe, src)
         # Верхнее видео меряется сразу: битый файл должен уронить задачу до
         # распознавания, а не после минут работы. Звук и пределы длины ему не
@@ -735,6 +740,9 @@ async def process_from_edl(
         timings[stage] = round(time.perf_counter() - t0, 2)
 
     t = time.perf_counter()
+    src = clean_source(src, work)  # см. process_video: лишние дорожки снимаются на входе
+    if top_src:
+        top_src = clean_source(top_src, work, name="top-clean")
     info = probe(src)
     mark("probe", t)
 

@@ -58,7 +58,14 @@ def test_the_director_hears_the_template_and_the_person():
     assert looks.brief("", "начни с цены") == "начни с цены"
     both = looks.brief("expert", "начни с цены")
     assert both.startswith(looks.LOOKS["expert"].note) and both.endswith("начни с цены")
-    assert looks.brief("нет такого") == ""
+
+def test_manual_mode_still_gets_a_brief():
+    # «Вручную»: ни шаблона, ни описания — режиссёр не остаётся без установки.
+    assert looks.brief("") == looks.MANUAL_NOTE
+    assert looks.brief("нет такого", "  ") == looks.MANUAL_NOTE
+    # Слова человека и шаблон её заменяют, а не дополняют.
+    assert looks.MANUAL_NOTE not in looks.brief("", "спокойно")
+    assert looks.MANUAL_NOTE not in looks.brief("clean")
 
 
 def test_the_backdrop_is_drawn_in_the_look_and_cached_apart():

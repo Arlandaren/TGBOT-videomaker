@@ -1111,6 +1111,9 @@ def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
         "scene_tail": f"{SCENE_TAIL:g}",
         "scene_gap": f"{SCENE_MIN_GAP:g}",
         "honesty_reach": str(HONESTY_REACH),
+        # Сколько фото-вырезок дорисуется (`draw_stickers`): просить больше —
+        # лишние уйдут эмодзи, меньше — недоберём качества.
+        "ai_stickers": str(max(int(getattr(cfg, "visuals_ai_stickers_max", 0) or 0), 0)),
         "chip_life": f"{OVERLAY_DEFAULT_LIFE['chip']:g}",
         "sticker_life": f"{OVERLAY_DEFAULT_LIFE['sticker']:g}",
         "decor_life": f"{OVERLAY_DEFAULT_LIFE['decor']:g}",
@@ -1363,33 +1366,44 @@ async def draw_stickers(sheet: Visuals, cfg: Any = None) -> Visuals:
         from src.llm import images
         from src.llm.images_openai import generate_openai
 
+        async def draw(client: Any, overlay: Overlay) -> None:
+            subject = overlay.sticker_prompt or ""
+            cached = sticker_cache_path(subject, cfg)
+            if not (cached.exists() and cached.stat().st_size > 1024):
+                try:
+                    raw = await generate_openai(
+                        client,
+                        STICKER_IMAGE_PROMPT.format(subject=subject),
+                        api_key=key,
+                        model=images.image_model(cfg)
+                        if cfg.image_provider == "openai"
+                        else images.PROVIDER_IMAGE_MODELS["openai"],
+                        size=STICKER_IMAGE_SIZE,
+                        quality=_sticker_quality(cfg),
+                        transparent=True,
+                        base_url=cfg.openai_base_url,
+                    )
+                except Exception as err:  # noqa: BLE001 — стикер необязателен, ролик важнее
+                    log.warning(
+                        "графика: стикер модели %r не нарисован (%s: %s)",
+                        subject, type(err).__name__, err,
+                    )
+                    return
+                ready = await asyncio.to_thread(_outlined, raw) if raw else None
+                if ready is None:
+                    return
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                cached.write_bytes(ready)
+                log.info("графика: стикер модели нарисован — %r", subject)
+            drawn[id(overlay)] = str(cached)
+
+        # Разом, а не по очереди: картинка рисуется 10-30 с, и четыре подряд
+        # заметно удлиняли бы монтаж. Платим только за первые `budget`:
+        # не вышедший стикер не уступает место следующему — это был бы
+        # лишний запрос сверх лимита.
         try:
             async with httpx.AsyncClient() as client:
-                for overlay in wanted:
-                    if len(drawn) >= budget:
-                        break
-                    subject = overlay.sticker_prompt or ""
-                    cached = sticker_cache_path(subject, cfg)
-                    if not (cached.exists() and cached.stat().st_size > 1024):
-                        raw = await generate_openai(
-                            client,
-                            STICKER_IMAGE_PROMPT.format(subject=subject),
-                            api_key=key,
-                            model=images.image_model(cfg)
-                            if cfg.image_provider == "openai"
-                            else images.PROVIDER_IMAGE_MODELS["openai"],
-                            size=STICKER_IMAGE_SIZE,
-                            quality=_sticker_quality(cfg),
-                            transparent=True,
-                            base_url=cfg.openai_base_url,
-                        )
-                        ready = await asyncio.to_thread(_outlined, raw) if raw else None
-                        if ready is None:
-                            continue
-                        cached.parent.mkdir(parents=True, exist_ok=True)
-                        cached.write_bytes(ready)
-                        log.info("графика: стикер модели нарисован — %r", subject)
-                    drawn[id(overlay)] = str(cached)
+                await asyncio.gather(*(draw(client, o) for o in wanted[:budget]))
         except Exception as err:  # noqa: BLE001 — стикер необязателен, ролик важнее
             log.warning("графика: стикеры модели не нарисованы (%s: %s)", type(err).__name__, err)
 

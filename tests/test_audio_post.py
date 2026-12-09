@@ -128,7 +128,8 @@ def make_video(path, audio_graph: str, *, duration: float = 6.0):
 
 def cfg_with(tmp_path, **kw):
     """Настройки с папками ассетов во временной директории (репозиторий не трогаем)."""
-    base = dict(sfx_dir=tmp_path / "sfx", music_dir=tmp_path / "music")
+    # Платный голос (`voice_ai`) здесь не зовётся: сеть и деньги — в своих тестах.
+    base = dict(sfx_dir=tmp_path / "sfx", music_dir=tmp_path / "music", voice_ai="off")
     base.update(kw)
     return default_settings.model_copy(update=base)
 
@@ -1013,3 +1014,39 @@ def test_rnnoise_stays_off_when_it_would_eat_the_music():
     assert rnnoise_eats_the_content({"input_i": -20.1}, {"input_i": -29.9})
     assert rnnoise_eats_the_content({"input_i": -20.0}, None)
     assert rnnoise_eats_the_content({"input_i": -70.0}, {"input_i": -70.0})
+
+
+# ------------------------------------------------------------ голос платным сервисом
+
+
+def _tone_wav(path, *, hz: float, gain_db: float = 0.0, seconds: float = 6.0):
+    ffmpeg(["-f", "lavfi", "-i", f"sine=frequency={hz:g}:duration=3,apad=whole_dur={seconds:g}",
+            "-af", f"volume={gain_db:g}dB", "-ac", "1", "-ar", "48000",
+            "-c:a", "pcm_s16le", str(path)], timeout=60)
+    return path
+
+
+def test_the_paid_voice_track_replaces_the_recorded_voice(tmp_path, voice_video, monkeypatch):
+    """Дорожка сервиса ложится голосом вместо записи; RNNoise на ней уже не нужен."""
+    from src.pipeline import audio_post
+
+    clean = _tone_wav(tmp_path / "clean.wav", hz=440)
+    monkeypatch.setattr(audio_post.voice_ai, "enabled", lambda cfg=None: True)
+    monkeypatch.setattr(audio_post.voice_ai, "isolate_voice", lambda video, cfg=None: (clean, 0.01))
+    track = build_audio(simple_edl(), voice_video, tmp_path / "a.wav",
+                        cfg=cfg_with(tmp_path, voice_ai="fal"))
+    assert track is not None and track.voice_ai and track.voice_ai_cost == pytest.approx(0.01)
+    assert band_rms(track.path, 440, 0.5, 2.0) > band_rms(track.path, VOICE_HZ, 0.5, 2.0) + 20
+
+
+def test_a_paid_voice_track_that_lost_the_content_is_not_used(tmp_path, voice_video, monkeypatch):
+    """Сервис снял почти всё (песня, музыка) — голос остаётся записанным."""
+    from src.pipeline import audio_post
+
+    clean = _tone_wav(tmp_path / "clean.wav", hz=440, gain_db=-20)
+    monkeypatch.setattr(audio_post.voice_ai, "enabled", lambda cfg=None: True)
+    monkeypatch.setattr(audio_post.voice_ai, "isolate_voice", lambda video, cfg=None: (clean, 0.01))
+    track = build_audio(simple_edl(), voice_video, tmp_path / "a.wav",
+                        cfg=cfg_with(tmp_path, voice_ai="fal"))
+    assert track is not None and not track.voice_ai and track.voice_ai_cost == 0.0
+    assert band_rms(track.path, VOICE_HZ, 0.5, 2.0) > band_rms(track.path, 440, 0.5, 2.0) + 20

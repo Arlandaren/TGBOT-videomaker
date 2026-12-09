@@ -56,7 +56,8 @@ def test_each_switch_turns_its_own_stage_off_and_nothing_else():
     # галочку от него зависеть не должен.
     cfg = Settings(_env_file=None, output_fps=60)
     expected = {
-        "studio": {"voice_studio": False, "voice_highpass_hz": 0.0, "voice_denoise_db": 0.0},
+        "studio": {"voice_studio": False, "voice_highpass_hz": 0.0, "voice_denoise_db": 0.0,
+                   "voice_ai": "off"},
         "tracking": {"crop_follow": False},
         "transitions": {"transitions_enabled": False},
         "visuals": {"visuals_enabled": False},

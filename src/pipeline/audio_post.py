@@ -47,6 +47,7 @@ from src.core.config import Settings, settings as default_settings
 from src.core.edl import EDL, Emphasis, Music, Sfx, Timeline, Word, broll_window
 from src.core.preset import Preset, load_preset
 from src.core.proc import capture, ffmpeg
+from src.pipeline import voice_ai
 from src.pipeline.audio import AUDIO_PASS_TIMEOUT, loudnorm_filter, measure_loudness
 from src.pipeline.probe import PROBE_TIMEOUT
 
@@ -971,6 +972,8 @@ class AudioTrack:
     sfx: int = 0
     lufs_in: float | None = None
     target_lufs: float = -16.0
+    voice_ai: bool = False  # голос — дорожка платного сервиса (`voice_ai`)
+    voice_ai_cost: float = 0.0
 
 
 def voice_clean_filter(cfg: Settings | None = None, *, rnnoise: bool = True) -> str:
@@ -1080,17 +1083,24 @@ RNNOISE_MAX_LOSS_DB = 3.0
 # исходника (8-12 кГц: −30.0 в записи, −28.0 после), а эхо зала остаётся
 # снятым: провалы между слогами 12.0 дБ в записи, 20 дБ после — сухо, как
 # с петлички. Стоит в звене RNNoise, а не в тембре: без нейросети верх цел.
+# Тот же предохранитель для платного голоса (`voice_ai`): он тоже оставляет
+# один голос. Порог чуть шире: сервис снимает и громкий уличный фон.
+VOICE_AI_MAX_LOSS_DB = 4.0
 RNNOISE_AIR_HZ = 7000.0
 RNNOISE_AIR_DB = 6.0
 
 
-def rnnoise_eats_the_content(raw: dict[str, float] | None, cleaned: dict[str, float] | None) -> bool:
-    """RNNoise срезал с записи больше `RNNOISE_MAX_LOSS_DB`: там не только голос."""
+def rnnoise_eats_the_content(
+    raw: dict[str, float] | None,
+    cleaned: dict[str, float] | None,
+    limit: float = RNNOISE_MAX_LOSS_DB,
+) -> bool:
+    """Чистка срезала с записи больше `limit` дБ: там не только голос."""
     if not raw or not cleaned or "input_i" not in raw or "input_i" not in cleaned:
         return True  # не измерилось — не рискуем звуком ролика
     if raw["input_i"] <= -70.0:
         return True  # тишина: чистить нечего
-    return raw["input_i"] - cleaned["input_i"] > RNNOISE_MAX_LOSS_DB
+    return raw["input_i"] - cleaned["input_i"] > limit
 
 
 # Откуда фильтр начинает считать сигнал шумом. Ниже −40 dB в записи с телефона
@@ -1271,13 +1281,27 @@ def build_audio(
     edl.music = music[1] if music is not None else None
 
     target = preset.audio.target_lufs
-    raw = measured = measure_loudness(video, target_lufs=target)
+    record = raw = measured = measure_loudness(video, target_lufs=target)
+    # Платный голос (`voice_ai`): дорожка без шума и эха на том же таймлайне.
+    # Срезал музыку или песню записи — не годится, как и RNNoise ниже.
+    voice_src: Path = Path(video)
+    voice_ai_cost = 0.0
+    isolated = voice_ai.isolate_voice(video, cfg) if voice_ai.enabled(cfg) else None
+    if isolated is not None:
+        path, voice_ai_cost = isolated
+        clean = measure_loudness(path, target_lufs=target)
+        if rnnoise_eats_the_content(record, clean, VOICE_AI_MAX_LOSS_DB):
+            log.info("звук: голос ИИ срезал бы музыку или песню записи — обычная чистка")
+        else:
+            voice_src = path
+            raw = measured = clean
     # Что стоит перед нормализацией: чистка и, если включён, «студийный звук».
     # Студийные звенья меняют громкость, поэтому замер для loudnorm с ними
     # снимается заново — уже с того звука, который он получит. Без них замер
     # прежний, один: чистка громкость речи не двигает.
-    voice_pre = voice_clean_filter(cfg)
-    neural = rnnoise_link(cfg)
+    by_ai = voice_src != Path(video)
+    voice_pre = voice_clean_filter(cfg, rnnoise=not by_ai)
+    neural = "" if by_ai else rnnoise_link(cfg)
     if neural and rnnoise_eats_the_content(
         raw, measure_loudness(video, target_lufs=target, pre=neural + ",")
     ):
@@ -1286,8 +1310,8 @@ def build_audio(
     studio = voice_studio_filter(cfg, raw, target_lufs=target)
     if studio:
         voice_pre += studio
-        measured = measure_loudness(video, target_lufs=target, pre=voice_pre)
-    inputs: list[str] = ["-i", str(video)]
+        measured = measure_loudness(voice_src, target_lufs=target, pre=voice_pre)
+    inputs: list[str] = ["-i", str(voice_src)]
     # `apad` + `atrim` фиксируют длину голоса на `total` ДО микса. Без них длину
     # задавал только `-t`, а он умеет резать, но не умеет добавлять: если звуковой
     # поток входа кончался раньше видео (обычное дело после concat), ролик получал
@@ -1396,7 +1420,7 @@ def build_audio(
             "дорожка %s вышла %.3f с вместо %.3f — звук разъедется с видео",
             out.name, real, total,
         )
-    lufs_in = (raw or {}).get("input_i")  # громкость записи, а не обработанного голоса
+    lufs_in = (record or {}).get("input_i")  # громкость записи, а не обработанного голоса
     # На немом входе loudnorm печатает «-inf»: в отчёте джоба это превращается в
     # `-Infinity`, которого нет в JSON и который ломает любого читателя отчёта.
     if lufs_in is not None and not math.isfinite(lufs_in):
@@ -1408,6 +1432,8 @@ def build_audio(
         sfx=len(marks) + clicks,
         lufs_in=lufs_in,
         target_lufs=target,
+        voice_ai=by_ai,
+        voice_ai_cost=voice_ai_cost if by_ai else 0.0,
     )
     log.info(
         "звук сведён: %s (%.2f с), вход %.1f LUFS → цель %.1f LUFS, музыка=%s, эффектов=%d",

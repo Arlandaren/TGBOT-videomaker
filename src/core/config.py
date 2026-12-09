@@ -555,6 +555,12 @@ class Settings(BaseSettings):
     # «посторонний шум ещё убирать должен». Файл модели в `assets/models`;
     # пусто — без неё, как раньше.
     voice_rnnoise_model: Path | None = REPO_ROOT / "assets" / "models" / "rnnoise-lq.rnnn"
+    # Голос платным сервисом (`pipeline/voice_ai.py`): ElevenLabs Voice Isolator
+    # через fal, ключ — `fal_api_key`. Владелец 09.12.2026: «подключай платный
+    # сервис для звука». $0.10 за минуту; сбой или нет ключа — RNNoise, как раньше.
+    voice_ai: Literal["off", "fal"] = "fal"
+    # Ролик длиннее — платный сервис не зовётся (страховка цены).
+    voice_ai_max_minutes: float = 4.0
     # «Студийный звук» (`audio_post.voice_studio_filter`): де-эссер, тембр и
     # мягкая компрессия голоса после чистки. Выключатель общий — на случай,
     # если обработка не понравится; человек выключает её у своего ролика

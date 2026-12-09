@@ -763,6 +763,8 @@ async def process_from_edl(
                     "sfx": track.sfx,
                     "lufs_in": track.lufs_in,
                     "target_lufs": track.target_lufs,
+                    "voice_ai": track.voice_ai,
+                    "voice_ai_cost_usd": track.voice_ai_cost,
                 }
         except Exception as e:  # noqa: BLE001 — сравнение фаз важнее звука
             log.warning("звуковой пост пропущен: %s", e)

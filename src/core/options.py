@@ -353,7 +353,8 @@ def job_settings(cfg: Any, options: JobOptions) -> Any:
             off["image_look"] = picture_of(options.look)
     if not options.studio:
         # Голос как записан: остаётся только выравнивание громкости.
-        off.update(voice_studio=False, voice_highpass_hz=0.0, voice_denoise_db=0.0)
+        off.update(voice_studio=False, voice_highpass_hz=0.0, voice_denoise_db=0.0,
+                   voice_rnnoise_model=None)
     if not options.tracking:
         off["crop_follow"] = False
     if not options.transitions:

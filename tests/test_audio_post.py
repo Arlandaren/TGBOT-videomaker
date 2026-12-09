@@ -316,13 +316,43 @@ def test_the_voice_is_cleaned_before_it_is_levelled():
     from src.core.config import Settings
     from src.pipeline.audio_post import voice_clean_filter
 
-    on = voice_clean_filter(Settings(_env_file=None, voice_highpass_hz=80, voice_denoise_db=8))
+    plain = {"_env_file": None, "voice_rnnoise_model": None}
+    on = voice_clean_filter(Settings(**plain, voice_highpass_hz=80, voice_denoise_db=8))
     assert on.startswith("highpass=f=80,afftdn=nr=8:") and on.endswith(",")
 
-    only_cut = voice_clean_filter(Settings(_env_file=None, voice_highpass_hz=80, voice_denoise_db=0))
+    only_cut = voice_clean_filter(Settings(**plain, voice_highpass_hz=80, voice_denoise_db=0))
     assert only_cut == "highpass=f=80,"
 
-    assert voice_clean_filter(Settings(_env_file=None, voice_highpass_hz=0, voice_denoise_db=0)) == ""
+    assert voice_clean_filter(Settings(**plain, voice_highpass_hz=0, voice_denoise_db=0)) == ""
+
+
+def test_rnnoise_stands_between_the_cut_and_the_soft_denoiser(tmp_path, monkeypatch):
+    """Владелец 09.12.2026: «посторонний шум ещё убирать должен». RNNoise
+    встаёт после среза гула и до `afftdn`; путь к модели экранирован в два слоя
+    (параметр фильтра и описание цепочки). Нет модели или фильтра — звена нет."""
+    from src.core.config import Settings
+    from src.pipeline import audio_post
+
+    model = tmp_path / "it's:here.rnnn"
+    model.write_text("rnnoise-nu model file version 1\n")
+    monkeypatch.setattr(audio_post, "_arnndn_works", lambda link: True)
+    chain = audio_post.voice_clean_filter(
+        Settings(_env_file=None, voice_highpass_hz=80, voice_denoise_db=8, voice_rnnoise_model=model))
+    links = chain.split(",arnndn=")
+    assert links[0] == "highpass=f=80" and ",afftdn=nr=8:" in links[1]
+    assert "it\\\\\\'s\\\\:here.rnnn" in links[1], links[1]
+
+    assert audio_post.rnnoise_link(Settings(_env_file=None, voice_rnnoise_model=tmp_path / "нет")) == ""
+    monkeypatch.setattr(audio_post, "_arnndn_works", lambda link: False)
+    assert audio_post.rnnoise_link(Settings(_env_file=None, voice_rnnoise_model=model)) == ""
+
+
+def test_the_shipped_rnnoise_model_is_in_place():
+    from src.core.config import Settings
+
+    model = Settings(_env_file=None).voice_rnnoise_model
+    assert model is not None and model.is_file()
+    assert model.read_text(encoding="ascii").startswith("rnnoise-nu model file version 1")
 
 
 def test_the_studio_chain_needs_the_switch_and_a_measured_voice():
@@ -968,3 +998,15 @@ def test_a_picture_comes_in_silently_by_default():
     )
     assert SFX_WHOOSH not in [s.name for s in plan_sfx(edl, preset=load_preset("bold"))]
 
+
+
+def test_rnnoise_stays_off_when_it_would_eat_the_music():
+    """RNNoise оставляет голос и снимает остальное — и песню тоже. Замер
+    09.12.2026: речь теряет 0.2-0.8 дБ, трек или речь поверх музыки ~10 дБ."""
+    from src.pipeline.audio_post import rnnoise_eats_the_content
+
+    assert not rnnoise_eats_the_content({"input_i": -13.5}, {"input_i": -13.7})
+    assert not rnnoise_eats_the_content({"input_i": -34.3}, {"input_i": -35.1})
+    assert rnnoise_eats_the_content({"input_i": -20.1}, {"input_i": -29.9})
+    assert rnnoise_eats_the_content({"input_i": -20.0}, None)
+    assert rnnoise_eats_the_content({"input_i": -70.0}, {"input_i": -70.0})

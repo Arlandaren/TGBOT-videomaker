@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -972,15 +973,17 @@ class AudioTrack:
     target_lufs: float = -16.0
 
 
-def voice_clean_filter(cfg: Settings | None = None) -> str:
-    """Чистка голоса перед нормализацией: срез гула и мягкое шумоподавление.
+def voice_clean_filter(cfg: Settings | None = None, *, rnnoise: bool = True) -> str:
+    """Чистка голоса перед нормализацией: срез гула, RNNoise и мягкое шумоподавление.
 
     Ролики снимают на телефон в комнате: гудит холодильник, шумит улица, шипит
     сам микрофон. Нормализация громкости поднимает этот фон вместе с голосом, и
     в готовом ролике он слышен сильнее, чем в исходнике.
 
-    Два звена, оба встроены в ffmpeg (новых зависимостей нет):
+    Три звена, все встроены в ffmpeg (новых зависимостей нет):
     - `highpass` срезает всё ниже голоса — гул, удары по столу, ветер;
+    - `arnndn` (RNNoise, `rnnoise_link`) — нейросеть, что оставляет голос и
+      убирает неровный посторонний шум: улицу, чужие голоса, посуду;
     - `afftdn` вычитает ровный шум. Подавление намеренно мягкое: сильное даёт
       «булькающий» голос, который хуже любого шипения. `tn=1` — фильтр сам
       следит за уровнем шума, поэтому ему не нужен участок тишины для замера.
@@ -992,9 +995,91 @@ def voice_clean_filter(cfg: Settings | None = None) -> str:
     links: list[str] = []
     if cfg.voice_highpass_hz > 0:
         links.append(f"highpass=f={cfg.voice_highpass_hz:g}")
+    neural = rnnoise_link(cfg) if rnnoise else ""
+    if neural:
+        links.append(neural)
     if cfg.voice_denoise_db > 0:
         links.append(f"afftdn=nr={cfg.voice_denoise_db:g}:nf={VOICE_NOISE_FLOOR_DB:g}:tn=1")
     return "".join(link + "," for link in links)
+
+
+# Модель RNNoise — «голос на фоне любого шума» (`leavened-quisling` из
+# github.com/GregorR/rnnoise-models; автор пишет, что модели не объект
+# авторского права). Замер 09.12.2026 на уличной записи (ночь, парковка у ТЦ):
+# зазор между речью и фоном 22.0 дБ в исходнике, 21.8 после прежней чистки
+# (`afftdn` неровный шум не берёт), 28.7 с RNNoise и 30.4 с RNNoise и `afftdn`
+# следом; речь не просела ни на одной (90-й процентиль −10.0…−10.2 дБ).
+# Из трёх моделей того же набора `lq` дала лучший зазор (`cb` 28.0, `bd` 28.5).
+
+
+@functools.lru_cache(maxsize=4)
+def _arnndn_works(link: str) -> bool:
+    """Открывает ли этот ffmpeg модель: прогон десятой доли секунды тишины.
+
+    Звено с моделью, которую ffmpeg не открыл (нет фильтра в сборке, битый
+    файл, путь, который он не читает), роняет ВСЮ цепочку звука ролика. Лучше
+    чистка послабее, чем ролик без звука: такое звено просто не ставится.
+    """
+    try:
+        code, _, err = capture(
+            ["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
+             "anullsrc=r=48000:cl=mono", "-t", "0.1", "-filter_complex", f"[0:a]{link}[a]",
+             "-map", "[a]", "-f", "null", "-"],
+            timeout=PROBE_TIMEOUT,
+        )
+    except Exception as err:  # noqa: BLE001 — нет ответа: звена нет
+        log.warning("звук: проба RNNoise не удалась (%s: %s)", type(err).__name__, err)
+        return False
+    if code != 0:
+        log.warning("звук: RNNoise не встаёт в цепочку — чистка без него: %s", err.strip()[-300:])
+    return code == 0
+
+
+def _filter_path(path: Path) -> str:
+    """Путь для параметра фильтра в цепочке ffmpeg: экранирование в два слоя.
+
+    Первый слой — значение параметра (двоеточие разделяет параметры), второй —
+    описание цепочки (`-filter_complex`), которое снимает один слой обратных
+    косых до разбора параметров. Без второго слоя путь `C:/…` на Windows
+    рвался на двоеточии; на Linux в пути таких знаков обычно нет.
+    """
+    text = path.as_posix()
+    for ch in ("\\", ":", "'"):
+        text = text.replace(ch, "\\" + ch)
+    for ch in ("\\", "'", "[", "]", ",", ";"):
+        text = text.replace(ch, "\\" + ch)
+    return text
+
+
+def rnnoise_link(cfg: Settings | None = None) -> str:
+    """Звено RNNoise или пустая строка: модели нет, файла нет, фильтра в ffmpeg нет."""
+    cfg = cfg or default_settings
+    model = getattr(cfg, "voice_rnnoise_model", None)
+    if not model:
+        return ""
+    model = Path(model)
+    if not model.is_file():
+        log.info("звук: RNNoise пропущен — нет файла модели %s", model)
+        return ""
+    link = f"arnndn=m={_filter_path(model)}"
+    return link if _arnndn_works(link) else ""
+
+
+# Сколько громкости RNNoise вправе срезать с записи. Нейросеть оставляет голос
+# и убирает всё остальное — значит, и музыку, и песню в исходнике. Замер
+# 09.12.2026: речь с уличным шумом теряет 0.2 дБ, тихая речь в комнате 0.8,
+# трек без голоса 9.8, речь поверх музыки 10.0. Срезал больше — значит, съел
+# сам материал ролика, и для этой записи RNNoise не ставится.
+RNNOISE_MAX_LOSS_DB = 3.0
+
+
+def rnnoise_eats_the_content(raw: dict[str, float] | None, cleaned: dict[str, float] | None) -> bool:
+    """RNNoise срезал с записи больше `RNNOISE_MAX_LOSS_DB`: там не только голос."""
+    if not raw or not cleaned or "input_i" not in raw or "input_i" not in cleaned:
+        return True  # не измерилось — не рискуем звуком ролика
+    if raw["input_i"] <= -70.0:
+        return True  # тишина: чистить нечего
+    return raw["input_i"] - cleaned["input_i"] > RNNOISE_MAX_LOSS_DB
 
 
 # Откуда фильтр начинает считать сигнал шумом. Ниже −40 dB в записи с телефона
@@ -1171,6 +1256,12 @@ def build_audio(
     # снимается заново — уже с того звука, который он получит. Без них замер
     # прежний, один: чистка громкость речи не двигает.
     voice_pre = voice_clean_filter(cfg)
+    neural = rnnoise_link(cfg)
+    if neural and rnnoise_eats_the_content(
+        raw, measure_loudness(video, target_lufs=target, pre=neural + ",")
+    ):
+        log.info("звук: RNNoise срезал бы музыку или песню записи — чистка без него")
+        voice_pre = voice_clean_filter(cfg, rnnoise=False)
     studio = voice_studio_filter(cfg, raw, target_lufs=target)
     if studio:
         voice_pre += studio

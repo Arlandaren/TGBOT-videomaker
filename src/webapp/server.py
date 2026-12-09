@@ -86,6 +86,12 @@ async def _lang(request: web.Request) -> str:
 
 async def _fail(request: web.Request, status: int, key: str, *, extra: dict[str, Any] | None = None,
                 **params: Any) -> web.Response:
+    # Каждый отказ — в журнал. 09.12.2026 приём файла с iPhone встал на 64 МБ из
+    # 87, и по журналу нельзя было сказать, отказывал ли ему сервер или куски
+    # просто перестали приходить: отказы не писались никуда.
+    user = request.get(USER_KEY)
+    log.info("api: %s %s → %d %s (пользователь %s)", request.method, request.path, status, key,
+             getattr(user, "id", "?"))
     return _json_error(status, t(key, await _lang(request), **params), **(extra or {}))
 
 
@@ -977,6 +983,10 @@ async def upload_start(request: web.Request) -> web.Response:
         and bool(_FINGERPRINT.match(fingerprint))
         and await _reuse_source(user.id, size, fingerprint, folder / "data")
     )
+    # Начало и конец приёма видны в журнале: «начат» без «принят» — человек
+    # бросил загрузку или у него оборвалась сеть (сколько дошло — размер `data`).
+    log.info("приём %s: начат, пользователь %s, %s, %d МБ%s", upload_id, user.id,
+             str(body.get("name") or "?")[:80], size // (1024 * 1024), " (файл уже был)" if reused else "")
     return web.json_response({
         "upload_id": upload_id,
         "chunk_bytes": cfg.webapp_chunk_mb * 1024 * 1024,
@@ -1330,6 +1340,7 @@ async def upload_finish(request: web.Request) -> web.Response:
         for extra_folder in extra_folders:
             shutil.rmtree(extra_folder, ignore_errors=True)
 
+    log.info("приём %s: принят, пользователь %s → ролик %s", folder.name[len(CLAIMED_PREFIX):], user.id, job.id)
     if status_id is not None:
         watch_job(bot, user.id, status_id, str(job.id), preset)
     fresh = await repo.get_job(job.id)

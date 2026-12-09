@@ -10,6 +10,10 @@
 Куда слать и до какого места уже отослано — в файле `data/notify.json`: он
 переживает перезапуск и выкладку (`update.sh` папку `data/` не трогает).
 
+Туда же — каждый упавший ролик (с 09.12.2026). До этого о сбое владелец узнавал
+от людей: 06–07.12 у одного человека дважды упал один и тот же файл с iPhone, и
+в третий раз он пришёл с ним же, не зная, что дело не в нём.
+
 Роутер подключается ПЕРВЫМ и забирает все сообщения из групп: остальные
 обработчики писались под личный чат и в группе присылали бы туда меню или
 взялись бы монтировать чужое видео.
@@ -34,7 +38,7 @@ from sqlalchemy import func, select
 
 from src.core.config import REPO_ROOT, settings
 from src.db import repo
-from src.db.models import Payment, User
+from src.db.models import Job, JobStatus, Payment, User
 
 log = logging.getLogger(__name__)
 router = Router(name="notify")
@@ -57,15 +61,19 @@ class State:
     chat_id: int
     users_since: datetime
     payments_since: datetime
+    # None — файл записан до уведомлений о сбоях: отсчёт с первого опроса.
+    failures_since: datetime | None = None
 
 
 def load_state(path: Path = STATE_FILE) -> State | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+        failures = raw.get("failures_since")
         return State(
             int(raw["chat_id"]),
             datetime.fromisoformat(raw["users_since"]),
             datetime.fromisoformat(raw["payments_since"]),
+            datetime.fromisoformat(failures) if failures else None,
         )
     except FileNotFoundError:
         return None
@@ -82,6 +90,7 @@ def save_state(state: State, path: Path = STATE_FILE) -> None:
             "chat_id": state.chat_id,
             "users_since": state.users_since.isoformat(),
             "payments_since": state.payments_since.isoformat(),
+            **({"failures_since": state.failures_since.isoformat()} if state.failures_since else {}),
         }),
         encoding="utf-8",
     )
@@ -132,6 +141,38 @@ def payment_text(payment: Payment, user: User | None, count: int) -> str:
     ])
 
 
+# Сколько строк ошибки показывать: первая называет, что упало, последние —
+# почему (у ffmpeg причина в конце вывода, а между ними — перечень дорожек).
+ERROR_HEAD, ERROR_TAIL, ERROR_LINE = 1, 4, 200
+
+
+def error_excerpt(error: str | None) -> str:
+    lines = [line.strip() for line in (error or "").splitlines() if line.strip()]
+    if len(lines) > ERROR_HEAD + ERROR_TAIL:
+        lines = [*lines[:ERROR_HEAD], "…", *lines[-ERROR_TAIL:]]
+    return "\n".join(line[:ERROR_LINE] for line in lines)
+
+
+def failure_text(job: Job, user: User | None, failed: int) -> str:
+    what = {"video": "Ролик", "cover": "Обложка"}.get(job.kind, html.escape(job.kind))
+    if job.version > 1:
+        what += f" (версия {job.version} из редактора)"
+    lines = [f"❌ <b>{what} не собрался</b>", who(job.user_id, user and user.first_name, user and user.username)]
+    if job.stage:
+        lines.append(f"Этап: {html.escape(job.stage)}")
+    if job.source_duration or job.source_size:
+        size = f"{job.source_size / 1e6:.0f} МБ" if job.source_size else "?"
+        length = f"{job.source_duration:.0f} с" if job.source_duration else "?"
+        lines.append(f"Исходник: {length}, {size}")
+    if failed > 1:
+        lines.append(f"⚠ У этого человека за неделю упало уже {failed}")
+    lines.append(f"Код: {html.escape(job.error_code or '?')} · <code>{job.id}</code>")
+    excerpt = error_excerpt(job.error)
+    if excerpt:
+        lines.append(f"<pre>{html.escape(excerpt)}</pre>")
+    return "\n".join(lines)
+
+
 # ------------------------------------------------------------------ выборка
 
 
@@ -166,6 +207,28 @@ async def new_payments(since: datetime, until: datetime) -> list[tuple[datetime,
         return out
 
 
+async def new_failures(since: datetime, until: datetime) -> list[tuple[datetime, str]]:
+    async with repo.session() as s:
+        rows = (await s.execute(
+            select(Job).where(
+                Job.status == JobStatus.FAILED,
+                Job.finished_at > since, Job.finished_at <= until,
+            ).order_by(Job.finished_at).limit(BATCH)
+        )).scalars().all()
+        out = []
+        for job in rows:
+            user = await s.get(User, job.user_id)
+            failed = await s.scalar(
+                select(func.count()).select_from(Job).where(
+                    Job.user_id == job.user_id, Job.status == JobStatus.FAILED,
+                    Job.finished_at > job.finished_at - timedelta(days=7),
+                    Job.finished_at <= job.finished_at,
+                )
+            )
+            out.append((job.finished_at, failure_text(job, user, failed or 1)))
+        return out
+
+
 # ------------------------------------------------------------------ отправка
 
 
@@ -176,8 +239,14 @@ async def poll_once(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None =
     if state is None:
         return 0
     until = (now or datetime.now(timezone.utc)) - SETTLE
+    if state.failures_since is None:
+        # Файл старше уведомлений о сбоях: прошлые сбои в группу не вываливаем.
+        state.failures_since = until
+        save_state(state, path)
     sent = 0
-    for field, fetch in (("payments_since", new_payments), ("users_since", new_users)):
+    for field, fetch in (
+        ("payments_since", new_payments), ("users_since", new_users), ("failures_since", new_failures),
+    ):
         for created_at, text in await fetch(getattr(state, field), until):
             if sent:
                 await asyncio.sleep(PAUSE_S)

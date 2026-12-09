@@ -31,6 +31,7 @@ def stand(tmp_path, monkeypatch):
     rows = {
         "users": [(T0 + timedelta(seconds=i), f"reg{i}") for i in (1, 2)],
         "payments": [(T0 + timedelta(seconds=3), "pay")],
+        "failures": [(T0 + timedelta(seconds=4), "fail")],
     }
 
     def source(kind):
@@ -40,6 +41,7 @@ def stand(tmp_path, monkeypatch):
 
     monkeypatch.setattr(notify, "new_users", source("users"))
     monkeypatch.setattr(notify, "new_payments", source("payments"))
+    monkeypatch.setattr(notify, "new_failures", source("failures"))
     monkeypatch.setattr(notify, "PAUSE_S", 0)
     return path
 
@@ -62,10 +64,10 @@ async def test_first_start_points_at_the_owners_group_and_keeps_a_later_choice(s
 
 
 async def test_every_event_goes_once(stand):
-    notify.save_state(notify.State(-100, T0, T0), stand)
+    notify.save_state(notify.State(-100, T0, T0, T0), stand)
     bot = FakeBot()
-    assert await notify.poll_once(bot, path=stand, now=NOW) == 3
-    assert [text for _, text in bot.sent] == ["pay", "reg1", "reg2"]
+    assert await notify.poll_once(bot, path=stand, now=NOW) == 4
+    assert [text for _, text in bot.sent] == ["pay", "reg1", "reg2", "fail"]
     assert await notify.poll_once(bot, path=stand, now=NOW) == 0
 
 
@@ -115,3 +117,40 @@ async def test_group_messages_never_reach_private_chat_handlers():
         await dp.feed_update(bot, Update(update_id=n, message=message))
     await bot.session.close()
     assert reached == ["private"]
+
+
+async def test_an_old_state_file_does_not_dump_past_failures(stand):
+    """Файл, записанный до уведомлений о сбоях: старые сбои не всплывают, новые идут."""
+    stand.write_text(
+        '{"chat_id": -100, "users_since": "%s", "payments_since": "%s"}' % (NOW.isoformat(), NOW.isoformat()),
+        encoding="utf-8",
+    )
+    bot = FakeBot()
+    assert await notify.poll_once(bot, path=stand, now=NOW + timedelta(seconds=10)) == 0
+    assert notify.load_state(stand).failures_since == NOW + timedelta(seconds=5)
+    assert notify.load_state(stand).users_since == NOW
+
+
+def test_failure_text_names_the_person_the_stage_and_the_cause():
+    import uuid
+
+    from src.db.models import Job
+
+    error = (
+        "ProcError: ffmpeg завершился с кодом 234\n"
+        + "".join(f"  Stream #0:{i} mebx\n" for i in range(9))
+        + "[mp4 @ 0x1] Could not find tag for codec none in stream #2\nConversion failed!"
+    )
+    job = Job(
+        id=uuid.UUID(int=1), user_id=5, kind="video", version=1, stage="Кадрирую 9:16",
+        source_duration=57.9, source_size=91_360_627, error_code="failed", error=error,
+    )
+    user = User(id=5, first_name="Кирилл", username="k")
+    text = notify.failure_text(job, user, 3)
+    assert "Кадрирую 9:16" in text and "@k" in text and "58 с, 91 МБ" in text
+    assert "упало уже 3" in text
+    assert "кодом 234" in text and "Could not find tag" in text
+    assert "Stream #0:0 " not in text  # середина вывода ffmpeg не нужна
+    assert "<b>x" not in notify.failure_text(
+        Job(id=uuid.UUID(int=2), user_id=6, kind="video", version=2, error="<b>x"), None, 1
+    )

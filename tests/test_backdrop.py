@@ -189,6 +189,34 @@ def test_a_failed_cutout_or_a_lost_picture_leaves_a_plain_frame(tmp_path, monkey
     assert calls == [] and "cutout" not in lost and lost["heading"] is None
 
 
+def test_two_people_in_the_frame_are_never_cut_apart(tmp_path, monkeypatch):
+    """Контрольная сборка 09.12.2026: в кадре на двоих вырез оставил одного
+    человека, а от второго — рубашку без головы."""
+    from src.core.track import FaceTrack
+
+    monkeypatch.setattr(matte, "cutout_enabled", lambda: True)
+    track = FaceTrack(fps=30, group=True)
+    (tmp_path / "track.json").write_text(track.model_dump_json(), encoding="utf-8")
+    calls = []
+    runner = lambda request, timeout: calls.append(request) or {"ok": True, "box": [0.3, 0.2, 0.7, 1.0], "share": 0.3}  # noqa: E731
+
+    scene = scene_dict(tmp_path)
+    paper = {**scene_dict(tmp_path), "layout": "paper"}
+    plan = SimpleNamespace(fps=30, duration=20.0, width=1080, height=1920,
+                           meta={"visuals": {"scenes": [scene, paper]}})
+    done = matte.cut_out_scenes(plan, tmp_path / "v.mp4", tmp_path, cfg=cfg_of(tmp_path), runner=runner)
+    assert done == 0 and calls == []
+    # Смена фона — обычным кадром без подписи; лист — с окном и своим заголовком.
+    assert "cutout" not in scene and scene["heading"] is None
+    assert "cutout" not in paper and paper["heading"] is not None
+
+    # Один человек в кадре — вырез работает, как раньше.
+    (tmp_path / "track.json").write_text(FaceTrack(fps=30).model_dump_json(), encoding="utf-8")
+    alone = scene_dict(tmp_path)
+    assert matte.cut_out_scenes(plan_with(alone), tmp_path / "v.mp4", tmp_path, cfg=cfg_of(tmp_path), runner=runner) == 1
+    assert "cutout" in alone
+
+
 def test_a_backdrop_scene_becomes_a_full_frame_still_in_the_plan(tmp_path):
     from tests.test_overlays_core import dress, scene, talk, visuals_of
 

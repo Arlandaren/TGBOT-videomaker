@@ -665,3 +665,61 @@ def test_an_old_track_without_people_still_loads():
     old = FaceTrack.model_validate(raw)
     assert old.people == [] and not old.group
     assert plan_of(steady_edl(), old).blocks
+
+
+# ------------------------------------------------------- место у говорящего по темам
+
+SEATED_THEMES = (
+    "spotlight boardwalk bold chisel cursive deco_line editorial feather heavyweight "
+    "mariable marker modernist nouveau script silk slant"
+).split()
+HOME_THEMES = "glass invitation notebook press pulse widescreen".split()
+
+
+def test_every_theme_is_either_seated_or_deliberately_left_at_the_bottom():
+    """Новая тема обязана попасть в один из списков: молча остаться внизу нельзя
+    (09.12.2026 владелец собрал ролик темой `cursive` и места у говорящего не
+    увидел — оно было включено одной Spotlight)."""
+    from pathlib import Path
+
+    import src.core.preset as preset_mod
+
+    names = {p.stem for p in (Path(preset_mod.__file__).parent / "presets").glob("*.json")}
+    assert names == set(SEATED_THEMES) | set(HOME_THEMES)
+    for name in SEATED_THEMES:
+        assert load_preset(name).caption.follow_speaker, name
+    for name in HOME_THEMES:
+        assert not load_preset(name).caption.follow_speaker, name
+
+
+@pytest.mark.parametrize("name", SEATED_THEMES)
+def test_plain_text_themes_put_the_block_at_the_speaker(name):
+    from src.core.render_plan import FACE_GUARD_DOWN, FACE_GUARD_UP, FACE_WIDTH_RATIO
+
+    face = (0.58, 0.40, 0.10)
+    track = track_of((0.0, 10.0, *face))
+    blocks = plan_of(steady_edl(preset=name), track).blocks
+    home = plan_of(steady_edl(preset=name), None).blocks
+    assert blocks and len(blocks) == len(home)
+    moved = [b for b, h in zip(blocks, home) if b.seated and b.rect != h.rect]
+    if name == "bold":
+        # Тема без `pinned`: блок сам выбирает сторону кадра, место у груди ему
+        # не положено — поле включено на случай, если тему пришпилят.
+        return
+    assert len(moved) >= len(blocks) - 1, name
+    fh = face[2] * H
+    half = FACE_WIDTH_RATIO * fh / 2
+    guard = Rect(face[0] * W - half, face[1] * H - FACE_GUARD_UP * fh, 2 * half,
+                 (FACE_GUARD_UP + FACE_GUARD_DOWN) * fh)
+    for block in blocks:
+        assert 0 <= block.rect.x and block.rect.x + block.rect.width <= W, name
+        assert 0 <= block.rect.y and block.rect.y + block.rect.height <= H, name
+        assert not _overlaps(block.rect, guard), name
+
+
+@pytest.mark.parametrize("name", HOME_THEMES)
+def test_themes_with_a_plate_keep_the_block_at_the_bottom(name):
+    track = track_of((0.0, 10.0, 0.58, 0.40, 0.10))
+    assert [b.rect for b in plan_of(steady_edl(preset=name), track).blocks] == [
+        b.rect for b in plan_of(steady_edl(preset=name), None).blocks
+    ]

@@ -981,6 +981,14 @@ def cut_out_scenes(
         return 0
 
 
+def _group_shot(work: Path) -> bool:
+    """В кадре двое и больше — так решил кроп (`crop.Track.is_group`)."""
+    from src.core.track import load_track
+
+    track = load_track(work / "track.json")
+    return bool(track is not None and track.group)
+
+
 def _cut_out(
     plan: Any,
     video: Path,
@@ -1006,11 +1014,21 @@ def _cut_out(
     total = max(1, round(float(plan.duration) * fps))
     done = 0
     left = CUTOUT_BUDGET_S
+    group = _group_shot(work)
     for index, scene in scenes:
         first = max(0, int(float(scene["start"]) * fps + 0.5))
         last = min(total - 1, int(float(scene["end"]) * fps + 0.5))
         count = last - first + 1
         if count < 2:
+            continue
+        if group:
+            # В кадре двое: модель вырезает одного, а от второго оставляет
+            # обрывки — рубашку без головы (контрольная сборка 09.12.2026).
+            # Сцена остаётся как при несобранном вырезе: с окном, а смена фона —
+            # обычным кадром без подписи места.
+            log.info("вырез спикера: в кадре двое — сцена %d остаётся без выреза", index)
+            if scene.get("layout") in CUTOUT_IN_PLACE:
+                scene["heading"] = None
             continue
         if scene.get("layout") in CUTOUT_IN_PLACE:
             # Смена фона без самой картинки (версию собирает другой сервер, кеш

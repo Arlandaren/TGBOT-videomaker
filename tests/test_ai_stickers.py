@@ -108,7 +108,7 @@ async def test_a_described_sticker_is_drawn_cut_out_and_cached(tmp_path, wire):
     assert len(wire.requests) == 1
     body = json.loads(wire.requests[0].content)
     assert wire.requests[0].url.path.endswith("/images/generations")
-    assert body["background"] == "transparent" and body["quality"] == "medium"
+    assert body["background"] == "transparent" and body["quality"] == "high"
     assert body["size"] == "1024x1024" and "red sports car" in body["prompt"]
 
     asset = Path(got.overlays[0].asset)

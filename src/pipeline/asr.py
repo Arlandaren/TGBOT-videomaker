@@ -749,13 +749,31 @@ def _slice_wav(wav: Path, start: float, end: float, dst: Path) -> Path:
     return dst
 
 
-def _fill_api(
-    clip: Path, pieces: Sequence[tuple[float, float]], client: Any
-) -> list[tuple[str, float, float, float]]:
-    """Кусок моделью текста: слова раскладываются по отрезкам речи куска."""
-    payload = _text_request(clip, "audio/wav", language=None, client=client)
+def _fill_text(clip: Path, client: Any, prompt: str | None = None) -> tuple[str, set[str]]:
+    """Кусок моделью текста: её текст и языки, которые она в нём назвала."""
+    # Подсказка — только когда она есть: без неё запрос тот же, что и раньше.
+    hint = {"prompt": prompt} if prompt else {}
+    payload = _text_request(clip, "audio/wav", language=None, client=client, **hint)
     text = _FILL_UNCLEAR.sub("", str(payload.get("text") or "")).translate(_FILL_APOSTROPHES)
-    return lay_on_speech(_text_tokens(text), pieces)
+    heard = {
+        str(item.get("code") or "").strip().lower()
+        for item in payload.get("languages") or [] if isinstance(item, dict)
+    }
+    return text, heard - {""}
+
+
+def _ask_in_cyrillic(clip: Path, client: Any) -> tuple[str, set[str]]:
+    """Тот же кусок ещё раз, с подсказкой письма. Пустой текст — ответ не годится."""
+    text, heard = _fill_text(clip, client, _TAJIK_PROMPT)
+    latin, cyrillic = _scripts(text)
+    if not cyrillic or latin > cyrillic:
+        return "", heard
+    # Модель, которой нечего сказать о звуке, возвращает саму подсказку.
+    hint = {_key(t) for t in _TAJIK_PROMPT.split()}
+    mine = [_key(t) for t in _text_tokens(text)]
+    if mine and sum(1 for t in mine if t in hint) >= _HINT_ECHO * len(mine):
+        return "", set()
+    return text, heard
 
 
 def fill_unheard(result: ASRResult, wav: Path) -> int:
@@ -774,7 +792,15 @@ def fill_unheard(result: ASRResult, wav: Path) -> int:
         return 0
     added: list[tuple[str, float, float, float]] = []
     seconds, chunks = 0.0, []
+    # Ответы по кускам: [отрезки речи, файл куска, текст]. Письмо записи видно
+    # только по всем кускам сразу, поэтому слова из них собираются после.
+    answers: list[list] = []
+    languages: set[str] = set()
     workdir: Path | None = None
+
+    def sent(pieces: Sequence[tuple[float, float]]) -> float:
+        return pieces[-1][1] - pieces[0][0] + 2 * _FILL_EDGE
+
     try:
         workdir = Path(tempfile.mkdtemp(prefix="reelbot-asr-fill-"))
         chunks = fill_chunks(unheard, _speech_spans(wav, _FILL_PIECE_MS))
@@ -783,19 +809,46 @@ def fill_unheard(result: ASRResult, wav: Path) -> int:
                 start = max(0.0, pieces[0][0] - _FILL_EDGE)
                 clip = _slice_wav(wav, start, pieces[-1][1] + _FILL_EDGE, workdir / f"{n}.wav")
                 result.meta["fill_tried"] = True
-                raw = _fill_api(clip, pieces, client)
-                seconds += pieces[-1][1] - pieces[0][0] + 2 * _FILL_EDGE
-                tokens = [t for t, *_ in raw]
-                if _believable(tokens, sum(b - a for a, b in pieces)) and not _already_heard(
-                    tokens, result.words, pieces[0][0], pieces[-1][1]
-                ):
-                    added += raw
+                text, heard = _fill_text(clip, client)
+                seconds += sent(pieces)
+                languages |= heard
+                answers.append([pieces, clip, text])
+            # Кусок таджикской записи, вышедший латиницей, спрашивается ещё раз
+            # с подсказкой письма (раздел «одно письмо на запись»).
+            if is_tajik(
+                [text for *_, text in answers] + [w.text for w in result.words],
+                result.language, [*languages, str(result.meta.get("heard_language") or "")],
+            ):
+                for answer in answers:
+                    latin, cyrillic = _scripts(answer[2])
+                    if latin <= cyrillic:
+                        continue
+                    try:
+                        again, heard = _ask_in_cyrillic(answer[1], client)
+                        seconds += sent(answer[0])
+                        languages |= heard
+                    except Exception as e:  # noqa: BLE001 — первый ответ уже есть
+                        log.warning("кусок с подсказкой письма не распознан (%s: %s) — "
+                                    "латиница переписывается по буквам", type(e).__name__, e)
+                        break
+                    if again:
+                        answer[2] = again
     except Exception as e:  # noqa: BLE001 — без этих слов ролик всё равно соберётся
         log.warning("речь без слов распознана не вся (%s: %s) — остальное без субтитров",
                     type(e).__name__, e)
     finally:
         if workdir is not None:
             shutil.rmtree(workdir, ignore_errors=True)
+    for pieces, _clip, text in answers:
+        raw = lay_on_speech(_text_tokens(text), pieces)
+        tokens = [t for t, *_ in raw]
+        if _believable(tokens, sum(b - a for a, b in pieces)) and not _already_heard(
+            tokens, result.words, pieces[0][0], pieces[-1][1]
+        ):
+            added += raw
+    if languages:
+        result.meta["fill_languages"] = sorted(
+            languages | set(result.meta.get("fill_languages") or []))
     if seconds:
         price = OPENAI_TEXT_PRICE_PER_MIN.get(settings.openai_asr_text_model, 0.006)
         result.meta["cost_usd"] = round(
@@ -884,6 +937,155 @@ def unreadable_share(words: list[Word]) -> float:
         if not unicodedata.name(ch, "").startswith(("LATIN", "CYRILLIC"))
     )
     return foreign / len(letters)
+
+
+# ------------------------------------------------------------------ одно письмо на запись
+#
+# Ролик владельца 09.12.2026: таджикская речь, а в субтитрах «Assalomu alaykum»,
+# «Tojikiston so'mdan», «Rost» латиницей, рядом «Салом хоҳар» кириллицей и слово
+# «panҷоҳ» двумя письмами сразу. Причина — куски речи модель текста слушает по
+# одному и без подсказки языка (`fill_unheard`): короткая реплика на слух
+# подходит и таджикскому, и узбекскому, и кусок выходит узбекской латиницей.
+# Свести куски к одному письму было некому.
+#
+# Таджикский пишется кириллицей, латиница в нём — ошибка письма, а не выбор.
+# Поэтому в таджикской записи:
+# - кусок, вышедший латиницей, спрашивается у модели текста ещё раз с подсказкой
+#   (`prompt`; по документации OpenAI, сверено 09.12.2026, он в том числе
+#   «выбирает письмо языка») — тогда слова расслышаны заново, таджикскими;
+# - что осталось латиницей — переписывается кириллицей по буквам
+#   (`unify_script`): узбекская латиница передаёт таджикскую речь звук в звук
+#   («panjoh» → «панҷоҳ», «mayda» → «майда»), так что слово остаётся верным.
+#
+# ⚠ Живым запросом подсказка не проверена: ключа OpenAI на машине разработки
+# нет. Поэтому её отказ ничего не ломает: первый ответ уже на руках, и письмо
+# выправляет буквенная замена. Локальный Whisper здесь не помощник — проба на
+# этом ролике: small на `tg` пишет бессмыслицу, large-v3-turbo переводит речь
+# на английский («You don't need $5.5»).
+#
+# Узбекская запись остаётся латиницей: это её письмо. Таджикскую речь выдают
+# язык записи, язык, названный моделью текста в ответе (`languages`), и буквы
+# ҷ ӣ ӯ — их нет ни в русском, ни в узбекском, ни в казахском письме.
+_TAJIK_CODES = frozenset({"tg", "tgk", "fa", "fas", "per", "pes", "prs"})
+_TAJIK_LETTERS = frozenset("ҷӣӯҶӢӮ")
+# Контекст записи на её языке и её письмом — так подсказку велит писать
+# документация («о записи, а не о задаче», «на языке звука»).
+_TAJIK_PROMPT = "Гуфтугӯ ба забони тоҷикӣ, бо хатти кириллӣ. Баъзан ба русӣ ҳам гап мезананд."
+_HINT_ECHO = 0.6  # такая доля слов ответа из самой подсказки — модель её вернула
+_QUOTES = "'ʻʼ‘’`"
+_LATIN_RUN = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ɏ](?:[A-Za-zÀ-ÖØ-öø-ɏ]|(?<=[oOgG])[" + _QUOTES + r"]"
+    r"|[" + _QUOTES + r"](?=[A-Za-zÀ-ÖØ-öø-ɏ]))*"
+)
+_TG_PAIRS = {"sh": "ш", "ch": "ч", "zh": "ж", "kh": "х", "gh": "ғ", "o'": "ӯ", "g'": "ғ",
+             "yo": "ё", "yu": "ю", "ya": "я", "ye": "е"}
+_TG_LETTERS = {
+    "a": "а", "b": "б", "c": "к", "d": "д", "e": "е", "f": "ф", "g": "г", "h": "ҳ", "i": "и",
+    "j": "ҷ", "k": "к", "l": "л", "m": "м", "n": "н", "o": "о", "p": "п", "q": "қ", "r": "р",
+    "s": "с", "t": "т", "u": "у", "v": "в", "w": "в", "x": "х", "y": "й", "z": "з",
+    "ū": "ӯ", "ī": "ӣ", "ş": "ш", "ç": "ч", "ğ": "ғ",
+}
+
+
+def _scripts(text: str) -> tuple[int, int]:
+    """Сколько в тексте букв латиницы и сколько кириллицы."""
+    latin = cyrillic = 0
+    for ch in text:
+        if ch.isalpha():
+            name = unicodedata.name(ch, "")
+            latin += name.startswith("LATIN")
+            cyrillic += name.startswith("CYRILLIC")
+    return latin, cyrillic
+
+
+def is_tajik(texts: Sequence[str], language: str = "", heard: Sequence[str] = ()) -> bool:
+    """В записи таджикская речь: так назван язык или так написаны слова."""
+    if language in _TAJIK_CODES or _TAJIK_CODES.intersection(heard):
+        return True
+    return any(ch in _TAJIK_LETTERS for text in texts for ch in text)
+
+
+def heard_languages(result: ASRResult) -> list[str]:
+    """Языки, названные моделями по ходу распознавания, кроме итогового."""
+    meta = result.meta
+    return [str(meta.get("heard_language") or ""), *(meta.get("fill_languages") or [])]
+
+
+def _tajik_letters(run: str, *, opens_word: bool) -> str:
+    """Отрезок латиницы → таджикская кириллица, регистр сохраняется."""
+    low = run.lower()
+    for quote in _QUOTES[1:]:
+        low = low.replace(quote, "'")
+    out: list[str] = []
+    i = 0
+    while i < len(low):
+        pair, size = low[i:i + 2], 1
+        if pair == "iy" and i and i + 2 == len(low):
+            to, size = "ӣ", 2  # «tojikiy» → «тоҷикӣ»
+        elif pair in _TG_PAIRS:
+            to, size = _TG_PAIRS[pair], 2
+        elif low[i] == "e" and i == 0 and opens_word:
+            to = "э"
+        elif low[i] == "'":
+            to = "ъ"  # «ma'no» → «маъно»
+        else:
+            bare = unicodedata.normalize("NFD", low[i])[0]
+            to = _TG_LETTERS.get(low[i]) or _TG_LETTERS.get(bare) or run[i]
+        out.append(to.upper() if run[i].isupper() else to)
+        i += size
+    return "".join(out)
+
+
+def to_tajik_cyrillic(token: str) -> str:
+    """Латиница слова — кириллицей; знаки и уже кириллические буквы на местах."""
+    def swap(m: re.Match) -> str:
+        before = token[:m.start()]
+        return _tajik_letters(m.group(), opens_word=not any(ch.isalpha() for ch in before))
+
+    return _LATIN_RUN.sub(swap, token)
+
+
+def _is_name(token: str) -> bool:
+    """«iPhone», «BMW», «4K»: цифра или заглавная буква не в начале слова."""
+    letters = [ch for ch in token if ch.isalpha()]
+    return any(ch.isdigit() for ch in token) or any(ch.isupper() for ch in letters[1:])
+
+
+def unify_script(words: list[Word], language: str = "", heard: Sequence[str] = ()) -> int:
+    """Таджикская запись — кириллицей. Правит текст слов на месте, отдаёт число.
+
+    Времени слов не трогает. Латиницей остаются названия: слово из
+    `ASR_KEYTERMS`, слово с цифрой или заглавной внутри и слово с заглавной
+    посреди кириллической фразы («ман Instagram дорам»). Фраза, записанная
+    латиницей целиком, переписывается вся: заглавная там — обычное имя.
+    """
+    if not words or not is_tajik([w.text for w in words], language, heard):
+        return 0
+    keep = {_key(part) for term in _keywords() for part in term.split()}
+    changed = 0
+    phrase: list[Word] = []
+    for n, word in enumerate(words):
+        phrase.append(word)
+        if n < len(words) - 1 and not word.text.rstrip("\"'»”)").endswith((".", "!", "?", "…")):
+            continue
+        counts = [_scripts(w.text) for w in phrase]
+        latin_words = sum(1 for latin, cyrillic in counts if latin and not cyrillic)
+        whole = 2 * latin_words > sum(1 for latin, cyrillic in counts if latin or cyrillic)
+        for at, (w, (latin, cyrillic)) in enumerate(zip(phrase, counts)):
+            if not latin:
+                continue
+            if not cyrillic:  # слово из двух писем названием не бывает
+                if _key(w.text) in keep or _is_name(w.text):
+                    continue
+                first = next(ch for ch in w.text if ch.isalpha())
+                if not whole and at and first.isupper():
+                    continue
+            text = to_tajik_cyrillic(w.text)
+            if text != w.text:
+                w.text = text
+                changed += 1
+        phrase = []
+    return changed
 
 
 # ------------------------------------------------------------------ бэкенды
@@ -1579,7 +1781,10 @@ def _keywords() -> list[str]:
     return out[:_KEYWORDS_MAX]
 
 
-def _text_request(audio: Path, mime: str, *, language: str | None, client: Any) -> dict:
+def _text_request(
+    audio: Path, mime: str, *, language: str | None, client: Any, prompt: str | None = None
+) -> dict:
+    """`prompt` — контекст записи на её языке; им же выбирается письмо языка."""
     model = settings.openai_asr_text_model
     key = settings.openai_asr_api_key or settings.openai_api_key
     data: dict[str, Any] = {"model": model, "temperature": "0"}
@@ -1593,7 +1798,9 @@ def _text_request(audio: Path, mime: str, *, language: str | None, client: Any) 
         if language:
             data["language"] = language
         if terms:
-            data["prompt"] = "Термины: " + ", ".join(terms)
+            prompt = " ".join(filter(None, [prompt, "Термины: " + ", ".join(terms)]))
+    if prompt:
+        data["prompt"] = prompt
     return _post_audio(
         client, f"{settings.openai_base_url.rstrip('/')}/audio/transcriptions",
         headers={"Authorization": f"Bearer {key}"}, data=data, audio=audio, mime=mime,
@@ -1830,6 +2037,11 @@ def transcribe(
             again = align_words(result.words, wav, result.language, duration=result.duration)
             if again:
                 result.meta["aligned_words"] = again
+        fixed = unify_script(result.words, result.language, heard_languages(result))
+        result.meta["script_fixed"] = fixed
+        if fixed:
+            log.info("таджикская речь латиницей переписана кириллицей: %d слов из %d",
+                     fixed, len(result.words))
         unheard = find_unheard_speech(result.words, wav)
         result.meta["unheard_speech"] = [list(span) for span in unheard]
         if unheard:

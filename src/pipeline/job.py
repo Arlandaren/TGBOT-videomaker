@@ -35,7 +35,13 @@ from src.core.track import load_track
 from src.llm.client import LLMClient
 from src.pipeline import broll as broll_mod
 from src.pipeline.visuals import plan_visuals, transitions_only, visuals_llm
-from src.pipeline.asr import ASRResult, transcribe, unreadable_share
+from src.pipeline.asr import (
+    ASRResult,
+    heard_languages,
+    transcribe,
+    unify_script,
+    unreadable_share,
+)
 from src.pipeline.audio_post import build_audio
 from src.pipeline.crop import autocrop, framing_spans
 from src.pipeline.fps import to_output_fps
@@ -327,6 +333,10 @@ async def process_video(
             words, fixes = await clean_transcript(
                 asr.words, llm=llm, language=asr.language, cfg=cfg, audio=voice
             )
+            # Корректор правит слово целиком и письма записи не знает: его
+            # правка латиницей в таджикской речи выправляется так же, как
+            # латиница распознавания (`asr.unify_script`).
+            unify_script(words, asr.language, heard_languages(asr))
             mark("clean", t)
 
         # ---------------------------------------------------------- режиссёр

@@ -1515,3 +1515,186 @@ def test_uzbek_heard_where_russian_was_expected_is_read_in_chunks(monkeypatch, t
     monkeypatch.setattr(asr, "_text_request", lambda *a, **k: {"text": "Salom do'stlar"})
     got = asr._transcribe_openai(wav, language="uz", model_name="large-v3-turbo")
     assert not got.meta.get("filled_words")
+
+
+# ------------------------------------------------------------------ одно письмо на запись
+#
+# Ролик владельца 09.12.2026: таджикская речь, куски распознаны независимо —
+# часть вышла латиницей («Assalomu alaykum», «Tojikiston so'mdan», «Rost»),
+# часть кириллицей («Салом хоҳар», «албатта»), а слово «panҷоҳ» — двумя
+# письмами сразу. Таджикский пишется кириллицей: латиница в нём — ошибка.
+
+
+def _texts(words):
+    return [w.text for w in words]
+
+
+def _ws(*texts):
+    return [_w(t, i * 0.5, i * 0.5 + 0.4) for i, t in enumerate(texts)]
+
+
+def test_tajik_written_in_latin_is_shown_in_cyrillic():
+    from src.pipeline.asr import unify_script
+
+    words = _ws("Assalomu", "alaykum.", "Tojikiston", "so'mdan.", "panҷоҳ", "rubl", "mayda",
+                "сум", "mayda.", "Rost.", "Салом", "хоҳар.", "албатта", "aga.")
+    assert unify_script(words, "tg") == 10
+    assert _texts(words) == ["Ассалому", "алайкум.", "Тоҷикистон", "сӯмдан.", "панҷоҳ", "рубл",
+                             "майда", "сум", "майда.", "Рост.", "Салом", "хоҳар.", "албатта",
+                             "ага."]
+    assert unify_script(words, "tg") == 0, "второй проход ничего не находит"
+
+
+@pytest.mark.parametrize(("latin", "cyrillic"), [
+    ("G'arm", "Ғарм"), ("Shahr", "Шаҳр"), ("choy", "чой"), ("dunyo", "дунё"), ("yak", "як"),
+    ("ma'no", "маъно"), ("qishloq", "қишлоқ"), ("xona", "хона"), ("tojikiy", "тоҷикӣ"),
+    ("erkak", "эркак"), ("Salom", "Салом"), ("oʻzbek", "ӯзбек"), ("Yusuf,", "Юсуф,"),
+    ("«hozir»", "«ҳозир»"), ("bale!", "бале!"),
+])
+def test_latin_spelling_maps_onto_tajik_letters(latin, cyrillic):
+    from src.pipeline.asr import unify_script
+
+    words = _ws(latin)
+    unify_script(words, "tg")
+    assert _texts(words) == [cyrillic]
+
+
+def test_names_keep_their_latin_spelling():
+    """Название посреди кириллической фразы — не ошибка письма: «iPhone»,
+    «BMW», «4K» и слово из `ASR_KEYTERMS` остаются как есть."""
+    from src.pipeline import asr
+
+    words = _ws("Ман", "дар", "YouTube", "ва", "iPhone", "4K", "BMW", "дорам,", "бо", "Cliply",
+                "ва", "Instagram", "ҳам.")
+    assert asr.unify_script(words, "tg") == 0
+    assert _texts(words)[2:7] == ["YouTube", "ва", "iPhone", "4K", "BMW"]
+
+
+def test_keyterms_stay_as_written(monkeypatch):
+    from src.pipeline import asr
+
+    monkeypatch.setattr(asr.settings, "asr_keyterms", "rost, Coffee Bon")
+    words = _ws("Rost", "mayda", "bon.")
+    asr.unify_script(words, "tg")
+    assert _texts(words) == ["Rost", "майда", "bon."]
+
+
+def test_other_recordings_keep_their_script():
+    """Узбекский пишется латиницей, а в русской речи бывают английские слова:
+    без таджикской речи в записи письмо не трогается."""
+    from src.pipeline.asr import unify_script
+
+    uzbek = _ws("Salom", "do'stlar,", "короче", "смотрите.")
+    assert unify_script(uzbek, "uz") == 0 and _texts(uzbek)[:2] == ["Salom", "do'stlar,"]
+    russian = _ws("Это", "просто", "good", "vibes,", "ҳа.")
+    assert unify_script(russian, "ru") == 0 and _texts(russian)[2] == "good"
+
+
+def test_tajik_is_known_by_its_letters_and_by_what_the_model_heard():
+    """whisper-1 таджикскую запись называет и узбекской. Таджикскую речь выдают
+    буквы ҷ ӣ ӯ (их нет ни в русском, ни в узбекском письме) и язык, который
+    модель текста назвала в ответе на кусок."""
+    from src.pipeline.asr import unify_script
+
+    words = _ws("Assalomu", "alaykum.", "Панҷоҳ", "рубл.")
+    assert unify_script(words, "uz") == 2 and _texts(words)[:2] == ["Ассалому", "алайкум."]
+    words = _ws("Assalomu", "alaykum.", "Салом.")
+    assert unify_script(words, "uz", heard=["tg"]) == 2
+    words = _ws("Assalomu", "alaykum.", "Салом.")
+    assert unify_script(words, "uz", heard=["uz", "ru"]) == 0
+
+
+def test_a_latin_chunk_of_a_tajik_recording_is_asked_again_in_cyrillic(monkeypatch, tmp_path):
+    """Кусок, который модель текста записала латиницей, спрашивается ещё раз —
+    с подсказкой письма (`prompt`, по документации OpenAI он выбирает письмо
+    языка): слова тогда не просто переписаны буквами, а расслышаны заново."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    result.language = "tg"
+    asked = []
+
+    def fake_text(audio, mime, *, language, client, prompt=None):
+        asked.append(prompt)
+        if prompt:
+            return {"text": "Ассалому алейкум, панҷоҳ рубл майда надоред?",
+                    "languages": [{"code": "tg"}]}
+        return {"text": "Assalomu alaykum, panjoh rubl mayda nadored?",
+                "languages": [{"code": "uz"}]}
+
+    monkeypatch.setattr(asr, "_text_request", fake_text)
+    assert asr.fill_unheard(result, wav) == 6
+    assert asked[0] is None and "тоҷикӣ" in asked[1] and len(asked) == 2
+    assert _texts(result.words)[:6] == ["Ассалому", "алейкум,", "панҷоҳ", "рубл", "майда",
+                                        "надоред?"]
+    assert result.meta["fill_languages"] == ["tg", "uz"]
+    # Оба запроса оплачены.
+    assert result.meta["cost_usd"] == pytest.approx(2 * (8.5 + 0.3) / 60 * 0.0045, abs=2e-5)
+
+
+@pytest.mark.parametrize("second", ["latin", "error", "echo"])
+def test_a_chunk_that_stays_latin_is_spelled_in_cyrillic_anyway(monkeypatch, tmp_path, second):
+    """Подсказка не помогла, API её отклонил или модель вернула саму подсказку —
+    кусок не теряется: его слова переписываются кириллицей по буквам."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    asked = []
+
+    def fake_text(audio, mime, *, language, client, prompt=None):
+        asked.append(prompt)
+        if not prompt:
+            return {"text": "Assalomu alaykum. Панҷоҳ rubl mayda."}
+        if second == "error":
+            raise RuntimeError("OpenAI gpt-transcribe 400: prompt is not supported")
+        return {"text": prompt if second == "echo" else "Assalomu alaykum. Panjoh rubl mayda."}
+
+    monkeypatch.setattr(asr, "_text_request", fake_text)
+    assert asr.fill_unheard(result, wav) == 5 and len(asked) == 2
+    assert asr.unify_script(result.words, result.language, asr.heard_languages(result)) == 4
+    assert _texts(result.words)[:5] == ["Ассалому", "алайкум.", "Панҷоҳ", "рубл", "майда."]
+    # Отклонённый запрос не оплачен, выполненный — оплачен.
+    paid = 1 if second == "error" else 2
+    assert result.meta["cost_usd"] == pytest.approx(paid * (8.5 + 0.3) / 60 * 0.0045, abs=2e-5)
+
+
+def test_cyrillic_chunks_are_not_asked_twice(monkeypatch, tmp_path):
+    """Второй запрос — только куску, записанному латиницей, и только в
+    таджикской записи: узбекская речь остаётся латиницей и стоит как раньше."""
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    result.language = "tg"
+    sent = []
+    monkeypatch.setattr(asr, "_text_request",
+                        lambda *a, **k: sent.append(k) or {"text": "Салом хоҳар, албатта aga."})
+    assert asr.fill_unheard(result, wav) == 4 and len(sent) == 1
+
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    sent.clear()
+    monkeypatch.setattr(asr, "_text_request",
+                        lambda *a, **k: sent.append(k) or {"text": "Salom do'stlar, qalaysiz?"})
+    assert asr.fill_unheard(result, wav) == 3 and len(sent) == 1
+    assert _texts(result.words)[:3] == ["Salom", "do'stlar,", "qalaysiz?"]
+
+
+def test_the_script_hint_is_sent_as_a_prompt(monkeypatch, tmp_path):
+    from src.pipeline import asr
+
+    requests = _fake_api(monkeypatch, [(200, {"text": "Салом"}), (200, {"text": "Салом"})],
+                         text_model="gpt-transcribe", keyterms="Cliply")
+    wav = _wav(tmp_path / "a.wav", [(0.0, 1.0)])
+    with asr._openai_client() as client:
+        asr._text_request(wav, "audio/wav", language=None, client=client, prompt="Гуфтугӯ")
+        asr._text_request(wav, "audio/wav", language=None, client=client)
+    first, second = _form(requests[0]), _form(requests[1])
+    assert 'name="prompt"' in first and "Гуфтугӯ" in first and 'name="keywords[]"' in first
+    assert 'name="prompt"' not in second
+
+
+def test_the_script_is_put_right_after_any_backend(monkeypatch, tmp_path):
+    """Письмо выправляется и на выходе распознавания любым бэкендом."""
+    from src.pipeline import asr
+
+    wav = _wav(tmp_path / "a.wav", [(0.0, 2.0)])
+    monkeypatch.setattr(asr.settings, "asr_backend", "faster_whisper")
+    monkeypatch.setattr(asr, "_transcribe_faster_whisper", lambda wav, *, language, model_name: (
+        asr.ASRResult(words=_ws("Salom", "бародар,", "panҷоҳ", "rubl."), language="tg",
+                      backend="faster_whisper", model=model_name, duration=2.0)))
+    got = asr.transcribe(wav, language="ru")
+    assert _texts(got.words) == ["Салом", "бародар,", "панҷоҳ", "рубл."]
+    assert got.meta["script_fixed"] == 3

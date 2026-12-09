@@ -483,11 +483,15 @@ const GLYPHS: Record<DecorGlyph, GlyphShape> = {
 };
 
 /**
- * Декор: россыпь знаков. Каждый знак живёт своей жизнью (`markAt`): проступает
+ * Декор: россыпь знаков. Каждый знак живёт своей жизнью (`markAt`): вылетает
  * со своей задержкой и покачивается со своей фазой. Центр и кегль знака —
  * числа плана; кегль здесь — высота знака.
+ *
+ * У знака с картинкой из набора (`overlay.asset`) рисуется она — тем же
+ * вырезанным стикером с тенью, что и обычный стикер, в квадрате со стороной
+ * в кегль; контур остаётся знакам без картинки.
  */
-const Decor: React.FC<{ overlay: PlanOverlay }> = ({ overlay }) => {
+const Decor: React.FC<{ overlay: PlanOverlay; prefix: string }> = ({ overlay, prefix }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const shape = overlay.glyph ? GLYPHS[overlay.glyph] : undefined;
@@ -496,6 +500,7 @@ const Decor: React.FC<{ overlay: PlanOverlay }> = ({ overlay }) => {
   if (frame <= frameOf(overlay.start, fps) || frame >= frameOf(overlay.end, fps)) return null;
   const base = overlay.color || "#FFFFFF";
   const [bw, bh] = shape.box;
+  const art = overlay.asset ? assetUrl(prefix, overlay.asset) : null;
   return (
     <>
       {marks.map((mark, i) => {
@@ -504,7 +509,7 @@ const Decor: React.FC<{ overlay: PlanOverlay }> = ({ overlay }) => {
         const color =
           overlay.glyph === "confetti" ? CONFETTI[i % CONFETTI.length] : base;
         const height = mark.size;
-        const width = (mark.size * bw) / bh;
+        const width = art ? mark.size : (mark.size * bw) / bh;
         return (
           <div
             key={i}
@@ -521,22 +526,26 @@ const Decor: React.FC<{ overlay: PlanOverlay }> = ({ overlay }) => {
               willChange: "transform, opacity",
             }}
           >
-            <svg
-              viewBox={`0 0 ${bw} ${bh}`}
-              width="100%"
-              height="100%"
-              style={{ display: "block", overflow: "visible" }}
-            >
-              {/*
-                Тёмный оттиск со сдвигом вниз: полупрозрачный белый знак на
-                светлой стене без него пропадает. Копия контура, а не фильтр —
-                и группой, чтобы стрелка не темнела там, где её линии сходятся.
-              */}
-              <g transform={`translate(0 ${(bh * 0.03).toFixed(1)})`} opacity={0.32}>
-                {shape.draw("#000000")}
-              </g>
-              {shape.draw(color)}
-            </svg>
+            {art ? (
+              <StickerImage src={art} width={width} height={height} />
+            ) : (
+              <svg
+                viewBox={`0 0 ${bw} ${bh}`}
+                width="100%"
+                height="100%"
+                style={{ display: "block", overflow: "visible" }}
+              >
+                {/*
+                  Тёмный оттиск со сдвигом вниз: полупрозрачный белый знак на
+                  светлой стене без него пропадает. Копия контура, а не фильтр —
+                  и группой, чтобы стрелка не темнела там, где её линии сходятся.
+                */}
+                <g transform={`translate(0 ${(bh * 0.03).toFixed(1)})`} opacity={0.32}>
+                  {shape.draw("#000000")}
+                </g>
+                {shape.draw(color)}
+              </svg>
+            )}
           </div>
         );
       })}
@@ -1062,7 +1071,7 @@ export const Overlays: React.FC<{ plan: RenderPlan }> = ({ plan }) => {
       {all.map((overlay, i) => {
         const node =
           overlay.kind === "decor" ? (
-            <Decor key={i} overlay={overlay} />
+            <Decor key={i} overlay={overlay} prefix={prefix} />
           ) : (
             <Element key={i} overlay={overlay} ctx={ctx} />
           );

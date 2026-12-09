@@ -32,6 +32,9 @@ export type PlanMark = {
   rotate: number;
   opacity: number;
   phase: number;
+  /** Откуда знак вылетает: сдвиг от места покоя, пиксели. Нет — появляется на месте. */
+  from_x?: number;
+  from_y?: number;
 };
 
 export type PlanOverlay = {

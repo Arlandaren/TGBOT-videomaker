@@ -44,15 +44,23 @@ export const SLIDE_MAX_PX = 120;
 export const FLOAT_PERIOD_S = 2.6;
 export const FLOAT_SWAY_DEG = 1.6;
 
-/** Декор: задержка между знаками, с, и с какого масштаба знак проступает. */
-export const MARK_STAGGER_S = 0.11;
-export const MARK_FROM = 0.78;
-export const MARK_OUT = 0.9;
-export const MARK_PERIOD_S = 3.4;
+/**
+ * Декор: знак выскакивает из-за головы — с малого масштаба, с перелётом и
+ * доворотом, — а уходя, сжимается. Задержка между знаками, с; с какого
+ * масштаба стартует и до какого сжимается; сила перелёта (`easeOutBack`);
+ * во сколько раз альфа набирается быстрее входа; доворот на входе, градусы.
+ */
+export const MARK_STAGGER_S = 0.09;
+export const MARK_FROM = 0.3;
+export const MARK_OUT = 0.55;
+export const MARK_BACK = 2.6;
+export const MARK_FADE = 2.5;
+export const MARK_TWIST_DEG = 22;
+export const MARK_PERIOD_S = 2.6;
 /** Амплитуда покачивания и снос вверх за секунду — в долях кегля знака. */
-export const MARK_FLOAT_RATIO = 0.055;
+export const MARK_FLOAT_RATIO = 0.06;
 export const MARK_DRIFT_RATIO = 0.045;
-export const MARK_SWAY_DEG = 3.5;
+export const MARK_SWAY_DEG = 5;
 
 /** Метка карты: сколько падает, с, с какой высоты (доля высоты карты), отскок. */
 export const PIN_DROP_S = 0.42;
@@ -395,8 +403,10 @@ export const markDelay = (overlay, index, fps) => {
 };
 
 /**
- * Состояние одного знака декора: проступает со своей задержкой, плывёт вверх и
- * покачивается со своей фазой, уходят все знаки вместе, заканчивая в `end`.
+ * Состояние одного знака декора: со своей задержкой вылетает из точки
+ * (`mark.from_x`, `mark.from_y` — сдвиг от места покоя, обычно к голове),
+ * перелетает свой размер и садится, доворачиваясь; дальше плывёт вверх и
+ * покачивается со своей фазой. Уходят все знаки вместе, сжимаясь, к `end`.
  *
  * `opacity` — уже с собственной прозрачностью знака (`mark.opacity`), `rotate`
  * — полный угол. `dx`/`dy` — сдвиг от центра знака (`mark.x`, `mark.y`).
@@ -413,10 +423,17 @@ export const markAt = (overlay, index, frame, fps) => {
   const t = clamp01((frame - begin) / animFrames(overlay.in_frames));
   const q = clamp01((f1 - frame) / animFrames(overlay.out_frames));
   const gone = 1 - q;
-  const fade = Math.min(smoothstep(t), smoothstep(q));
+  // Альфа набирается раньше, чем знак долетит: перелёт виден уже плотным.
+  const fade = Math.min(smoothstep(t * MARK_FADE), smoothstep(q));
   const opacity = (Number(mark.opacity) || 0) * fade;
-  // Записано от единицы вниз: в покое оба вычитаемых — точный ноль.
-  const scale = (1 - (1 - MARK_FROM) * (1 - easeOut(t))) * (1 - (1 - MARK_OUT) * gone * gone);
+  // Перелёт — `easeOutBack`. Записано от единицы вниз: в покое оба
+  // вычитаемых — точный ноль.
+  const u = t - 1;
+  const back = 1 + (MARK_BACK + 1) * u * u * u + MARK_BACK * u * u;
+  const scale = (1 - (1 - MARK_FROM) * (1 - back)) * (1 - (1 - MARK_OUT) * gone * gone);
+  // Сколько пути ещё осталось: единица на старте, ноль на месте.
+  const away = 1 - easeOut(t);
+  const twist = (index % 2 ? 1 : -1) * MARK_TWIST_DEG * away;
 
   // Время общее для всех знаков (от начала декора), фаза у каждого своя:
   // тогда знаки не дышат в унисон, но и не дёргаются при своём появлении.
@@ -429,9 +446,15 @@ export const markAt = (overlay, index, frame, fps) => {
     visible: opacity > 0,
     opacity,
     scale,
-    dx: wave * 0.6 * Math.cos(TAU * (seconds / (MARK_PERIOD_S * 1.3) + phase)),
-    dy: wave * Math.sin(TAU * (seconds / MARK_PERIOD_S + phase)) - size * MARK_DRIFT_RATIO * lived,
-    rotate: rest + MARK_SWAY_DEG * Math.sin(TAU * (seconds / (MARK_PERIOD_S * 0.9) + phase)),
+    dx:
+      (Number(mark.from_x) || 0) * away +
+      wave * 0.6 * Math.cos(TAU * (seconds / (MARK_PERIOD_S * 1.3) + phase)),
+    dy:
+      (Number(mark.from_y) || 0) * away +
+      wave * Math.sin(TAU * (seconds / MARK_PERIOD_S + phase)) -
+      size * MARK_DRIFT_RATIO * lived,
+    rotate:
+      rest + twist + MARK_SWAY_DEG * Math.sin(TAU * (seconds / (MARK_PERIOD_S * 0.9) + phase)),
   };
 };
 

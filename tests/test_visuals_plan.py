@@ -1160,6 +1160,42 @@ def test_taste_thins_a_valid_sheet_numbers_first_decor_last():
     assert planner.tasteful(got, edl) == got, "повторное прореживание лист не меняет"
 
 
+def test_question_marks_stay_only_where_a_question_is_asked():
+    """Владелец, 09.12.2026: знаки вопроса «не там, где нужно». Фразы — из листов
+    прода, где модель ставила их на тему вопроса, а не на вопрос."""
+    edl = edl_of(
+        "Дай мне ответ, милашка. У тебя лям есть? Конечно есть. "
+        "20 тысяч переведу тому, кто придумает название. А в чём подвох? Она бодрая."
+    )
+    asked = planner.asked_questions(edl.words)
+
+    def mark(word: int, until: int | None = None) -> Overlay:
+        return decor(word, "question", until_word_idx=until)
+
+    assert not asked(mark(2)), "«ответ» — не вопрос"
+    assert asked(mark(4, 7)) and asked(mark(7)), "«У тебя лям есть?»"
+    assert not asked(mark(8, 9))
+    assert not asked(mark(13, 16)), "«кто придумает» посреди утверждения"
+    assert asked(mark(17, 20)), "«А в чём подвох?»"
+    assert asked(mark(9, 10)) is False and asked(mark(7, 9)), "задевает вопрос — остаётся"
+
+    full = sanitize_visuals(sheet(decor(0, "sparkle"), mark(8, 9), mark(13, 16), mark(18, 20)), edl)
+    assert len(full.overlays) == 4, "правила листа эти знаки пропускают — снимает их мера"
+    got = planner.tasteful(full, edl)
+    # Чужие знаки не тронуты, из трёх вопросов остался настоящий.
+    assert [(o.glyph, o.word_idx) for o in got.overlays] == [("sparkle", 0), ("question", 18)]
+    assert planner.tasteful(got, edl) == got
+
+
+def test_without_punctuation_a_question_needs_a_question_word():
+    """Песня и старый ASR знаков не дают: остаётся слово, которое бывает только вопросом."""
+    edl = edl_of("дай мне ответ милашка почему ты молчишь скажи кто придумает название")
+    asked = planner.asked_questions(edl.words)
+    assert not asked(decor(2, "question"))
+    assert asked(decor(4, "question", until_word_idx=6)) and asked(decor(5, "question"))
+    assert not asked(decor(9, "question", until_word_idx=10))
+
+
 def test_transitions_are_thinned_to_one_in_ten_seconds():
     """Владелец, 04.12.2026: переходов слишком много (было 10 на 48 с) — «реже»."""
     edl = story()

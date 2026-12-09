@@ -30,7 +30,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Mapping, Sequence, get_args
+from typing import Any, Callable, Mapping, Sequence, get_args
 
 from pydantic import ValidationError
 
@@ -734,6 +734,44 @@ def decor_marks(words: Sequence[Word]) -> list[Overlay]:
     return out
 
 
+# Вопросительное слово в транскрипте без знаков ищется от стольких слов до
+# декора: модель ставит знаки на «почему» или на слово-два после него.
+QUESTION_LOOKBACK = 3
+
+
+def asked_questions(words: Sequence[Word]) -> Callable[[Overlay], bool]:
+    """Проверка «на этих словах правда задают вопрос» для знаков вопроса.
+
+    09.12.2026 владелец: вопросительные знаки «иногда не там, где нужно». По
+    листам прода модель ставила их на слово «ответ» («Дай мне ответ, милашка»),
+    на «кто» посреди утверждения («20 тысяч переведу тому, кто придумает») и
+    на «интересно» — то есть на тему вопроса, а не на вопрос. Знак вопроса в
+    кадре оправдан одним: фраза кончается на «?». У транскрипта вовсе без
+    знаков (песня, старый ASR) остаётся прежняя примета — рядом стоит слово,
+    которое бывает только вопросом.
+    """
+    place = {word.idx: pos for pos, word in enumerate(words)}
+    sentences = _sentences(words)
+    punctuated = any(marks for _, _, marks in sentences)
+
+    def asked(overlay: Overlay) -> bool:
+        first = place.get(overlay.word_idx)
+        if first is None:
+            return False
+        last = place.get(overlay.until_word_idx, first) if overlay.until_word_idx is not None else first
+        last = max(first, last)
+        if punctuated:
+            return any(
+                "?" in marks for start, end, marks in sentences if start <= last and end >= first
+            )
+        return any(
+            normalize_word(words[pos].text) in _STRONG_QUESTION
+            for pos in range(max(0, first - QUESTION_LOOKBACK), last + 1)
+        )
+
+    return asked
+
+
 # --------------------------------------------------------------------------- расстановщик без LLM
 
 # Не чаще одного стикера на столько секунд ролика. Стикер по словарю — догадка
@@ -988,11 +1026,20 @@ def tasteful(sheet: Visuals, edl: EDL, *, backdrops: int = 0) -> Visuals:
     """
     window_of = window_of_edl(edl)
     cap = taste_cap(edl.timeline().duration)
+    asked = asked_questions([w for w in edl.words if window_of(w.idx) is not None])
+
+    def fits(overlay: Overlay) -> bool:
+        """Знаки вопроса остаются только там, где вопрос задан."""
+        if overlay.kind != "decor" or overlay.glyph != "question" or asked(overlay):
+            return True
+        log.info("знаки вопроса на слове %d сняты: вопроса там нет", overlay.word_idx)
+        return False
+
     pool = sorted(
         (
             (_TASTE_ORDER.get(o.kind, 9), window[0], i, o)
             for i, o in enumerate(sheet.overlays)
-            if (window := window_of(o.word_idx)) is not None
+            if (window := window_of(o.word_idx)) is not None and fits(o)
         ),
         key=lambda c: c[:3],
     )

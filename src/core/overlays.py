@@ -214,7 +214,25 @@ PHOTO_ASPECT = 0.8  # пропорция фото, когда файл не из
 # Знак декора в кадре живёт: покачивается и всплывает (`motion.mjs`, `markAt`).
 # На столько его кегля он уходит вверх за жизнь декора и в стороны при качании.
 MARK_RISE = 0.25
-MARK_SWAY = 0.06
+MARK_SWAY = 0.1
+# Знаки, у которых есть рисунок в наборе стикеров: объёмная картинка вместо
+# плоского контура (владелец 09.12.2026: «сами стикеры некачественные»). Ключ
+# набора по знаку; стрелка и конфетти остаются контурами.
+MARK_ART = {"question": "question", "exclaim": "exclamation", "sparkle": "sparkles"}
+# Знаков в россыпи: три-четыре крупных у головы читаются как приём, шесть-семь
+# по всему кадру — как мусор (тот же разговор 09.12.2026: «не там, где нужно»).
+MARK_COUNT = 3
+# Знак вылетает из-за головы: стартует на этой доле пути от своего места к ней.
+MARK_FROM_HEAD = 0.6
+# Россыпь держится у головы: центр знака не дальше стольких высот головы от её
+# центра (и не меньше доли высоты кадра — у мелкой головы на общем плане), и не
+# ниже головы больше чем на эту долю её высоты. Тесно — круг шире в `MARK_WIDER`.
+MARK_REACH = 1.4
+MARK_REACH_MIN = 0.16
+MARK_BELOW = 0.35
+MARK_WIDER = (1.0, 1.5, 2.2)
+# Пробы лиц остальных людей кадра берутся с запасом по времени (как у субтитра).
+MARK_PEOPLE_PAD_S = 0.6
 
 # --------------------------------------------------------------------------- сцены
 
@@ -847,6 +865,11 @@ def _guard(cx: float, cy: float, h: float) -> Rect:
     return Rect(cx - half, cy - FACE_GUARD_UP * h, 2 * half, (FACE_GUARD_UP + FACE_GUARD_DOWN) * h)
 
 
+def _whole_head(box: Rect, h: float) -> Rect:
+    """Голова целиком по боксу лица «от глаз до подбородка»: с причёской и шеей."""
+    return Rect(box.x - 0.15 * h, box.y - 0.7 * h, box.width + 0.3 * h, box.height + 0.85 * h)
+
+
 def face_at(
     track: FaceTrack | None, start: float, end: float, frame: tuple[int, int]
 ) -> _Face:
@@ -1125,12 +1148,16 @@ class _Dresser:
         """Россыпь знаков вокруг головы или `None`, если им негде встать.
 
         Кадр делится на клетки, в каждой — одно возможное место знака со своим
-        кеглем. Места, где знак задел бы голову, текст, вставку или другой
-        элемент, отбрасываются сразу. Из оставшихся знаки берутся по секторам
-        вокруг головы, в каждом — ближайшее к ней место: так россыпь окружает
-        голову, а не сбивается в угол, и при этом сама находит, где свободно, —
-        на крупном плане, где по бокам от лица кадра уже нет, знаки встают
-        рядом над головой.
+        кеглем. Места, где знак задел бы голову, лицо второго человека, текст,
+        вставку или другой элемент, отбрасываются сразу. Из оставшихся знаки
+        берутся по секторам вокруг головы, в каждом — ближайшее к ней место:
+        так россыпь окружает голову, а не сбивается в угол, и при этом сама
+        находит, где свободно, — на крупном плане, где по бокам от лица кадра
+        уже нет, знаки встают рядом над головой.
+
+        Знаки (кроме конфетти) ищут место сначала в «ореоле» у головы — над
+        ней и по бокам, не ниже плеч; тесно — ореол расширяется, и только
+        потом открывается весь кадр.
 
         Меньше трёх знаков — это не россыпь, а мусор в кадре: декор выпадает.
         """
@@ -1140,12 +1167,25 @@ class _Dresser:
         band = free_band(self.ps, self.frame, solid)
         # Голова целиком, с причёской и шеей: знак на макушке читается как
         # дефект маски, а не как приём.
-        head = Rect(
-            face.box.x - 0.15 * face.h,
-            face.box.y - 0.7 * face.h,
-            face.box.width + 0.3 * face.h,
-            face.box.height + 0.85 * face.h,
-        )
+        head = _whole_head(face.box, face.h)
+        # Второй человек в кадре: знак на его лице — такая же ошибка, как на
+        # лице говорящего.
+        solid = [*solid, *self.bystanders(start, end, face)]
+        if overlay.glyph != "confetti":
+            # Знаки стоят у головы — над ней и по бокам, а не на груди и не в
+            # дальнем углу: вопрос «висит» над тем, кто его задаёт.
+            reach = max(MARK_REACH * head.height, MARK_REACH_MIN * self.height)
+            for wider in MARK_WIDER:
+                r = reach * wider
+                halo = Rect(
+                    head.center_x - 1.15 * r,
+                    head.center_y - r,
+                    2.3 * r,
+                    r + MARK_BELOW * head.height,
+                )
+                marks = self.scatter(overlay, seed, [*solid, head, *taken], head, band, halo)
+                if marks is not None:
+                    return marks
         marks = self.scatter(overlay, seed, [*solid, head, *taken], head, band)
         if marks is None:
             # Крупный план: голова занимает кадр почти целиком, и вокруг неё
@@ -1160,6 +1200,19 @@ class _Dresser:
             marks = self.scatter(overlay, seed, [*solid, brow, *taken], head, band)
         return marks
 
+    def bystanders(self, start: float, end: float, face: _Face) -> list[Rect]:
+        """Лица остальных людей кадра за время `start..end` (`FaceTrack.people`)."""
+        out: list[Rect] = []
+        for one in getattr(self.track, "people", None) or ():
+            if not start - MARK_PEOPLE_PAD_S <= one.t <= end + MARK_PEOPLE_PAD_S:
+                continue
+            tall = one.h * self.height
+            box = _guard(one.cx * self.width, one.cy * self.height, tall)
+            # Проба самого говорящего: его голова и так закрыта от знаков.
+            if not box.overlaps(face.box):
+                out.append(_whole_head(box, tall))
+        return out
+
     def scatter(
         self,
         overlay: Overlay,
@@ -1167,18 +1220,24 @@ class _Dresser:
         zones: Sequence[Rect],
         head: Rect,
         band: tuple[float, float],
+        within: Rect | None = None,
     ) -> list[PlanMark] | None:
-        """Знаки декора мимо зон `zones`, вокруг `head`; `None` — меньше трёх."""
+        """Знаки декора мимо зон `zones`, вокруг `head`; `None` — меньше трёх.
+
+        `within` — где разрешён центр знака; без него — весь кадр."""
         top, bottom = max(self.sy, band[0]), min(self.floor, band[1])
         left, right = self.sx, self.width - self.sx
         low, high = {
-            "sparkle": (0.03, 0.06),
+            "sparkle": (0.045, 0.075),
             "arrow": (0.045, 0.07),
             "confetti": (0.02, 0.034),
-        }.get(overlay.glyph or "", (0.05, 0.085))
+        }.get(overlay.glyph or "", (0.065, 0.1))
         rng = random.Random(seed)
-        # Конфетти — мелкие кусочки, и их много; знаков — пять-семь.
-        count = (10 if overlay.glyph == "confetti" else 5) + seed % 3
+        # Конфетти — мелкие кусочки, и их много; знаков — три-четыре.
+        confetti = overlay.glyph == "confetti"
+        count = 10 + seed % 3 if confetti else MARK_COUNT + seed % 2
+        # Картинка из набора непрозрачна, как любой стикер; контур — как был.
+        art = overlay.glyph in MARK_ART
         cell = 0.07 * self.height
         cols, rows = int((right - left) // cell), int((bottom - top) // cell)
         if cols < 1 or rows < 1:
@@ -1209,13 +1268,20 @@ class _Dresser:
                     round(min(max(y, top + up), bottom - down), 1),
                     size,
                     tilt,
-                    opacity,
+                    1.0 if art else opacity,
                     phase,
                 )
+                if not confetti:
+                    mark.from_x = round((hub[0] - mark.x) * MARK_FROM_HEAD, 1)
+                    mark.from_y = round((hub[1] - mark.y) * MARK_FROM_HEAD, 1)
                 box = mark_box(mark)
                 reach = Rect(mark.x - side, mark.y - up, 2 * side, up + down)
                 # Прижатое к краю место округлено до десятых: допуск на это.
                 if not self.inside(reach.inset(0.06)):
+                    continue
+                if within is not None and not (
+                    within.x <= mark.x <= within.right and within.y <= mark.y <= within.bottom
+                ):
                     continue
                 if any(reach.overlaps(zone, gap=self.tight) for zone in zones):
                     continue
@@ -1385,11 +1451,14 @@ class _Dresser:
                         )
                         for box in boxes
                     ]
+                    art = _sticker(MARK_ART.get(overlay.glyph), None)
                     made = PlanOverlay(
                         kind="decor",
                         rect=_union(boxes),
                         anim="fade",
                         glyph=overlay.glyph,
+                        # Нет файла в наборе — рисуется прежний контур.
+                        asset=art.asset if art is not None else None,
                         marks=marks,
                         color=accent if overlay.glyph in ("sparkle", "arrow") else INK_LIGHT,
                         **base,
@@ -2347,6 +2416,9 @@ def stage_visual_assets(
                 log.warning("картинки стикера %s нет — рисуется глиф", asset)
                 item["asset"] = None
                 item["glyph_size"] = _glyph_fallback(item)
+            elif item.get("kind") == "decor":
+                log.warning("картинки знака %s нет — рисуется контур", asset)
+                item["asset"] = None
             else:
                 log.warning("картинки %s нет — элемент графики выпал", asset)
                 return False

@@ -810,11 +810,81 @@ def test_decor_is_laid_out_from_the_seed():
 
     first, again, other = marks(7), marks(7), marks(8)
     assert first == again and first != other
-    assert len(first) >= 3
-    # Знаки разные: кегль, поворот, прозрачность и фаза покачивания.
-    for key in ("size", "rotate", "opacity", "phase"):
+    # Три-четыре знака: россыпь из шести-семи по всему кадру читалась мусором.
+    assert 3 <= len(first) <= 4 and 3 <= len(other) <= 4
+    # Знаки разные: кегль, поворот и фаза покачивания.
+    for key in ("size", "rotate", "phase"):
         assert len({mark[key] for mark in first}) > 1, key
-    assert all(0 < mark["opacity"] <= 1 and 0 <= mark["phase"] <= 1 for mark in first)
+    assert all(0 <= mark["phase"] <= 1 for mark in first)
+    # Знак с картинкой из набора непрозрачен, как любой стикер.
+    assert {mark["opacity"] for mark in first} == {1.0}
+
+
+def decor_of(glyph: str, track: FaceTrack, seed: int = 7, **kw) -> dict:
+    sheet = Visuals(overlays=[Overlay(kind="decor", word_idx=20, glyph=glyph, seed=seed)])
+    (made,) = visuals_of(dress(talk(60), sheet, track=track, **kw))["overlays"]
+    return made
+
+
+@pytest.mark.parametrize("seed", range(1, 9))
+@pytest.mark.parametrize("cx", [0.5, 0.2, 0.8])
+def test_marks_stand_by_the_head_and_fly_out_of_it(seed: int, cx: float):
+    """Знаки — над головой и по бокам от неё, а не на груди и не в дальнем углу
+    (жалоба владельца 09.12.2026), и вылетают со стороны головы."""
+    width, height = 1080, 1920
+    face_h, cy = 0.22 * height, 0.42 * height
+    made = decor_of("question", head(22, cx=cx), seed)
+    for mark in made["marks"]:
+        # Не ниже подбородка с запасом: грудь и руки говорящего свободны.
+        assert mark["y"] <= cy + 0.75 * face_h, mark
+        # И не дальше полутора «ореолов» от головы.
+        far = math.hypot(mark["x"] - cx * width, mark["y"] - cy)
+        assert far <= 2.6 * 1.85 * face_h, (far, mark)
+        # Старт — на пути от головы к своему месту: заметно ближе к ней.
+        start = math.hypot(
+            mark["x"] + mark["from_x"] - cx * width, mark["y"] + mark["from_y"] - cy
+        )
+        assert start < 0.75 * far, (start, far, mark)
+
+
+def test_marks_keep_off_the_second_face():
+    """Двое в кадре: знак не встаёт на лицо того, кто молчит."""
+    from src.core.track import PersonBox
+
+    # Общий план на двоих: головы вдвое мельче, чем у одного говорящего.
+    track = head(22, cx=0.3, h=0.13)
+    other = dict(cx=0.72, cy=0.38, h=0.12)
+    track = track.model_copy(update={
+        "group": True,
+        "people": [PersonBox(t=round(0.5 * i, 2), **other) for i in range(44)],
+    })
+    face = overlays._guard(other["cx"] * 1080, other["cy"] * 1920, other["h"] * 1920)
+    near = placed = 0
+    for seed in range(1, 13):
+        sheet = Visuals(overlays=[Overlay(kind="decor", word_idx=20, glyph="question", seed=seed)])
+        # Двум головам в кадре бывает тесно: тогда декор выпадает целиком.
+        for made in visuals_of(dress(talk(60), sheet, track=track))["overlays"]:
+            placed += 1
+            for mark in made["marks"]:
+                assert not mark_box(mark).overlaps(face), (seed, mark)
+                near += abs(mark["x"] - face.center_x) < 1.5 * face.width
+    assert placed >= 10, f"россыпь встала только в {placed} раскладках из 12"
+    assert near, "ни один знак не встал рядом со вторым лицом — тест ничего не проверил"
+
+
+def test_marks_with_art_in_the_set_are_drawn_from_it():
+    """Вопрос, восклицание и искры — объёмные картинки набора; стрелка и
+    конфетти остаются контурами и появляются на месте."""
+    for glyph, name in (("question", "question.png"), ("exclaim", "exclamation.png"),
+                        ("sparkle", "sparkles.png")):
+        made = decor_of(glyph, head(22))
+        assert Path(made["asset"]).name == name and Path(made["asset"]).is_file(), glyph
+    arrow = decor_of("arrow", head(22))
+    assert arrow["asset"] is None
+    assert len({mark["opacity"] for mark in arrow["marks"]}) > 1
+    confetti = decor_of("confetti", head(22))
+    assert confetti["asset"] is None and len(confetti["marks"]) >= 10
+    assert all(mark["from_x"] == 0 and mark["from_y"] == 0 for mark in confetti["marks"])
 
 
 # ------------------------------------------------------------------ окно сцены

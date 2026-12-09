@@ -323,13 +323,16 @@ STAMP_FADE = 0.35
 WIPE_FADE = 0.2
 TAU = math.pi * 2
 # Знаки декора (`markAt`, `markDelay` в `motion.mjs`).
-MARK_STAGGER_S = 0.11
-MARK_FROM = 0.78
-MARK_OUT = 0.9
-MARK_PERIOD_S = 3.4
-MARK_FLOAT_RATIO = 0.055
+MARK_STAGGER_S = 0.09
+MARK_FROM = 0.3
+MARK_OUT = 0.55
+MARK_BACK = 2.6
+MARK_FADE = 2.5
+MARK_TWIST_DEG = 22
+MARK_PERIOD_S = 2.6
+MARK_FLOAT_RATIO = 0.06
 MARK_DRIFT_RATIO = 0.045
-MARK_SWAY_DEG = 3.5
+MARK_SWAY_DEG = 5
 
 
 def _num(v: Any) -> float:
@@ -454,8 +457,9 @@ def mark_delay(o: dict[str, Any], index: int, fps: float) -> int:
 
 
 def mark_at(o: dict[str, Any], index: int, frame: int, fps: float) -> dict[str, float | bool]:
-    """`markAt`: знак декора — проступает со своей задержкой, плывёт вверх и
-    покачивается со своей фазой. `rotate` — полный угол."""
+    """`markAt`: знак декора — со своей задержкой вылетает из точки
+    (`from_x`, `from_y`), перелетает размер и садится с доворотом, потом плывёт
+    вверх и покачивается со своей фазой. `rotate` — полный угол."""
     marks = o.get("marks") or []
     mark = marks[index] if 0 <= index < len(marks) else None
     rest = _num(mark.get("rotate")) if mark else 0.0
@@ -467,9 +471,13 @@ def mark_at(o: dict[str, Any], index: int, frame: int, fps: float) -> dict[str, 
     t = _clamp01((frame - begin) / _overlay_frames(o.get("in_frames")))
     q = _clamp01((f1 - frame) / _overlay_frames(o.get("out_frames")))
     gone = 1 - q
-    fade = min(smooth_step(t), smooth_step(q))
+    fade = min(smooth_step(t * MARK_FADE), smooth_step(q))
     opacity = _num(mark.get("opacity")) * fade
-    scale = (1 - (1 - MARK_FROM) * (1 - ease_out(t))) * (1 - (1 - MARK_OUT) * gone * gone)
+    u = t - 1
+    back = 1 + (MARK_BACK + 1) * u * u * u + MARK_BACK * u * u
+    scale = (1 - (1 - MARK_FROM) * (1 - back)) * (1 - (1 - MARK_OUT) * gone * gone)
+    away = 1 - ease_out(t)
+    twist = (1 if index % 2 else -1) * MARK_TWIST_DEG * away
     seconds = (frame - f0) / fps
     size = _num(mark.get("size"))
     phase = _num(mark.get("phase"))
@@ -479,9 +487,13 @@ def mark_at(o: dict[str, Any], index: int, frame: int, fps: float) -> dict[str, 
         "visible": opacity > 0,
         "opacity": opacity,
         "scale": scale,
-        "dx": wave * 0.6 * math.cos(TAU * (seconds / (MARK_PERIOD_S * 1.3) + phase)),
-        "dy": wave * math.sin(TAU * (seconds / MARK_PERIOD_S + phase)) - size * MARK_DRIFT_RATIO * lived,
-        "rotate": rest + MARK_SWAY_DEG * math.sin(TAU * (seconds / (MARK_PERIOD_S * 0.9) + phase)),
+        "dx": (_num(mark.get("from_x")) * away
+               + wave * 0.6 * math.cos(TAU * (seconds / (MARK_PERIOD_S * 1.3) + phase))),
+        "dy": (_num(mark.get("from_y")) * away
+               + wave * math.sin(TAU * (seconds / MARK_PERIOD_S + phase))
+               - size * MARK_DRIFT_RATIO * lived),
+        "rotate": (rest + twist
+                   + MARK_SWAY_DEG * math.sin(TAU * (seconds / (MARK_PERIOD_S * 0.9) + phase))),
     }
 
 
@@ -1215,10 +1227,23 @@ DECOR_DENSITY = 2.0
 
 
 def decor_box(o: dict[str, Any], index: int) -> tuple[float, float]:
-    """Ширина и высота бокса знака: кегль — высота, ширина — по пропорции знака."""
+    """Ширина и высота бокса знака: кегль — высота, ширина — по пропорции знака.
+    Знак с картинкой из набора (`asset`) — квадрат: картинка вписывается в него."""
     (bw, bh), _ = DECOR_GLYPHS[o["glyph"]]
     size = _num((o.get("marks") or [])[index].get("size"))
-    return size * bw / bh, size
+    return (size, size) if o.get("asset") else (size * bw / bh, size)
+
+
+def mark_sprite(fonts: _Fonts, o: dict[str, Any], index: int, assets_dir: Path) -> Sprite | None:
+    """Знак декора: картинка из набора тем же вырезанным стикером с тенью
+    (`StickerImage`), а без неё или с нечитаемой — контур (`decor_sprite`)."""
+    if o.get("asset"):
+        w, h = decor_box(o, index)
+        art = sticker_sprite(fonts, {"rect": {"width": w, "height": h}, "asset": o["asset"]},
+                             assets_dir)
+        if art is not None:
+            return art
+    return decor_sprite(o, index)
 
 
 def decor_sprite(o: dict[str, Any], index: int) -> Sprite | None:
@@ -1684,7 +1709,8 @@ class SkiaLayer:
             state = mark_at(o, k, frame, self.fps)
             if not state["visible"]:
                 continue
-            sprite = self._sprite(("d", i, k), lambda k=k: decor_sprite(o, k))
+            sprite = self._sprite(
+                ("d", i, k), lambda k=k: mark_sprite(self.fonts, o, k, self.assets_dir))
             if sprite is None:
                 continue
             w, h = decor_box(o, k)
@@ -1982,6 +2008,8 @@ def make_layer(plan: RenderPlan, work_dir: Path, cfg: Any, total: int,
             elif o.get("emoji"):
                 o["asset"] = None
                 o["glyph_size"] = _glyph_fallback(o)
+            elif o.get("kind") == "decor":
+                o["asset"] = None  # знак без картинки рисуется контуром
             else:
                 continue
         stickers.append((i, o))

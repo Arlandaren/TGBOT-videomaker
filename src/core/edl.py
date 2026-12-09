@@ -281,6 +281,10 @@ class Broll(BaseModel):
     duration: float = Field(ge=0.8, le=3.0)
     query: str  # короткое имя предмета по-английски: ключ кеша и проверки картинки
     prompt: str | None = None  # что рисовать; пусто — рисуется `query`
+    # Названный предмет: человек сказал конкретную модель, марку, здание — и на
+    # картинке должен быть именно он, с заводской эмблемой, а не похожий
+    # безымянный (`pipeline/broll.py`: свой промпт и своё качество картинки).
+    exact: bool = False
     anim: BrollAnim
     anchor: Literal[
         "top_left", "top_right", "bottom_left", "bottom_right", "center", "fullscreen", "card"

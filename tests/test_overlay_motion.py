@@ -47,6 +47,9 @@ FPS = [24, 30, 60]
 # Перелёт масштаба: больше — уже не подлёт, а прыжок (тот же потолок у карточки
 # b-roll в `test_motion.py`).
 OVERSHOOT_MAX = 0.04
+# Знак декора выскакивает заметнее элемента: он мелкий, и подлёт в 4 % на нём
+# не виден вовсе (владелец 09.12.2026: «нет никакой анимации красивой»).
+MARK_OVERSHOOT_MAX = 0.16
 Row = dict[str, Any]
 
 
@@ -239,8 +242,12 @@ def check_scale(report: dict[str, Any]) -> None:
         assert scale[0] < 0.8, f"{name}: pop стартует с {scale[0]:.2f}, а не от ~0.6"
     for mark in report["marks"]:
         scale = span(mark, "scale", begin(mark) + 1, mark["f1"] - 1)
-        assert max(scale) <= 1.0, f"{mark['name']}: знак перелетел"
+        peak = max(scale)
+        assert peak - 1 <= MARK_OVERSHOOT_MAX + 1e-9, f"{mark['name']}: перелёт {peak:.3f}"
         assert turns(scale) <= 1, f"{mark['name']}: масштаб знака колеблется"
+        if len(rest(mark)) > 0:
+            assert peak > 1.05, f"{mark['name']}: знак проступает, а не выскакивает"
+            assert scale[0] < 0.8, f"{mark['name']}: знак стартует с {scale[0]:.2f}"
         for frame in rest(mark):
             assert at(mark, "scale", frame) == 1.0, f"{mark['name']}: масштаб покоя"
 

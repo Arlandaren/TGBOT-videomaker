@@ -7,7 +7,44 @@
 
 import type { Rect, RenderPlan } from "../types";
 
-export type OverlayKind = "chip" | "sticker" | "decor" | "photo" | "map";
+export type OverlayKind = "chip" | "sticker" | "decor" | "social" | "photo" | "map";
+export type SocialWidget = "post" | "like" | "follow" | "comment" | "share" | "save" | "bell";
+
+/**
+ * Социальный момент: кусок интерфейса, в котором нажимается кнопка. Всё
+ * измерено в Python (`overlays._Dresser.social`): модуль `unit` — высота строки
+ * интерфейса в пикселях, от него считаются поля, кружки и значки.
+ */
+export type PlanSocial = {
+  widget: SocialWidget;
+  /** На каком кадре ОТ `start` палец нажимает кнопку. */
+  tap: number;
+  /** Подпись кнопки до и после нажатия. */
+  label: string;
+  done: string;
+  /** Что печатается в поле комментария. */
+  text: string;
+  /** Файл шрифта интерфейса в папке ассетов; нет — шрифт темы. */
+  font: string | null;
+  font_size: number;
+  unit: number;
+  /** Ширина кнопки (подписка) и поля текста (комментарий, подпись), px. */
+  button: number;
+  field: number;
+  /** Снимок лица говорящего; нет — силуэт. */
+  avatar: string | null;
+  /** Пост: окно, где говорящий остаётся живым видео, — пиксели кадра. */
+  hole?: Rect;
+  head?: number;
+  foot?: number;
+  /** Пост: значок подвала, px, и сколько строк-полосок под рядом кнопок. */
+  icon?: number;
+  lines?: number;
+  /** Пост: размытый кадр под всем; нет — ровное затемнение. */
+  backdrop?: string | null;
+  /** Колонка кнопок: у какого края стоит. */
+  side?: "left" | "right";
+};
 export type OverlayAnim =
   | "pop"
   | "slide"
@@ -32,6 +69,9 @@ export type PlanMark = {
   rotate: number;
   opacity: number;
   phase: number;
+  /** Откуда знак вылетает: сдвиг от места покоя, пиксели. Нет — появляется на месте. */
+  from_x?: number;
+  from_y?: number;
 };
 
 export type PlanOverlay = {
@@ -90,6 +130,9 @@ export type PlanOverlay = {
 
   /** Маски «не человек» для `layer: "behind"`. */
   behind: { dir: string; first: number; last: number } | null;
+
+  /** Социальный момент (`kind: "social"`); у остальных видов `null`. */
+  social: PlanSocial | null;
 };
 
 export type PlanSceneBg = {

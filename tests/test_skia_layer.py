@@ -485,15 +485,17 @@ OVERLAYS_TSX = ROOT / "render" / "src" / "visuals" / "Overlays.tsx"
 
 def _decor(**kw) -> dict:
     marks = [{"x": 200 + 90 * i, "y": 500 + 40 * i, "size": 70 + 10 * i, "opacity": 0.8 - 0.1 * i,
-              "rotate": -8 + 6 * i, "phase": 0.13 * i} for i in range(4)]
+              "rotate": -8 + 6 * i, "phase": 0.13 * i,
+              "from_x": 60 - 45 * i, "from_y": 80 + 25 * i} for i in range(4)]
     return {"kind": "decor", "glyph": "question", "color": "#FFFFFF", "start": 1.0, "end": 3.2,
             "in_frames": 10, "out_frames": 8, "marks": marks, **kw}
 
 
 def test_mark_constants_are_the_ones_the_browser_uses():
     code = MOTION.read_text(encoding="utf-8")
-    for name in ("MARK_STAGGER_S", "MARK_FROM", "MARK_OUT", "MARK_PERIOD_S", "MARK_FLOAT_RATIO",
-                 "MARK_DRIFT_RATIO", "MARK_SWAY_DEG"):
+    for name in ("MARK_STAGGER_S", "MARK_FROM", "MARK_OUT", "MARK_BACK", "MARK_FADE",
+                 "MARK_TWIST_DEG", "MARK_PERIOD_S", "MARK_FLOAT_RATIO", "MARK_DRIFT_RATIO",
+                 "MARK_SWAY_DEG"):
         m = re.search(rf"export const {name} = ([0-9.]+);", code)
         assert m, f"в motion.mjs нет {name}"
         assert float(m.group(1)) == pytest.approx(getattr(SL, name)), name
@@ -568,6 +570,47 @@ def test_a_decor_frame_draws_each_visible_mark(tmp_path):
     assert tiles, "знаки на середине жизни декора видны"
     alpha = sum(float(t[3].sum()) for _x, _y, t in tiles)
     assert alpha > 0
+
+
+def test_a_mark_flies_out_of_its_start_and_lands_exactly():
+    """Знак стартует в `from_x`/`from_y` мелким и повёрнутым, перелетает свой
+    размер и к концу входа стоит ровно на месте."""
+    o = _decor()
+    f0 = round(o["start"] * 30)
+    first = SL.mark_at(o, 0, f0 + 1, 30)
+    assert first["visible"] and first["scale"] < 0.7
+    assert first["dx"] > 0.6 * 60 and first["dy"] > 0.6 * 80
+    assert abs(first["rotate"] - o["marks"][0]["rotate"]) > 10
+    peak = max(SL.mark_at(o, 0, f, 30)["scale"] for f in range(f0 + 1, f0 + o["in_frames"]))
+    assert 1.05 < peak <= 1.16
+    landed = SL.mark_at(o, 0, f0 + o["in_frames"], 30)
+    assert landed["scale"] == 1.0 and landed["opacity"] == pytest.approx(0.8)
+    # На месте остаётся только покачивание: доли кегля, а не путь от головы.
+    assert math.hypot(landed["dx"], landed["dy"]) < 0.15 * o["marks"][0]["size"]
+
+
+def test_a_mark_with_art_is_the_cut_out_sticker(tmp_path):
+    """Знак с картинкой набора рисуется ею — в квадрате со стороной в кегль, с
+    тенью, как `StickerImage`; нечитаемая картинка — прежний контур."""
+    if not SL.available():
+        pytest.skip("нет Skia")
+    art = ROOT / "assets" / "stickers" / "question.png"
+    o = _decor(asset=str(art))
+    assert SL.decor_box(o, 0) == (70, 70)
+    assert SL.decor_box(_decor(), 0) == (pytest.approx(50.0), 70)
+    fonts = None  # картинке шрифты не нужны, контуру тоже
+    sprite = SL.mark_sprite(fonts, o, 0, tmp_path)
+    flat = SL.mark_sprite(fonts, _decor(), 0, tmp_path)
+    assert sprite is not None and flat is not None
+    # Картинка цветная (знак набора красный), контур — белый с серым оттиском.
+    # Спрайты лежат в Y'CbCrA: у серого обе цветности стоят на 128.
+    def chroma(s):
+        px = s.pixels[s.pixels[..., 3] > 200].astype(float)
+        return float(abs(px[:, 1:3] - 128).mean())
+
+    assert chroma(sprite) > 12 and chroma(flat) < 4
+    broken = SL.mark_sprite(fonts, _decor(asset=str(tmp_path / "нет.png")), 0, tmp_path)
+    assert broken is not None and chroma(broken) < 4
 
 
 # ------------------------------------------------------------------ плашка

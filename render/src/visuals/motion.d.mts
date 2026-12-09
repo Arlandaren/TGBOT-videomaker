@@ -143,3 +143,36 @@ export function wipeAt(overlay: PlanOverlay, frame: number, fps: number): number
 
 /** Число счётчика плашки на кадре; `null` — счёта нет или он добежал. */
 export function countAt(overlay: PlanOverlay, frame: number, fps: number): number | null;
+
+export const TAP_DOWN: number;
+export const TAP_UP: number;
+export const TAP_SQUEEZE: number;
+export const TAP_SWITCH: number;
+export const TAP_POP: number;
+export const TAP_POP_BY: number;
+export const TAP_RIPPLE: number;
+export const TAP_BURST: number;
+export const TAP_HEART: number;
+export const TAP_RING: number;
+export const TAP_FLY: number;
+export const TYPE_REST: number;
+export const CARET_BLINK: number;
+
+/** Социальный момент на кадре: числа 0..1 (у `ring` −1..1), см. `motion.mjs`. */
+export type SocialState = {
+  t: number;
+  q: number;
+  since: number;
+  press: number;
+  done: number;
+  pop: number;
+  ripple: number;
+  burst: number;
+  heart: number;
+  fly: number;
+  ring: number;
+  typed: number;
+  caret: boolean;
+};
+
+export function socialAt(overlay: PlanOverlay, frame: number, fps: number): SocialState;

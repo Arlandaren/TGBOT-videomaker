@@ -68,6 +68,20 @@ NO_TEXT_SUFFIX = (
     "no watermark, no logo, no brand name, no user interface, no typography"
 )
 
+# Названный предмет (`Broll.exact`): человек сказал «Geely Coolray» — и на
+# экране обязан быть он, а не похожий кроссовер. Запрет «no logo, no brand
+# name, unbranded surfaces» здесь работает против задачи: машина без эмблемы на
+# решётке — уже не та машина. Поэтому у такой картинки свой хвост: своя
+# эмблема разрешена молчанием, а надписи, вывески и номера по-прежнему нет.
+EXACT_HINT = (
+    "true to the real one: its actual shape, proportions and distinguishing details "
+    "exactly as it exists, recognisable at a glance, not a generic lookalike"
+)
+EXACT_SUFFIX = (
+    "no added text, no captions, no signage, no slogans, no watermark, "
+    "no user interface, no typography, blank number plates"
+)
+
 # Запрет людей и то, что его снимает: если человек — сам предмет вставки
 # («a barista pouring latte art»), запрещать его нельзя.
 NO_PEOPLE_SUFFIX = "no people, no person, no figures, empty of humans"
@@ -233,8 +247,13 @@ class ReelStyle:
         return bool(self.palette or self.light or self.mood)
 
 
-def build_image_prompt(subject: str, style: ReelStyle | None, *, fix: str = "") -> str:
+def build_image_prompt(
+    subject: str, style: ReelStyle | None, *, fix: str = "", exact: bool = False
+) -> str:
     """Полный промпт генерации: предмет → мир ролика → раскладка → запрет текста.
+
+    `exact` — названный предмет: сразу за ним идёт требование быть тем самым, а
+    хвост не запрещает его собственную эмблему (`EXACT_SUFFIX`).
 
     Порядок не случаен. Первым идёт предмет, потому что именно он обязан
     выжить, если модель обрежет длинный промпт; запрет надписей идёт последним,
@@ -243,6 +262,8 @@ def build_image_prompt(subject: str, style: ReelStyle | None, *, fix: str = "") 
     """
     hint = (style or ReelStyle()).hint()
     parts = [subject.strip().rstrip(".")]
+    if exact:
+        parts.append(EXACT_HINT)
     if fix:
         parts.append(fix.strip().rstrip("."))
     # Памятка помечена словами «цвет и свет»: без пометки модель читает её как
@@ -256,7 +277,7 @@ def build_image_prompt(subject: str, style: ReelStyle | None, *, fix: str = "") 
     # футболке посреди катка Медеу.
     if not PEOPLE_RE.search(subject):
         parts.append(NO_PEOPLE_SUFFIX)
-    parts.append(NO_TEXT_SUFFIX)
+    parts.append(EXACT_SUFFIX if exact else NO_TEXT_SUFFIX)
     return ". ".join(p for p in parts if p)
 
 
@@ -374,6 +395,7 @@ def sanitize_items(edl: EDL, items: list[dict[str, Any]]) -> list[Broll]:
                 duration=min(hi, max(lo, float(raw.get("duration") or lo))),
                 query=query,
                 prompt=(raw.get("prompt") or None),
+                exact=raw.get("exact") is True,
                 anim=anim,
                 anchor=anchor,
             )
@@ -398,6 +420,63 @@ def sanitize_items(edl: EDL, items: list[dict[str, Any]]) -> list[Broll]:
     for i, item in enumerate(kept):
         item.kb_dir = 1 if i % 2 else -1
     return kept
+
+
+def plan_effort(cfg: Any) -> str | None:
+    """Усилие размышлений планировщика вставок или None — не думать."""
+    effort = (getattr(cfg, "broll_effort", "") or "").strip().lower()
+    return effort if effort in ("low", "medium", "high") else None
+
+
+def planner_llm(llm: Any, cfg: Any) -> tuple[Any, str | None]:
+    """Кто планирует вставки: `(клиент, усилие)`.
+
+    Старшая модель (`broll_model`) берётся, только когда задание и так ходит в
+    OpenAI: тот же ключ, тот же счёт, просто модель старше и думает. У других
+    провайдеров и у подставных клиентов в тестах всё остаётся как было —
+    возвращается сам `llm`.
+    """
+    model = (getattr(cfg, "broll_model", "") or "").strip()
+    key = (getattr(cfg, "openai_api_key", "") or "").strip()
+    if not model or not key or not isinstance(llm, LLMClient) or llm.provider_name != "openai":
+        return llm, None
+    from src.llm.openai_provider import OPENAI_BASE_URL, OpenAIProvider
+
+    effort = plan_effort(cfg)
+    provider = OpenAIProvider(
+        key, cfg.openai_base_url or OPENAI_BASE_URL, cfg.llm_timeout_s, thinking=effort is not None
+    )
+    # `model_copy` без проверки — по той же причине, что в `visuals.visuals_llm`.
+    local = cfg.model_copy(update={"llm_tier_vision": model, "llm_enabled": True})
+    # Расход пишется туда же, куда пишет клиент задания: вызов платный, и в
+    # счёте ролика он обязан быть виден.
+    senior = LLMClient(api_key=key, cfg=local, provider=provider, usage_sink=llm._usage_sink)
+    return senior, effort
+
+
+async def _ask_plan(
+    llm: Any, cfg: Any, variables: dict[str, str], images: list[bytes]
+) -> Any:
+    """Ответ модели на план вставок: сначала старшая, не вышло — прежняя."""
+    senior, effort = planner_llm(llm, cfg)
+    # У reasoning-моделей размышления считаются в max_tokens: с тесным бюджетом
+    # ответ обрывается на полуслове (stop=length) и b-roll молча отваливается.
+    # Проверено — 4000 не хватает.
+    if senior is not llm:
+        try:
+            result = await senior.complete(
+                "plan_broll", variables, BROLL_SCHEMA, "vision",
+                images=images, max_tokens=16_000, effort=effort,
+            )
+        except (LLMUnavailable, LLMBadOutput) as e:
+            log.warning("план b-roll: старшая модель не ответила (%s) — спрашиваю прежнюю", e)
+        else:
+            llm.usages.extend(senior.usages)
+            return result
+        llm.usages.extend(senior.usages)
+    return await llm.complete(
+        "plan_broll", variables, BROLL_SCHEMA, "vision", images=images, max_tokens=16_000
+    )
 
 
 async def plan_broll(
@@ -427,17 +506,7 @@ async def plan_broll(
         else "нет — определи тему и главный предмет сам",
     }
     try:
-        result = await llm.complete(
-            "plan_broll",
-            variables,
-            BROLL_SCHEMA,
-            "vision",
-            images=images,
-            # У reasoning-моделей размышления считаются в max_tokens: с тесным
-            # бюджетом ответ обрывается на полуслове (stop=length) и b-roll
-            # молча отваливается. Проверено — 4000 не хватает.
-            max_tokens=16_000
-        )
+        result = await _ask_plan(llm, cfg, variables, images)
     except (LLMUnavailable, LLMBadOutput) as e:
         log.warning("план b-roll не получен: %s", e)
         return BrollPlan([], ReelStyle(), images)
@@ -471,8 +540,14 @@ def cache_key(query: str, prompt: str | None, size: str, *, model: str = "", sty
 # --- генерация -------------------------------------------------------------
 
 
+# Что приёмка знает про названный предмет (`check_image.md`, поле «Названный
+# предмет»): своя эмблема на нём — не надпись, а похожий безымянный — не он.
+CHECK_EXACT = "да — это конкретная существующая вещь, на картинке должна быть именно она"
+CHECK_GENERIC = "нет"
+
+
 async def check_image(
-    llm: LLMClient | None, data: bytes, *, prompt: str, subject: str
+    llm: LLMClient | None, data: bytes, *, prompt: str, subject: str, exact: bool = False
 ) -> tuple[bool, str]:
     """Приёмка картинки: `(годится, что поправить)`.
 
@@ -489,7 +564,7 @@ async def check_image(
     try:
         result = await llm.complete(
             "check_image",
-            {"prompt": prompt, "subject": subject},
+            {"prompt": prompt, "subject": subject, "exact": CHECK_EXACT if exact else CHECK_GENERIC},
             IMAGE_CHECK_SCHEMA,
             "vision",
             images=[data],
@@ -502,6 +577,23 @@ async def check_image(
     has_text = bool(result.data.get("has_text", False))
     fix = result.data.get("fix")
     return (shows and not has_text), (fix if isinstance(fix, str) else "")
+
+
+def image_quality(item: Broll, cfg: Settings) -> str:
+    """Качество картинки OpenAI для этой вставки: названному предмету — своё."""
+    exact = (getattr(cfg, "broll_exact_quality", "") or "").strip()
+    return exact if item.exact and exact else cfg.openai_image_quality
+
+
+def _exact_tag(item: Broll, cfg: Settings) -> str:
+    """Хвост ключа кеша у названного предмета: другой промпт и другое качество.
+
+    У обычной вставки хвост пустой — ключи уже нарисованных картинок не сдвигаются.
+    """
+    if not item.exact:
+        return ""
+    quality = image_quality(item, cfg) if cfg.image_provider == "openai" else ""
+    return f"|exact:{quality}"
 
 
 async def generate_image(
@@ -522,23 +614,26 @@ async def generate_image(
     if not imagegen.ready(cfg):
         return None
     subject = item.prompt or item.query
-    prompt = build_image_prompt(subject, style)
+    prompt = build_image_prompt(subject, style, exact=item.exact)
+    quality = image_quality(item, cfg)
+    if quality != cfg.openai_image_quality:
+        cfg = cfg.model_copy(update={"openai_image_quality": quality})
     data = await imagegen.generate(client, prompt, refs=refs, cfg=cfg)
     if data is None:
         return None
     if not cfg.broll_verify:
         return data
 
-    ok, fix = await check_image(llm, data, prompt=subject, subject=item.query)
+    ok, fix = await check_image(llm, data, prompt=subject, subject=item.query, exact=item.exact)
     if ok:
         return data
     log.info("картинка %r не принята (%s) — вторая попытка", item.query, fix or "без пояснения")
     retry = await imagegen.generate(
-        client, build_image_prompt(subject, style, fix=fix), refs=refs, cfg=cfg
+        client, build_image_prompt(subject, style, fix=fix, exact=item.exact), refs=refs, cfg=cfg
     )
     if retry is None:
         return None
-    ok, _ = await check_image(llm, retry, prompt=subject, subject=item.query)
+    ok, _ = await check_image(llm, retry, prompt=subject, subject=item.query, exact=item.exact)
     if ok:
         return retry
     log.info("картинка %r не принята и со второй попытки — вставки не будет", item.query)
@@ -580,7 +675,7 @@ async def fetch_asset(
         item.prompt,
         imagegen.size_tag(cfg),
         model=imagegen.image_model(cfg),
-        style=(style or ReelStyle()).hint(),
+        style=(style or ReelStyle()).hint() + _exact_tag(item, cfg),
     )
     cached = cache_dir / f"{key}.jpg"
     if cached.exists() and cached.stat().st_size > 1024:
@@ -600,6 +695,15 @@ GLASS_PROMPT = (
     "{subject}. Photorealistic photo cutout of the subject only, isolated, whole subject in "
     "frame with a small margin, sharp focus, soft even lighting, rich natural colors, "
     "no background, no floor, no ground shadow, no text, no letters, no logo, "
+    "transparent background"
+)
+# Вырезка названного предмета (`Broll.exact`): тот самый, со своей эмблемой.
+GLASS_EXACT_PROMPT = (
+    "{subject}. Photorealistic photo cutout of exactly this real one, true to its actual "
+    "design: real shape, proportions and distinguishing details, recognisable at a glance, "
+    "not a generic lookalike. Subject only, isolated, whole subject in frame with a small "
+    "margin, sharp focus, soft even lighting, rich natural colors, no background, no floor, "
+    "no ground shadow, no added text, no captions, no watermark, blank number plates, "
     "transparent background"
 )
 # Поля вокруг предмета после обрезки по контуру, доля большей стороны.
@@ -659,7 +763,7 @@ async def fetch_glass(
 
     key = cache_key(
         item.query, item.prompt, imagegen.size_tag(cfg),
-        model=imagegen.image_model(cfg), style="glass-cutout",
+        model=imagegen.image_model(cfg), style="glass-cutout" + _exact_tag(item, cfg),
     )
     cached = cache_dir / f"{key}.png"
     if cached.exists() and cached.stat().st_size > 1024:
@@ -669,11 +773,11 @@ async def fetch_glass(
     try:
         raw = await generate_openai(
             client,
-            GLASS_PROMPT.format(subject=subject),
+            (GLASS_EXACT_PROMPT if item.exact else GLASS_PROMPT).format(subject=subject),
             api_key=cfg.openai_api_key,
             model=imagegen.image_model(cfg),
             size=cfg.openai_image_size,
-            quality=cfg.openai_image_quality,
+            quality=image_quality(item, cfg),
             transparent=True,
             base_url=cfg.openai_base_url,
         )

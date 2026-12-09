@@ -288,7 +288,7 @@ BROLL_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["word_idx", "duration", "query", "prompt", "anim", "anchor"],
+                "required": ["word_idx", "duration", "query", "prompt", "exact", "anim", "anchor"],
                 "properties": {
                     "word_idx": {"type": "integer"},
                     "duration": {"type": "number", "minimum": 0.8, "maximum": 3.0},
@@ -308,6 +308,15 @@ BROLL_SCHEMA: dict[str, Any] = {
                             "9:16. Без текста и надписей на картинке."
                         ),
                         "maxLength": 600,
+                    },
+                    "exact": {
+                        "type": "boolean",
+                        "description": (
+                            "true — человек назвал конкретную существующую вещь (модель "
+                            "машины или телефона, марку, здание, город), и нарисовать надо "
+                            "именно её: полное имя стоит в prompt и в query. false — предмет "
+                            "общий («камера», «горы») или ты не уверен, какая это модель."
+                        ),
                     },
                     "anim": {
                         "type": "string",

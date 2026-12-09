@@ -340,6 +340,8 @@ def test_rnnoise_stands_between_the_cut_and_the_soft_denoiser(tmp_path, monkeypa
         Settings(_env_file=None, voice_highpass_hz=80, voice_denoise_db=8, voice_rnnoise_model=model))
     links = chain.split(",arnndn=")
     assert links[0] == "highpass=f=80" and ",afftdn=nr=8:" in links[1]
+    # Верх, который RNNoise снял вместе с шумом, возвращается сразу за ней.
+    assert ",highshelf=f=7000:g=6,afftdn=" in links[1]
     assert "it\\\\\\'s\\\\:here.rnnn" in links[1], links[1]
 
     assert audio_post.rnnoise_link(Settings(_env_file=None, voice_rnnoise_model=tmp_path / "нет")) == ""
@@ -369,8 +371,9 @@ def test_the_studio_chain_needs_the_switch_and_a_measured_voice():
     on = Settings(_env_file=None, voice_studio=True)
     measured = {"input_i": -27.5}
     chain = voice_studio_filter(on, measured, target_lufs=-16.0)
-    assert chain.startswith("aformat=sample_fmts=fltp,volume=11.50dB,deesser=") and chain.endswith(",")
-    assert chain.index("deesser=") < chain.index("equalizer=") < chain.index("acompressor=")
+    assert chain.startswith("aformat=sample_fmts=fltp,volume=11.50dB,equalizer=") and chain.endswith(",")
+    # Де-эссер последним: свистящие поднимают и полка верха после RNNoise, и компрессор.
+    assert chain.index("equalizer=") < chain.index("acompressor=") < chain.index("deesser=")
 
     off = Settings(_env_file=None, voice_studio=False)
     assert voice_studio_filter(off, measured, target_lufs=-16.0) == ""

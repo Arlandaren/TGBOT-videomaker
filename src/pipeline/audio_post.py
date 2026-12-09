@@ -1062,7 +1062,9 @@ def rnnoise_link(cfg: Settings | None = None) -> str:
         log.info("звук: RNNoise пропущен — нет файла модели %s", model)
         return ""
     link = f"arnndn=m={_filter_path(model)}"
-    return link if _arnndn_works(link) else ""
+    if not _arnndn_works(link):
+        return ""
+    return f"{link},highshelf=f={RNNOISE_AIR_HZ:g}:g={RNNOISE_AIR_DB:g}"
 
 
 # Сколько громкости RNNoise вправе срезать с записи. Нейросеть оставляет голос
@@ -1071,6 +1073,15 @@ def rnnoise_link(cfg: Settings | None = None) -> str:
 # трек без голоса 9.8, речь поверх музыки 10.0. Срезал больше — значит, съел
 # сам материал ролика, и для этой записи RNNoise не ставится.
 RNNOISE_MAX_LOSS_DB = 3.0
+# RNNoise вместе с шумом снимает «воздух» голоса: на сыром исходнике владельца
+# (пустой бетонный зал, телефон в паре метров, 09.12.2026) полоса 8-12 кГц
+# проседала на 5.5 дБ, 12-16 кГц — на 8 дБ, и голос выходил глуховатым —
+# «как будто звук нечёткий». Полка после неё возвращает верх к уровню
+# исходника (8-12 кГц: −30.0 в записи, −28.0 после), а эхо зала остаётся
+# снятым: провалы между слогами 12.0 дБ в записи, 20 дБ после — сухо, как
+# с петлички. Стоит в звене RNNoise, а не в тембре: без нейросети верх цел.
+RNNOISE_AIR_HZ = 7000.0
+RNNOISE_AIR_DB = 6.0
 
 
 def rnnoise_eats_the_content(raw: dict[str, float] | None, cleaned: dict[str, float] | None) -> bool:
@@ -1102,9 +1113,17 @@ STUDIO_DEESS_MAX = 0.5
 # согласных вверх. Подъёма «воздуха» выше 8 кГц нет намеренно: на замере
 # (samples/, 27.11.2026) полка +1.5 дБ вместе с компрессией поднимала свистящие
 # на 2.2-2.7 дБ, а микрофон телефона и без того резкий.
+#
+# 09.12.2026 владелец: «надо будто прям они с микрофона говорят, с петлички».
+# Петличка — это близкий голос: телом (160 Гц, грудь), без «коробки» комнаты
+# (350 Гц). Подъём 3.5 кГц снят, а на 5 кГц — провал: компрессия с полкой
+# верха давала +4.5 дБ резкости на 4-6 кГц против записи; с провалом +2.5,
+# 6-8 кГц вровень с записью (замер на исходнике владельца, сборка звука
+# целиком). Разборчивость держит возвращённый верх (`RNNOISE_AIR_*`).
 STUDIO_EQ: tuple[tuple[float, float, float], ...] = (
-    (250.0, -2.0, 1.0),
-    (3500.0, 2.0, 1.2),
+    (160.0, 2.0, 0.8),
+    (350.0, -3.0, 1.2),
+    (5000.0, -2.5, 1.0),
 )
 # Компрессор. Порог считается от полной шкалы и имеет смысл только потому, что
 # голос к этому месту уже подтянут к цели громкости (`voice_studio_filter`):
@@ -1155,11 +1174,13 @@ def voice_studio_filter(
     links = [
         "aformat=sample_fmts=fltp",
         f"volume={gain:.2f}dB",
-        f"deesser=i={STUDIO_DEESS_INTENSITY:g}:m={STUDIO_DEESS_MAX:g}:f=0.5",
         *(f"equalizer=f={hz:g}:t=q:w={q:g}:g={db:g}" for hz, db, q in STUDIO_EQ),
         f"acompressor=threshold={10 ** (STUDIO_COMP_THRESHOLD_DB / 20):.4f}"
         f":ratio={STUDIO_COMP_RATIO:g}:attack={STUDIO_COMP_ATTACK_MS}"
         f":release={STUDIO_COMP_RELEASE_MS}:knee={10 ** (STUDIO_COMP_KNEE_DB / 20):.4f}:makeup=1",
+        # Де-эссер последним: свистящие поднимают и верх после RNNoise, и
+        # компрессор — приглушать их надо после обоих.
+        f"deesser=i={STUDIO_DEESS_INTENSITY:g}:m={STUDIO_DEESS_MAX:g}:f=0.5",
     ]
     return "".join(link + "," for link in links)
 
@@ -1343,12 +1364,26 @@ def build_audio(
         f"{tail}alimiter=limit={LIMITER_CEILING}:attack={LIMITER_ATTACK_MS}:level=0[out]"
     )
 
-    try:
+    graph = ";".join(parts)
+
+    def mixdown(graph: str) -> None:
         ffmpeg(
-            [*inputs, "-filter_complex", ";".join(parts), "-map", "[out]", "-t", f"{total:.3f}",
+            [*inputs, "-filter_complex", graph, "-map", "[out]", "-t", f"{total:.3f}",
              "-c:a", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", "2", str(out)],
             timeout=3600,
         )
+
+    try:
+        try:
+            mixdown(graph)
+        except Exception as err:  # noqa: BLE001 — ниже повтор без нейросети или проброс
+            # На проверке 09.12.2026 ffmpeg однажды упал (0xC0000005) на цепочке
+            # с RNNoise и не повторил падения в 15 прогонах. Чистка не повод
+            # терять звук ролика: второй раз — без неё.
+            if not (neural and neural + "," in graph):
+                raise
+            log.warning("звук: сборка с RNNoise упала (%s) — повтор без него", err)
+            mixdown(graph.replace(neural + ",", ""))
     finally:
         if key_track is not None:
             key_track.unlink(missing_ok=True)  # в папке задания она больше не нужна

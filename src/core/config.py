@@ -259,12 +259,23 @@ class Settings(BaseSettings):
     visuals_llm: bool = True
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
-    visuals_model: str = "gpt-6-luna"
+    # 09.12.2026 владелец: «можешь улучшить модельку, чтобы не жалеть на
+    # качестве, прям вообще на токены не смотри» — графику ставит сильная модель
+    # с размышлениями вместо младшей gpt-6-luna. Откат без выкладки:
+    # VISUALS_MODEL=gpt-6-luna, VISUALS_EFFORT=none. Ещё старше — gpt-6.2-astra
+    # (вчетверо дороже; потолок цены тогда поднять до ~2).
+    visuals_model: str = "gpt-6.2-sol"
+    # Усилие размышлений: low | medium | high; пусто или none — не думать
+    # (gpt-6.2-sol и gpt-6.2-astra без размышлений не работают).
+    visuals_effort: str = "medium"
     # Потолок цены одного ролика на графику, $. Вызов, который в худшем случае
     # (весь вход + весь выход до `visuals_max_tokens`) его превысит, не уходит —
-    # и повтор тоже. Ожидаемая цена на gpt-6-luna ~ $0.001 за ролик.
-    visuals_max_cost_usd: float = 0.005
-    visuals_max_tokens: int = 2500
+    # и повтор тоже. Худший случай одного вызова gpt-6.2-sol — около $0.2
+    # (размышления считаются в выход), ожидаемая цена — $0.05-0.10 за ролик;
+    # на gpt-6-luna было ~$0.001.
+    visuals_max_cost_usd: float = 0.6
+    # Размышления входят в этот потолок вместе с ответом.
+    visuals_max_tokens: int = 16000
     # Переходы на склейках, началах мыслей и ударных словах (`core/transitions.py`):
     # видео на треть секунды наезжает, въезжает сбоку, вспыхивает или трясётся.
     transitions_enabled: bool = True

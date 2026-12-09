@@ -561,3 +561,84 @@ export const cutAt = (cuts, frame, fps, width, height) => {
   }
   return CUT_REST;
 };
+
+// --------------------------------------------------------------------------- социальный момент
+
+/**
+ * Нажатие кнопки в социальном моменте (`overlay.social`). Все длительности —
+ * в кадрах при 30 к/с и пересчитываются на частоту ролика: нажатие длится одно
+ * и то же время на 30 и на 60 кадрах.
+ *
+ * Палец опускается за `TAP_DOWN` и отпускает за `TAP_UP`; кнопка под ним
+ * сжимается на `TAP_SQUEEZE`. Вид кнопки меняется за `TAP_SWITCH`, значок
+ * подпрыгивает (`TAP_POP`, на `TAP_POP_BY`), от точки нажатия расходится круг
+ * (`TAP_RIPPLE`). Дальше — у кого что: разлёт сердечек (`TAP_BURST`), большое
+ * сердце поста (`TAP_HEART`), звон колокольчика (`TAP_RING`), улёт самолётика
+ * (`TAP_FLY`).
+ */
+export const TAP_DOWN = 3;
+export const TAP_UP = 6;
+export const TAP_SQUEEZE = 0.08;
+export const TAP_SWITCH = 5;
+export const TAP_POP = 12;
+export const TAP_POP_BY = 0.38;
+export const TAP_RIPPLE = 14;
+export const TAP_BURST = 22;
+export const TAP_HEART = 30;
+export const TAP_RING = 40;
+export const TAP_FLY = 16;
+/** Сколько кадров до нажатия текст комментария уже напечатан целиком. */
+export const TYPE_REST = 4;
+/** Полупериод мигания курсора в поле комментария, кадры. */
+export const CARET_BLINK = 8;
+
+/**
+ * Состояние социального момента на кадре. Ничего, кроме чисел 0..1 и знака:
+ * что из них рисовать, решает вид виджета (`Social.tsx`).
+ *
+ * - `t`, `q` — ход входа и выхода, как у любого элемента;
+ * - `since` — кадров (при 30 к/с) после нажатия; до него отрицательное;
+ * - `press` — палец на кнопке: 0 → 1 к самому нажатию → 0;
+ * - `done` — кнопка уже нажата: 0 до нажатия, 1 после, без отката;
+ * - `pop` — подскок значка: 0 → 1 → 0 сразу после нажатия;
+ * - `ripple` — круг от нажатия, 0..1; `burst`, `heart`, `fly` — то же для
+ *   разлёта, большого сердца и улёта;
+ * - `ring` — качание колокольчика, −1..1, затухает;
+ * - `typed` — какая доля текста комментария напечатана; `caret` — виден ли
+ *   курсор.
+ */
+export const socialAt = (overlay, frame, fps) => {
+  const social = overlay.social || {};
+  const f0 = frameOf(overlay.start, fps);
+  const f1 = frameOf(overlay.end, fps);
+  const local = frame - f0;
+  const k = fps / 30;
+  const enter = animFrames(overlay.in_frames);
+  const tap = Math.max(0, Math.round(Number(social.tap) || 0));
+  const since = (local - tap) / k;
+  const t = clamp01(local / enter);
+  const q = clamp01((f1 - frame) / animFrames(overlay.out_frames));
+
+  const press =
+    since < 0 ? smoothstep((since + TAP_DOWN) / TAP_DOWN) : 1 - smoothstep(since / TAP_UP);
+  const done = smoothstep(since / TAP_SWITCH);
+  const u = clamp01(since / TAP_POP);
+  const pop = since > 0 ? Math.sin(Math.PI * u) * (1 - 0.35 * u) : 0;
+  const ripple = clamp01((since + 1) / TAP_RIPPLE);
+  const burst = clamp01(since / TAP_BURST);
+  const heart = clamp01(since / TAP_HEART);
+  const fly = clamp01(since / TAP_FLY);
+  const ring =
+    since > 0 && since < TAP_RING
+      ? Math.sin(since * 0.85) * Math.exp(-since / 11) * (1 - smoothstep(since / TAP_RING))
+      : 0;
+
+  // Печать начинается, когда поле уже видно (60 % входа), и кончается за
+  // `TYPE_REST` кадров до того, как палец пойдёт вниз.
+  const from = enter * 0.6;
+  const to = Math.max(from + 1, tap - (TAP_DOWN + TYPE_REST) * k);
+  const typed = clamp01((local - from) / (to - from));
+  const caret = since < 0 && Math.floor(local / (CARET_BLINK * k)) % 2 === 0;
+
+  return { t, q, since, press, done, pop, ripple, burst, heart, fly, ring, typed, caret };
+};

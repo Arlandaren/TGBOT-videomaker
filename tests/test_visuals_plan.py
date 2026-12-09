@@ -982,7 +982,7 @@ def test_rendered_prompt_names_every_sticker_and_every_limit_of_the_reel():
     for key, emoji in sticker_index().items():
         assert f"`{key}` {emoji}" in system
     # Мера расстановщика (`TASTE_*`) с 08.12.2026: 28 с — это 7 элементов и две сцены.
-    assert "Потолок элементов (`overlays`): 7" in user
+    assert "Потолок элементов (`overlays`): 8" in user
     assert "Потолок сцен (`scenes`): 2" in user
     assert f"не больше {planner.TASTE_DECOR_MAX} на ролик" in system
     # Вставка занята с 0.4 с ДО своего слова (`edl.broll_window`): слово 43 — уже под ней.
@@ -995,7 +995,7 @@ def test_prompt_states_the_honesty_rule_and_forbids_timecodes():
     assert "правило честности" in system
     # Владелец, 08.12.2026: «стикеры куда то пропали, должно быть как было» —
     # промпт снова просит плотность, а не «редкий акцент» и пустой лист.
-    assert "раз в 4-6 секунд" in system and "повод в каждой фразе" in system
+    assert "раз в 3-5 секунд" in system and "фраза за фразой" in system
     assert "нормальный ответ" not in system and "редкий акцент" not in system
     # Схема ответа уходит модели вместе с промптом и не должна ему перечить.
     schema = json.dumps(planner.VISUALS_SCHEMA, ensure_ascii=False)
@@ -1152,7 +1152,7 @@ def test_taste_thins_a_valid_sheet_numbers_first_decor_last():
     )
     got = planner.tasteful(full, edl)
     assert validate_visuals(edl, got) == []
-    assert len(full.overlays) > len(got.overlays) == planner.taste_cap(edl.timeline().duration) == 7
+    assert len(full.overlays) > len(got.overlays) == planner.taste_cap(edl.timeline().duration) == 8
     assert {o.kind for o in got.overlays} == {"chip", "sticker", "decor"}, "стикеры и знаки на месте"
     assert [o.kind for o in got.overlays].count("chip") >= 3, "числа остаются первыми"
     assert [o.kind for o in got.overlays].count("decor") <= planner.TASTE_DECOR_MAX
@@ -1248,7 +1248,7 @@ async def test_answer_over_the_caps_is_trimmed_without_a_retry():
     # Мера с 08.12.2026 — не больше 7 элементов и двух сцен на 28 с.
     assert scene_cap(edl.timeline().duration) == 2
     assert len(got.scenes) == planner.TASTE_SCENE_MAX == 2
-    assert 0 < len(got.overlays) <= planner.taste_cap(edl.timeline().duration) == 7
+    assert 0 < len(got.overlays) <= planner.taste_cap(edl.timeline().duration) == 8
     assert {"sticker", "decor"} <= {o.kind for o in got.overlays}, "стикер и знаки не срезаны"
     # Числа важнее стикеров: плашки вне сцен идут первыми.
     assert set(texts(got)) - {None} <= {"3 года", "11,5 млн", "21%"}
@@ -1418,10 +1418,11 @@ async def test_without_llm_or_with_the_flag_off_the_provider_is_never_called(
     # Пустой сценарий двойника: любой вызов уронил бы его.
     off = client_with()
     assert await plan_visuals(edl, llm=off, cfg=flag(False)) == expected
-    assert await plan_visuals(edl, llm=off, cfg=llm_cfg()) == expected, "флага в настройках нет"
     # Без `cfg` шаг берёт настройки проекта. Подменяем их настройками без флага:
-    # тест проверяет умолчание кода, а не то, что включено в .env этой машины.
-    monkeypatch.setattr(planner, "default_settings", llm_cfg())
+    # тест проверяет код, а не то, что включено в .env этой машины. (Раньше здесь
+    # стояли настройки по умолчанию: флаг в них давно включён, а вызов не уходил
+    # только потому, что упирался в потолок цены младшей модели.)
+    monkeypatch.setattr(planner, "default_settings", llm_cfg(visuals_llm=False))
     assert await plan_visuals(edl, llm=off) == expected, "без флага модель не спрашивают"
     assert off.fake.calls == []
 

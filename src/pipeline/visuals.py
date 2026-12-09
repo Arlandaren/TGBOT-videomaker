@@ -54,6 +54,8 @@ from src.core.overlay_models import (
     SCENE_MIN_GAP,
     SCENE_TAIL,
     SCENE_WINDOW,
+    SOCIAL_MAX,
+    SOCIAL_MIN_GAP,
     ChipStyle,
     DecorGlyph,
     Overlay,
@@ -64,6 +66,7 @@ from src.core.overlay_models import (
     SceneLayout,
     STICKER_PROMPT_MAX,
     Slot,
+    SocialWidget,
     Transition,
     TransitionKind,
     Visuals,
@@ -166,7 +169,9 @@ def build_schema(stickers: Sequence[str]) -> dict[str, Any]:
                             "description": (
                                 "`chip` — плашка с фактом (нужен text); `sticker` — "
                                 "картинка-наклейка (нужен sticker или emoji); `decor` — "
-                                "россыпь знаков по кадру (нужен glyph)."
+                                "россыпь знаков по кадру (нужен glyph); `social` — "
+                                "нарисованная кнопка соцсети, которая нажимается на "
+                                "призыве (нужен widget)."
                             ),
                         },
                         "word_idx": {
@@ -190,7 +195,8 @@ def build_schema(stickers: Sequence[str]) -> dict[str, Any]:
                             "maxLength": CHIP_TEXT_MAX,
                             "description": (
                                 "Текст плашки. Каждое число в нём обязано звучать в речи "
-                                "рядом с word_idx — цифрами, как в транскрипте."
+                                "рядом с word_idx — цифрами, как в транскрипте. У `social` "
+                                "с widget=comment — что печатается в поле комментария."
                             ),
                         },
                         "emoji": emoji,
@@ -208,6 +214,14 @@ def build_schema(stickers: Sequence[str]) -> dict[str, Any]:
                             "type": ["string", "null"],
                             "enum": [*_values(DecorGlyph), None],
                             "description": "Знак декора; у плашки и стикера null.",
+                        },
+                        "widget": {
+                            "type": ["string", "null"],
+                            "enum": [*_values(SocialWidget), None],
+                            "description": (
+                                "Только у `social`: какая кнопка нажимается. У остальных "
+                                "видов null."
+                            ),
                         },
                         "slot": {
                             "type": "string",
@@ -852,6 +866,43 @@ def fallback_transitions(edl: EDL) -> list[Transition]:
     return sorted(out, key=lambda t: (window_of(t.word_idx) or (0.0, 0.0))[0])
 
 
+# Призывы, которые бесплатный расстановщик узнаёт по слову: (виджет, начала
+# слов). Модель видит смысл фразы целиком; здесь — только бесспорные слова, у
+# которых в ролике нет второго значения. «Сохранить деньги» и «отправить
+# посылку» — не призывы, поэтому у этих двух виджетов формы, а не основы.
+_CALL_STEMS: tuple[tuple[SocialWidget, tuple[str, ...]], ...] = (
+    ("follow", ("подпиш", "подписыва", "подписаться", "подписк", "subscrib")),
+    ("comment", ("коммент", "comment")),
+    ("bell", ("колокольчик", "уведомлен")),
+    ("post", ("лайк",)),
+)
+_CALL_FORMS: dict[str, SocialWidget] = {
+    **{form: "save" for form in ("сохрани", "сохраните", "сохраняй", "сохраняйте")},
+    **{form: "share" for form in ("перешли", "перешлите", "поделись", "поделитесь", "репост")},
+}
+
+
+def social_calls(words: Sequence[Word]) -> list[Overlay]:
+    """Социальные моменты на словах призыва — для ролика, где модели нет.
+
+    Один виджет — один раз: второй «подпишись» в том же ролике кнопку уже не
+    получает. Первый «лайк» становится постом, а сколько моментов в итоге
+    останется и не слишком ли они близко — решают правила (`sanitize_visuals`).
+    """
+    out: list[Overlay] = []
+    seen: set[str] = set()
+    for word in words:
+        text = normalize_word(word.text)
+        widget = _CALL_FORMS.get(text) or next(
+            (name for name, stems in _CALL_STEMS if text.startswith(stems)), None
+        )
+        if widget is None or widget in seen:
+            continue
+        seen.add(widget)
+        out.append(Overlay(kind="social", word_idx=word.idx, widget=widget))
+    return out
+
+
 def _thin_stickers(
     stickers: Sequence[Overlay], chips: Sequence[Overlay], edl: EDL
 ) -> list[Overlay]:
@@ -910,7 +961,8 @@ def fallback_visuals(edl: EDL) -> Visuals:
     """Графика без LLM: бесплатно, детерминированно, без сети.
 
     Числа с единицей становятся плашками, слова из словаря — стикерами, вопрос
-    и восклицание — декором. Сцен нет: сменить раскладку кадра — решение
+    и восклицание — декором, призыв («подпишись», «лайк», «в комментариях») —
+    социальным моментом. Сцен нет: сменить раскладку кадра — решение
     режиссёра, а не словаря. Лист возвращается уже вычищенным
     (`sanitize_visuals`): плашки с числами в приоритете, остальное — что влезло.
     """
@@ -922,7 +974,7 @@ def fallback_visuals(edl: EDL) -> Visuals:
     stickers = _thin_stickers(lexicon_stickers(kept), chips, edl)
     sheet = sanitize_visuals(
         Visuals(
-            overlays=[*chips, *stickers, *decor_marks(kept)],
+            overlays=[*chips, *social_calls(kept), *stickers, *decor_marks(kept)],
             transitions=fallback_transitions(edl),
         ),
         edl,
@@ -999,9 +1051,13 @@ def sticker_table() -> str:
 # должно быть как было до этого: плавная анимация, вставки, стикеры и прочее».
 # Было 8 с / 6 / 3 с / 2 / 1. Переходы (`TASTE_TRANSITION_GAP`) не тронуты:
 # «переходы реже» он просил отдельно и не отменял.
-TASTE_WINDOW = 4.5  # не чаще одного элемента на столько секунд ролика
-TASTE_MAX = 12  # элементов на ролик
-TASTE_GAP = 2.0  # между входами двух элементов, с
+#
+# 09.12.2026 владелец: «вообще стикеров больше нужно и точная подставка в
+# зависимости от субтитров». Было 4.5 с / 12 / 2 с; потолки листа
+# (`OVERLAY_MAX`, `OVERLAY_WINDOW`) по-прежнему выше этих.
+TASTE_WINDOW = 3.5  # не чаще одного элемента на столько секунд ролика
+TASTE_MAX = 16  # элементов на ролик
+TASTE_GAP = 1.5  # между входами двух элементов, с
 TASTE_DECOR_MAX = 4  # россыпей знаков на ролик
 TASTE_SCENE_MAX = 2  # сцен на ролик: сцена забирает кадр у говорящего
 # Смена фона (`backdrop`) считается отдельно: говорящий остаётся в кадре на
@@ -1009,7 +1065,9 @@ TASTE_SCENE_MAX = 2  # сцен на ролик: сцена забирает к�
 # Владелец уточнил в тот же день: «вырезает кадр слишком часто» — это про
 # переходы (наезд, въезд сбоку, вспышка): их было 10 на 48 с.
 TASTE_TRANSITION_GAP = 10.0  # между двумя переходами листа, с
-_TASTE_ORDER = {"chip": 0, "sticker": 1, "decor": 2}
+# Социальный момент — в первом ряду вместе с плашками: призыв звучит в ролике
+# раз-другой, и уступить его место очередному стикеру было бы обидно.
+_TASTE_ORDER = {"chip": 0, "social": 0, "sticker": 1, "decor": 2}
 
 
 def taste_cap(duration: float) -> int:
@@ -1164,6 +1222,9 @@ def prompt_variables(edl: EDL, cfg: Any = None) -> dict[str, str]:
         "chip_life": f"{OVERLAY_DEFAULT_LIFE['chip']:g}",
         "sticker_life": f"{OVERLAY_DEFAULT_LIFE['sticker']:g}",
         "decor_life": f"{OVERLAY_DEFAULT_LIFE['decor']:g}",
+        "social_life": f"{OVERLAY_DEFAULT_LIFE['social']:g}",
+        "social_max": str(SOCIAL_MAX),
+        "social_gap": f"{SOCIAL_MIN_GAP:g}",
         "transition_gap": f"{TASTE_TRANSITION_GAP:g}",
         "stickers": sticker_table(),
     }
@@ -1213,6 +1274,14 @@ def visuals_from_answer(data: Mapping[str, Any]) -> Visuals:
             )
         elif kind == "decor":
             fields.update(glyph=raw.get("glyph"), slot="auto")
+        elif kind == "social":
+            widget = raw.get("widget")
+            typed = _text(raw.get("text")) if widget == "comment" else None
+            # Место виджету выбирает программа: строке — под лицом или над
+            # головой, колонке — у края, посту — вокруг лица.
+            fields.update(
+                widget=widget, text=typed[:CHIP_TEXT_MAX] if typed else None, slot="auto"
+            )
         try:
             overlays.append(Overlay(**fields))
         except ValidationError as err:
@@ -1305,12 +1374,24 @@ def worst_cost(
     return (chars / CHARS_PER_TOKEN_WORST * miss + max_tokens * out) / 1_000_000
 
 
+def visuals_effort(cfg: Any = None) -> str | None:
+    """Усилие размышлений модели графики или `None` — размышления выключены."""
+    cfg = cfg or default_settings
+    effort = (getattr(cfg, "visuals_effort", "") or "").strip().lower()
+    return effort if effort in ("low", "medium", "high") else None
+
+
 def visuals_llm(cfg: Any = None) -> LLMClient | None:
     """Клиент GPT для графики или `None` — модели нет, работает расстановщик.
 
     Свой клиент, мимо `llm_provider`: режиссёр остаётся на своём провайдере, а
     графика ходит в OpenAI, только если задан `openai_api_key` и включён
     `visuals_llm`. Модель — `visuals_model` на всех тирах.
+
+    Размышления включены, когда задано усилие (`visuals_effort`): старшие
+    модели без них не работают вовсе (на `reasoning_effort: none` отвечают 400),
+    а расстановка по смыслу фразы — как раз та задача, где подумать полезно.
+    Пустое усилие или `none` — прежний режим «думать как можно меньше».
     """
     cfg = cfg or default_settings
     key = (getattr(cfg, "openai_api_key", "") or "").strip()
@@ -1320,7 +1401,10 @@ def visuals_llm(cfg: Any = None) -> LLMClient | None:
 
     model = cfg.visuals_model
     provider = OpenAIProvider(
-        key, cfg.openai_base_url or OPENAI_BASE_URL, cfg.llm_timeout_s, thinking=False
+        key,
+        cfg.openai_base_url or OPENAI_BASE_URL,
+        cfg.llm_timeout_s,
+        thinking=visuals_effort(cfg) is not None,
     )
     # `model_copy` без проверки: тиры здесь — имена OpenAI, а валидатор
     # конфига требует вендора у моделей шлюза fal, к которому этот клиент
@@ -1623,7 +1707,7 @@ async def _ask(edl: EDL, llm: LLMClient, cfg: Any) -> Visuals | None:
         try:
             result = await llm.complete(
                 VISUALS_PROMPT, variables, VISUALS_SCHEMA, VISUALS_TIER,
-                correction=correction, max_tokens=max_tokens,
+                correction=correction, max_tokens=max_tokens, effort=visuals_effort(cfg),
             )
         except LLMUnavailable as err:
             log.warning("графика: LLM недоступна (%s) — бесплатный расстановщик", err)

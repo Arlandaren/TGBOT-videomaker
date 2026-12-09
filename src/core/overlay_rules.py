@@ -56,6 +56,9 @@ from src.core.overlay_models import (
     SCENE_MIN_GAP,
     SCENE_TAIL,
     SCENE_WINDOW,
+    SOCIAL_MAX,
+    SOCIAL_MIN_GAP,
+    SOCIAL_TAKEOVER,
     Overlay,
     Scene,
     SceneItem,
@@ -479,6 +482,18 @@ def _examine_overlay(
                 Issue(where, 'декору (kind="decor") нужен glyph — выбери знак или убери элемент')
             )
             return None, None, issues
+    elif overlay.kind == "social":
+        if overlay.widget is None:
+            issues.append(
+                Issue(
+                    where,
+                    'социальному моменту (kind="social") нужен widget — выбери виджет '
+                    "или убери элемент",
+                )
+            )
+            return None, None, issues
+        # Текст есть только у комментария: это то, что печатается в поле.
+        overlay.text = _clean_text(overlay.text) if overlay.widget == "comment" else None
     else:  # лист собран в обход модели: такого вида рендерер не знает
         return None, None, [Issue(where, f"kind={overlay.kind!r} — такого вида элемента нет")]
 
@@ -517,9 +532,9 @@ def _examine_overlay(
             spoken = ruler.window_of(idx)
             if spoken is not None and spoken[0] < window[1] - EPS:
                 last = idx
-    shown = " ".join(
-        part for part in (overlay.text if overlay.kind == "chip" else None, overlay.emoji) if part
-    )
+    # Текст на экране — у плашки и у комментария (его печатают в поле).
+    worded = overlay.kind in ("chip", "social")
+    shown = " ".join(part for part in (overlay.text if worded else None, overlay.emoji) if part)
     invented = invented_numbers(shown, ruler.said(overlay.word_idx, last))
     if invented:
         issues.append(
@@ -852,6 +867,13 @@ def check_visuals(edl: "EDL", visuals: Any = None) -> list[Issue]:
                 excess=True,
             )
         )
+    passed: list[tuple[Overlay, Window]] = []
+    for i, overlay, window in sorted(live, key=lambda x: (_rank(x[1]), x[2][0], x[0])):
+        fault = _social_fault(overlay, window, passed)
+        if fault is None:
+            passed.append((overlay, window))
+        else:
+            issues.append(Issue(f"overlays[{i}]", fault, excess=True))
     for i, _, window in live:
         inside = next((j for j, taken in scenes if _overlap(window, taken)), None)
         if inside is not None:
@@ -948,7 +970,44 @@ def _rank(overlay: Overlay) -> int:
     """
     if overlay.kind == "chip":
         return 0 if digit_groups(overlay.text or "") else 1
+    if overlay.kind == "social":
+        # Призыв звучит в ролике раз-другой, и момент под него — то, чего ждут
+        # в первую очередь: он наравне с формулировкой режиссёра.
+        return 1
     return 2 if overlay.kind == "sticker" else 3
+
+
+def takes_over(overlay: Overlay) -> bool:
+    """Социальный момент, который забирает кадр целиком (`post`)."""
+    return overlay.kind == "social" and overlay.widget in SOCIAL_TAKEOVER
+
+
+def _social_fault(
+    overlay: Overlay, window: Window, kept: Sequence[tuple[Overlay, Window]]
+) -> str | None:
+    """Почему элементу нет места рядом с уже принятыми — или `None`.
+
+    Правила социальных моментов. Их немного на ролик и они не идут подряд:
+    три нажатия за десять секунд — это уже реклама, а не монтаж. Момент,
+    забирающий кадр (`post`), в ролике один, и пока он идёт, других элементов
+    в кадре нет: под ним размытый кадр, и стикер поверх него висел бы в пустоте.
+    """
+    for other, taken in kept:
+        if (takes_over(other) or takes_over(overlay)) and _overlap(window, taken):
+            return "пересекается по времени с постом — пока он в кадре, других элементов нет"
+    if overlay.kind != "social":
+        return None
+    socials = [(other, taken) for other, taken in kept if other.kind == "social"]
+    if len(socials) >= SOCIAL_MAX:
+        return f"социальных моментов уже {SOCIAL_MAX} — больше в ролик не ставится"
+    if takes_over(overlay) and any(takes_over(other) for other, _ in socials):
+        return "пост в ролике один — оставь тот, что на главном призыве"
+    if any(abs(window[0] - taken[0]) < SOCIAL_MIN_GAP - EPS for _, taken in socials):
+        return (
+            f"до соседнего социального момента меньше {SOCIAL_MIN_GAP:g} с — "
+            f"разнеси или оставь один"
+        )
+    return None
 
 
 def _trimmed(scene: Scene, ruler: _Ruler) -> Scene:
@@ -1098,6 +1157,8 @@ def sanitize_visuals(visuals: Any, edl: "EDL") -> Visuals:
         if any(abs(start - other) < OVERLAY_MIN_GAP - EPS for other, _, _, _ in kept):
             continue
         if _peak([w for _, _, _, w in kept] + [window])[0] > OVERLAY_MAX_VISIBLE:
+            continue
+        if _social_fault(fixed, window, [(o, w) for _, _, o, w in kept]) is not None:
             continue
         kept.append((start, i, fixed, window))
     kept.sort(key=lambda c: (c[0], c[1]))

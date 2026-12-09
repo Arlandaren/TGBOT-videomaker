@@ -55,7 +55,9 @@ from src.core.geometry import (
     caption_zone,
     free_band,
     line_box_height,
+    load_metrics,
     measure_line,
+    measure_word,
     metrics_for,
     safe_margin_x,
     safe_margin_y,
@@ -63,6 +65,7 @@ from src.core.geometry import (
 )
 from src.core.overlay_models import (
     MIN_ANIM_FRAMES,
+    SOCIAL_TAKEOVER,
     Overlay,
     PlanMark,
     PlanOverlay,
@@ -133,7 +136,9 @@ ITEM_STAGGER_S = 0.12
 # сторожит тест.
 SFX_SCENE_IN = "whoosh"
 SFX_SCENE_OUT = "swish"
-SFX_OVERLAY = {"chip": "tick", "sticker": "swish", "decor": "swish"}
+SFX_OVERLAY = {"chip": "tick", "sticker": "swish", "decor": "swish", "social": "swish"}
+# Нажатие кнопки в социальном моменте — щелчок, как у плашки.
+SFX_SOCIAL_TAP = "tick"
 
 # --------------------------------------------------------------------------- лицо
 #
@@ -233,6 +238,65 @@ MARK_BELOW = 0.35
 MARK_WIDER = (1.0, 1.5, 2.2)
 # Пробы лиц остальных людей кадра берутся с запасом по времени (как у субтитра).
 MARK_PEOPLE_PAD_S = 0.6
+
+# --- Социальные моменты (`kind="social"`, виджеты — `SocialWidget`).
+#
+# Шрифт интерфейса — свой, а не шрифт темы: кнопка «Подписаться», набранная
+# рукописным шрифтом субтитров, перестаёт быть похожей на кнопку.
+UI_FONT = "GolosText-Bold.ttf"
+UI_FONT_PATH = REPO_ROOT / "assets" / "fonts" / UI_FONT
+# Модуль виджета — высота строки интерфейса, доля высоты кадра. От него
+# считаются поля, кружки и значки (те же доли — в `render/src/visuals/Social.tsx`).
+SOCIAL_UNIT = 0.064
+SOCIAL_SCALES = (1.0, 0.88, 0.78)  # от желаемого размера к наименьшему
+SOCIAL_FONT = 0.34  # кегль подписи, доля модуля
+SOCIAL_IN_S = 0.45
+SOCIAL_OUT_S = 0.35
+# Когда палец нажимает кнопку: доля жизни элемента, но не раньше чем через
+# `AFTER` после входа (кнопку надо успеть увидеть) и не позже чем за `BEFORE`
+# до начала ухода (ответ кнопки надо успеть увидеть). У комментария нажатие
+# позже: до него печатается текст.
+SOCIAL_TAP_AT = {"comment": 0.6}
+SOCIAL_TAP_DEFAULT = 0.45
+SOCIAL_TAP_AFTER_S = 0.3
+SOCIAL_TAP_BEFORE_S = 0.6
+# Подписи кнопок: (до нажатия, после). Язык — по письму транскрипта (`ui_lang`).
+SOCIAL_LABELS = {
+    "ru": {
+        "follow": ("Подписаться", "Вы подписаны"),
+        "share": ("Поделиться", "Отправлено"),
+        "save": ("Сохранить", "Сохранено"),
+        "bell": ("Уведомления", "Включены"),
+    },
+    "en": {
+        "follow": ("Follow", "Following"),
+        "share": ("Share", "Sent"),
+        "save": ("Save", "Saved"),
+        "bell": ("Notifications", "Turned on"),
+    },
+}
+# Что печатается в поле комментария, когда лист не назвал текст: «плюс в
+# комментарии» понятен на любом языке и ничего не утверждает за говорящего.
+SOCIAL_COMMENT = "+"
+SOCIAL_FIELD = (2.4, 5.0)  # ширина поля комментария в модулях: от и до
+SOCIAL_SHRINK = 0.72  # до какой доли кегля текст комментария ужимается
+# Пост: ширина — доли ширины кадра от желаемой к наименьшей; окно, в котором
+# говорящий остаётся живым, — `POST_ASPECT` ширины в высоту; шапка и подвал —
+# доли ширины поста.
+POST_WIDTHS = (0.74, 0.66, 0.58)
+POST_HEAD = 0.17
+# Варианты поста от желаемого к самому тесному: (высота окна к ширине, подвал —
+# доля ширины, сколько строк-полосок под кнопками). Полный подвал — ряд кнопок
+# и две строки; когда между лицом и субтитром тесно, остаётся один ряд кнопок.
+POST_SHAPES = ((1.1, 0.31, 2), (0.98, 0.31, 2), (0.98, 0.19, 0), (0.86, 0.19, 0))
+POST_ICON = 0.094  # значок подвала, доля ширины поста
+# Где в окне поста стоит центр лица: чуть выше середины, как в портрете.
+POST_FACE_AT = 0.45
+# Колонка кнопок: диаметр кнопки — доля высоты кадра, зазор — доля диаметра.
+RAIL_BUTTON = 0.058
+RAIL_GAP = 0.34
+RAIL_COUNT = 4
+RAIL_CENTER = 0.56  # где по высоте кадра стоит середина колонки
 
 # --------------------------------------------------------------------------- сцены
 
@@ -353,6 +417,62 @@ def _union(rects: Sequence[Rect]) -> Rect:
 
 def _centered(box: Rect, width: float, height: float) -> Rect:
     return Rect(box.center_x - width / 2, box.center_y - height / 2, width, height)
+
+
+def ui_lang(words: Iterable[str]) -> str:
+    """Язык подписей интерфейса по письму транскрипта: кириллица — `ru`, иначе `en`.
+
+    Языка речи в листе нет, а подписей всего четыре, и перевода на каждый язык
+    мира у них не будет: кириллический ролик получает русские кнопки, остальные
+    — английские. Пустой транскрипт — русские: это основной язык сервиса.
+    """
+    cyrillic = latin = 0
+    for word in words:
+        for ch in word:
+            if "\u0400" <= ch <= "\u04ff":
+                cyrillic += 1
+            elif ch.isascii() and ch.isalpha():
+                latin += 1
+    return "en" if latin > cyrillic else "ru"
+
+
+def social_tap(life: float, widget: str | None) -> float:
+    """Через сколько секунд после появления виджета нажимается его кнопка.
+
+    Одна функция на план и на звук (`sfx_events`): щелчок обязан прийтись на
+    тот кадр, где кнопка нажата.
+    """
+    low = SOCIAL_IN_S + SOCIAL_TAP_AFTER_S
+    high = life - SOCIAL_OUT_S - SOCIAL_TAP_BEFORE_S
+    if high < low:
+        return max(0.0, life / 2)
+    return min(high, max(low, SOCIAL_TAP_AT.get(widget or "", SOCIAL_TAP_DEFAULT) * life))
+
+
+def ui_width(text: str, size: float) -> float:
+    """Ширина строки шрифтом интерфейса, px. Нет метрик — оценка по числу знаков."""
+    if not text:
+        return 0.0
+    try:
+        return measure_word(text, size, metrics=load_metrics(UI_FONT))
+    except (FileNotFoundError, ValueError):
+        return 0.6 * size * len(text)
+
+
+def fit_ui_text(text: str, size: float, room: float) -> tuple[str, float]:
+    """Текст и кегль, с которыми строка входит в `room` пикселей.
+
+    Сначала ужимается кегль (до `SOCIAL_SHRINK`), и только потом текст
+    обрезается с многоточием: обрезанный комментарий хуже мелкого.
+    """
+    width = ui_width(text, size)
+    if width <= room:
+        return text, size
+    small = max(size * SOCIAL_SHRINK, size * room / width)
+    cut = text
+    while len(cut) > 1 and ui_width(cut if cut == text else cut + "…", small) > room:
+        cut = cut[:-1].rstrip()
+    return (cut if cut == text else cut + "…"), small
 
 
 def _tilt(seed: int, low: float, high: float) -> float:
@@ -525,8 +645,11 @@ def sfx_events(
     for _, _, (start, end) in scenes:
         events.append((round(start, 3), SFX_SCENE_IN))
         events.append((round(end, 3), SFX_SCENE_OUT))
-    for _, overlay, (start, _) in overlays:
+    for _, overlay, (start, end) in overlays:
         events.append((round(start, 3), SFX_OVERLAY[overlay.kind]))
+        if overlay.kind == "social":
+            tap = start + social_tap(end - start, overlay.widget)
+            events.append((round(tap, 3), SFX_SOCIAL_TAP))
     return sorted(events)
 
 
@@ -985,6 +1108,8 @@ class _Dresser:
         self.safe = Rect(
             self.sx, self.sy, plan.width - 2 * self.sx, plan.height - 2 * self.sy
         )
+        # Язык подписей социальных моментов; ставит `dressed_plan` по транскрипту.
+        self.lang = "ru"
 
     # ---------------------------------------------------------------- общее
 
@@ -1096,6 +1221,10 @@ class _Dresser:
         top = [f"top_{near}", f"top_{far}"]
         if overlay.kind == "sticker":
             order = [*beside, "above_head", *top, "chest"]
+        elif overlay.kind == "social":
+            # Строка интерфейса широка: её место под лицом, как у кнопки под
+            # видео, или над головой. Сбоку от лица она почти никогда не входит.
+            order = ["chest", "above_head", *top, *beside]
         elif overlay.style == "label":
             order = [*beside, "above_head", "chest", *top]
         elif overlay.style == "tag":
@@ -1315,6 +1444,210 @@ class _Dresser:
                     break
         return marks if len(marks) >= 3 else None
 
+    # ---------------------------------------------------------------- социальные моменты
+
+    def social_look(self, widget: str, face: _Face, window: tuple[float, float]) -> dict[str, Any]:
+        """Общее у всех виджетов: кадр нажатия, шрифт и откуда снять аватар."""
+        start, end = window
+        life = self.frame_of(end) - self.frame_of(start)
+        tap = _round(social_tap(end - start, widget) * self.fps)
+        # Аватар — квадрат вокруг головы говорящего: в строке профиля стоит он
+        # сам, а не серый силуэт.
+        side = min(1.6 * face.h, self.width, self.height)
+        x = min(max(face.cx - side / 2, 0.0), self.width - side)
+        y = min(max(face.cy - 0.55 * side, 0.0), self.height - side)
+        return {
+            "widget": widget,
+            "tap": min(max(tap, 0), max(0, life - 1)),
+            "label": "",
+            "done": "",
+            "text": "",
+            "font": str(UI_FONT_PATH),
+            "font_size": 0.0,
+            "unit": 0.0,
+            "button": 0.0,
+            "field": 0.0,
+            "avatar": None,
+            "face": {"x": _round(x), "y": _round(y), "size": _round(side)},
+            "at": round((start + end) / 2, 3),
+        }
+
+    def social_sizes(self, overlay: Overlay, widget: str) -> list[dict[str, Any]]:
+        """Размеры строки интерфейса от желаемого к наименьшему.
+
+        У каждого — ширина и высота коробки и то, что внутри неё уже измерено:
+        кегль, ширина кнопки под самую длинную из двух подписей, ширина поля
+        комментария и сам текст, если его пришлось ужать.
+        """
+        label, done = SOCIAL_LABELS[self.lang].get(widget, ("", ""))
+        out: list[dict[str, Any]] = []
+        for scale in SOCIAL_SCALES:
+            unit = float(_round(SOCIAL_UNIT * self.height * scale))
+            size = float(_round(SOCIAL_FONT * unit))
+            look: dict[str, Any] = {
+                "unit": unit,
+                "font_size": size,
+                "label": label,
+                "done": done,
+                "text": "",
+                "button": 0.0,
+                "field": 0.0,
+            }
+            if widget == "follow":
+                # Вторая подпись — с галочкой: её ширина — кегль плюс зазор.
+                wide = max(ui_width(label, size), ui_width(done, size) + 1.2 * size)
+                look["button"] = float(math.ceil(wide + 0.72 * unit))
+                width = (0.16 + 0.74 + 0.18 + 1.3 + 0.18 + 0.16) * unit + look["button"]
+            elif widget == "comment":
+                low, high = SOCIAL_FIELD[0] * unit, SOCIAL_FIELD[1] * unit
+                text, fitted = fit_ui_text(
+                    overlay.text or SOCIAL_COMMENT, size, high - 0.5 * size
+                )
+                look["text"], look["font_size"] = text, float(math.floor(fitted))
+                wide = ui_width(text, look["font_size"]) + 0.5 * size
+                look["field"] = float(math.ceil(min(high, max(low, wide))))
+                width = (0.16 + 0.74 + 0.2 + 0.16 + 0.68 + 0.16) * unit + look["field"]
+            else:  # share, save, bell: значок в кружке и подпись
+                wide = max(ui_width(label, size), ui_width(done, size))
+                look["field"] = float(math.ceil(wide))
+                width = (0.17 + 0.68 + 0.2 + 0.36) * unit + look["field"]
+            look["size"] = (float(math.ceil(width)), unit)
+            out.append(look)
+        return out
+
+    def post(
+        self, face: _Face, window: tuple[float, float]
+    ) -> tuple[Rect, Rect, float, float, int] | None:
+        """Место поста: (весь пост, окно, шапка, подвал, строк в подвале) или `None`.
+
+        Пост строится ВОКРУГ лица: окно в нём прозрачно, и говорящий остаётся
+        живым видео, а не стоп-кадром. Поэтому окно ставится по лицу и только
+        потом зажимается в свободную от субтитров полосу. Не встал так, чтобы
+        лицо осталось в окне, — поста нет (вызывающий рисует колонку кнопок).
+        Форма важнее размера: сначала полный подвал на всех ширинах, и только
+        потом тесные варианты.
+        """
+        start, end = window
+        if not face.seen or self.picture_zones(start, end):
+            return None
+        band = free_band(self.ps, self.frame, self.text_zones(start, end))
+        box = face.box
+        for aspect, foot_ratio, lines in POST_SHAPES:
+            for ratio in POST_WIDTHS:
+                width = float(_round(ratio * self.width))
+                hole_h = float(_round(width * aspect))
+                head = float(_round(width * POST_HEAD))
+                foot = float(_round(width * foot_ratio))
+                total = head + hole_h + foot
+                if total > band[1] - band[0] or width > self.safe.width:
+                    continue
+                x = min(max(face.cx - width / 2, self.sx), self.width - self.sx - width)
+                top = face.cy - POST_FACE_AT * hole_h - head
+                top = float(_round(min(max(top, band[0]), band[1] - total)))
+                x = float(_round(x))
+                hole = Rect(x, top + head, width, hole_h)
+                if (
+                    box.x < hole.x
+                    or box.right > hole.right
+                    or box.y < hole.y
+                    or box.bottom > hole.bottom
+                ):
+                    continue
+                return Rect(x, top, width, total), hole, head, foot, lines
+        return None
+
+    def rail(
+        self, face: _Face, window: tuple[float, float], taken: Sequence[Rect]
+    ) -> tuple[Rect, float, str] | None:
+        """Колонка кнопок у края кадра: (место, диаметр кнопки, сторона)."""
+        start, end = window
+        solid = [*self.text_zones(start, end), *self.picture_zones(start, end)]
+        band = free_band(self.ps, self.frame, solid)
+        zones = [*solid, face.box, *taken]
+        for scale in SOCIAL_SCALES:
+            button = float(_round(RAIL_BUTTON * self.height * scale))
+            gap = float(_round(RAIL_GAP * button))
+            height = RAIL_COUNT * button + (RAIL_COUNT - 1) * gap
+            if height > band[1] - band[0]:
+                continue
+            y = RAIL_CENTER * self.height - height / 2
+            y = float(_round(min(max(y, band[0]), band[1] - height)))
+            # Справа — как в ленте; слева, только если справа стоит голова.
+            for side in ("right", "left"):
+                x = self.width - self.sx - button if side == "right" else self.sx
+                spot = Rect(float(_round(x)), y, button, height)
+                if self.inside(spot) and not any(
+                    spot.overlaps(zone, gap=self.gap) for zone in zones
+                ):
+                    return spot, button, side
+        return None
+
+    def social(
+        self,
+        overlay: Overlay,
+        seed: int,
+        base: dict[str, Any],
+        taken: Sequence[Rect],
+    ) -> tuple[PlanOverlay, list[Rect]] | None:
+        """Социальный момент листа → элемент плана и место, которое он занял."""
+        widget = overlay.widget or "like"
+        window = (base["start"], base["end"])
+        face = face_at(self.track, *window, self.frame)
+
+        if widget in SOCIAL_TAKEOVER:
+            found = self.post(face, window)
+            if found is not None:
+                rect, hole, head, foot, lines = found
+                look = self.social_look(widget, face, window)
+                look.update(
+                    unit=head,
+                    hole=hole.to_dict(),
+                    head=head,
+                    foot=foot,
+                    lines=lines,
+                    icon=float(_round(POST_ICON * rect.width)),
+                    backdrop=None,
+                )
+                made = PlanOverlay(kind="social", rect=rect, anim="fade", social=look, **base)
+                # Пост забирает кадр: под ним размытый фон во весь кадр.
+                return made, [Rect(0.0, 0.0, float(self.width), float(self.height))]
+            log.info("пост не встал вокруг лица — вместо него колонка кнопок")
+            widget = "like"
+
+        if widget == "like":
+            spot = self.rail(face, window, taken)
+            if spot is None:
+                return None
+            rect, button, side = spot
+            look = self.social_look(widget, face, window)
+            look.update(unit=button, side=side)
+            made = PlanOverlay(
+                kind="social", rect=rect, anim=f"from_{side}", social=look, **base
+            )
+            return made, [rect]
+
+        sizes = self.social_sizes(overlay, widget)
+        found = self.place(
+            overlay, seed, [look["size"] for look in sizes], 0.0, 0.0, window, taken
+        )
+        if found is None:
+            return None
+        rect, taken_size = found
+        look = self.social_look(widget, face, window)
+        look.update({key: value for key, value in sizes[taken_size].items() if key != "size"})
+        # Над головой строка падает сверху, под лицом — выезжает снизу, как
+        # всплывающая панель приложения.
+        high = (rect.y + rect.height / 2) / self.height < ENTRANCE_TOP
+        made = PlanOverlay(
+            kind="social",
+            rect=rect,
+            anim="drop" if high else "slide",
+            radius=round(rect.height / 2, 2),
+            social=look,
+            **base,
+        )
+        return made, [hit_box(rect)]
+
     def entrance(self, overlay: Overlay, rect: Rect) -> str:
         """Каким движением элемент входит в кадр — по тому, что он и где встал.
 
@@ -1350,9 +1683,14 @@ class _Dresser:
             first, last = self.frame_of(begin), self.frame_of(finish)
             start, end = first / self.fps, last / self.fps
             fade = overlay.kind == "decor"
-            moves = self.motion(
-                last - first, FADE_IN_S if fade else POP_IN_S, FADE_OUT_S if fade else POP_OUT_S
-            )
+            if overlay.kind == "social":
+                moves = self.motion(last - first, SOCIAL_IN_S, SOCIAL_OUT_S)
+            else:
+                moves = self.motion(
+                    last - first,
+                    FADE_IN_S if fade else POP_IN_S,
+                    FADE_OUT_S if fade else POP_OUT_S,
+                )
             if moves is None:
                 log.info("элемент %d (%s) выпал: слишком короток", index, overlay.kind)
                 continue
@@ -1436,6 +1774,11 @@ class _Dresser:
                             **base,
                         )
                         held = [hit_box(found[0], rotate, lift)]
+
+            elif overlay.kind == "social":
+                built = self.social(overlay, seed, base, taken)
+                if built is not None:
+                    made, held = built
 
             elif overlay.glyph:
                 marks = self.decor(overlay, seed, (start, end), taken)
@@ -2250,6 +2593,7 @@ def dressed_plan(
     plan = build_plan(staged, video_path, track=track, **plan_args)
 
     dresser = _Dresser(plan, Preset.model_validate(plan.preset), track, window_of)
+    dresser.lang = ui_lang(word.text for word in edl.words)
     made = PlanVisuals()
     staged_scenes: dict[int, tuple[PlanScene, _Palette]] = {}
     for index, scene, (start, end) in scenes:
@@ -2365,6 +2709,80 @@ def _still(video: Path, at: float, out: Path, frame: tuple[int, int]) -> bool:
     return out.is_file()
 
 
+AVATAR_SIDE = 256  # сторона снимка лица для аватара, px
+
+
+def _face_shot(
+    video: Path, at: float, out: Path, crop: dict[str, Any], frame: tuple[int, int]
+) -> bool:
+    """Квадратный снимок лица из видео одним вызовом ffmpeg. `False` — не вышло.
+
+    Вырез задан в пикселях кадра ПЛАНА, а видео может быть другого разрешения,
+    поэтому в фильтр он уходит долями ширины и высоты входа.
+    """
+    from src.core.proc import ProcError, ffmpeg
+
+    width, height = frame
+    try:
+        side = float(crop["size"]) / width
+        x = float(crop["x"]) / width
+        y = float(crop["y"]) / height
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return False
+    if not (0 < side <= 1):
+        return False
+    chain = (
+        f"crop=w=iw*{side:.5f}:h=iw*{side:.5f}:x=iw*{x:.5f}:y=ih*{y:.5f},"
+        # JPEG хочет полный диапазон яркости: без явного формата кодек ругается.
+        f"scale={AVATAR_SIDE}:{AVATAR_SIDE}:flags=area,format=yuvj420p"
+    )
+    try:
+        ffmpeg(
+            [
+                "-ss", f"{max(0.0, at):.3f}", "-i", str(video),
+                "-frames:v", "1", "-vf", chain, "-q:v", "3", "-update", "1", str(out),
+            ],
+            timeout=120,
+        )
+    except (ProcError, OSError, subprocess.TimeoutExpired) as err:
+        log.warning("снимок лица для аватара не снят (%s) — рисуется силуэт", err)
+        return False
+    return out.is_file()
+
+
+def _stage_social(item: dict[str, Any], plan: RenderPlan, assets_dir: Path) -> None:
+    """Файлы социального момента: шрифт интерфейса, аватар и фон поста.
+
+    Ничего из этого не обязательно: без шрифта подписи наберёт шрифт темы, без
+    снимка в кружке аватара — силуэт, без размытого кадра под постом — ровное
+    затемнение. Повторный вызов снятое не переснимает.
+    """
+    social = item.get("social")
+    if not isinstance(social, dict):
+        return
+    if social.get("font"):
+        social["font"] = _stage(social["font"], assets_dir)
+    video = Path(plan.video)
+    if not video.is_file():
+        video = assets_dir / plan.video  # видео уже перенесено в папку задачи
+    at = float(social.get("at") or item.get("start") or 0.0)
+    tag = f"{int(round(float(item.get('start') or 0.0) * 1000)):07d}"
+    frame = (plan.width, plan.height)
+
+    if social.get("avatar"):
+        social["avatar"] = _stage(social["avatar"], assets_dir)
+    elif isinstance(social.get("face"), dict) and video.is_file():
+        out = assets_dir / f"social-face-{tag}.jpg"
+        social["avatar"] = out.name if _face_shot(video, at, out, social["face"], frame) else None
+
+    if social.get("widget") in SOCIAL_TAKEOVER:
+        if social.get("backdrop"):
+            social["backdrop"] = _stage(social["backdrop"], assets_dir)
+        elif video.is_file():
+            out = assets_dir / f"social-bg-{tag}.jpg"
+            social["backdrop"] = out.name if _still(video, at, out, frame) else None
+
+
 def _glyph_fallback(item: dict[str, Any]) -> float:
     rect = item.get("rect") or {}
     return float(
@@ -2407,6 +2825,9 @@ def stage_visual_assets(
     def keep(item: dict[str, Any]) -> bool:
         """Готовит файл элемента; `False` — элемент остался без картинки и выпадает."""
         nonlocal glyphs
+        if item.get("kind") == "social":
+            _stage_social(item, plan, assets_dir)
+            return True
         asset = item.get("asset")
         if asset:
             staged = _stage(asset, assets_dir)

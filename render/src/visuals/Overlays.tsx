@@ -1,5 +1,6 @@
 /**
- * Графика поверх кадра: плашки, стикеры, декор, фото и карта.
+ * Графика поверх кадра: плашки, стикеры, декор, фото и карта. Социальные
+ * моменты (`kind: "social"`) рисует `Social.tsx`.
  *
  * Рисуется всё, что лежит в `plan.meta.visuals`: свободные элементы
  * (`overlays`) и содержимое сцен (заголовок и `items` каждой сцены). Для
@@ -38,6 +39,7 @@ import {
   sceneProgress,
   wipeAt,
 } from "./motion.mjs";
+import { Social } from "./Social";
 import { visualsOf, type DecorGlyph, type PlanOverlay, type PlanScene } from "./types";
 
 // --------------------------------------------------------------------------- ассеты
@@ -1072,6 +1074,9 @@ export const Overlays: React.FC<{ plan: RenderPlan }> = ({ plan }) => {
         const node =
           overlay.kind === "decor" ? (
             <Decor key={i} overlay={overlay} prefix={prefix} />
+          ) : overlay.kind === "social" ? (
+            // Свой компонент: пост рисует слой во весь кадр, а не одну коробку.
+            <Social key={i} overlay={overlay} prefix={prefix} />
           ) : (
             <Element key={i} overlay={overlay} ctx={ctx} />
           );

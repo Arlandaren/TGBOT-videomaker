@@ -96,8 +96,24 @@ async def test_the_gpt_answer_becomes_the_sheet_and_the_request_is_capped():
     assert [o.kind for o in got.overlays] == ["decor", "chip", "chip", "sticker"]
     body = json.loads(seen[0].content)
     assert seen[0].url.host == "api.openai.com"
-    assert body["model"] == "gpt-6-luna"
+    # 09.12.2026: графику ставит сильная модель с размышлениями (просьба владельца).
+    assert body["model"] == "gpt-6.2-sol"
     assert body["max_completion_tokens"] == settings.visuals_max_tokens
+    assert body["reasoning_effort"] == "medium"
+    assert client.usages[0].cost_usd < 0.02
+
+
+async def test_the_cheap_model_without_thinking_is_one_setting_away():
+    """Откат без выкладки: младшая модель и размышления выключены."""
+    edl = story()
+    settings = cfg(visuals_model="gpt-6-luna", visuals_effort="none")
+    client = visuals_llm(settings)
+    seen = wired(client, chat(good_answer()))
+    await plan_visuals(edl, llm=client, cfg=settings)
+    await client.aclose()
+
+    body = json.loads(seen[0].content)
+    assert body["model"] == "gpt-6-luna"
     assert body["reasoning_effort"] == "none", "размышления оплачиваются как выход"
     assert client.usages[0].cost_usd < 0.002
 
@@ -124,7 +140,9 @@ async def test_the_retry_also_fits_under_the_cap():
     edl = story()
     settings = cfg()
     client = visuals_llm(settings)
-    one = worst_cost(client, visuals_mod.prompt_variables(edl, settings), None, 2500)
+    one = worst_cost(
+        client, visuals_mod.prompt_variables(edl, settings), None, settings.visuals_max_tokens
+    )
     settings = cfg(visuals_max_cost_usd=one * 1.2)
     client = visuals_llm(settings)
     seen = wired(client, chat({"overlays": "не список"}, prompt=50_000, completion=2500))
@@ -133,11 +151,14 @@ async def test_the_retry_also_fits_under_the_cap():
     assert len(seen) == 1, "повтор ушёл сверх потолка"
 
 
-def test_the_expected_price_of_one_reel_is_about_a_tenth_of_a_cent():
+def test_the_worst_call_fits_under_the_cap_twice():
+    """Потолок на ролик вмещает вызов и повтор — оба в худшем случае."""
     edl = story()
     settings = cfg()
     client = visuals_llm(settings)
-    worst = worst_cost(client, visuals_mod.prompt_variables(edl, settings), None, 2500)
+    worst = worst_cost(
+        client, visuals_mod.prompt_variables(edl, settings), None, settings.visuals_max_tokens
+    )
     assert worst < settings.visuals_max_cost_usd / 2, worst
 
 

@@ -1372,10 +1372,15 @@ def test_sound_accents_know_what_the_plan_will_drop_when_given_the_edl():
 
 
 def test_every_sound_accent_names_a_file_in_assets_sfx():
-    names = {overlays.SFX_SCENE_IN, overlays.SFX_SCENE_OUT, *overlays.SFX_OVERLAY.values()}
+    names = {
+        overlays.SFX_SCENE_IN,
+        overlays.SFX_SCENE_OUT,
+        overlays.SFX_SOCIAL_TAP,
+        *overlays.SFX_OVERLAY.values(),
+    }
     have = {p.stem for p in (REPO / "assets" / "sfx").iterdir() if p.suffix != ".md"}
     assert names <= have, names - have
-    assert set(overlays.SFX_OVERLAY) == {"chip", "sticker", "decor"}
+    assert set(overlays.SFX_OVERLAY) == {"chip", "sticker", "decor", "social"}
 
 
 # ------------------------------------------------------------------ файлы рендера

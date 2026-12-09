@@ -41,7 +41,7 @@ from src.pipeline.probe import MediaInfo, probe
 
 log = logging.getLogger(__name__)
 
-from src.core.edl import BROLL_MAX, BROLL_WINDOW  # потолок один на весь проект
+from src.core.edl import BROLL_WINDOW, broll_cap  # потолок один на весь проект
 FRAMES_FOR_VISION = 4
 
 # Соль ключа кеша. Когда-то здесь стояла нарезка стока, и она входила в ключ
@@ -305,7 +305,7 @@ def extract_frames(
 
 
 def _cap(edl: EDL) -> int:
-    return min(BROLL_MAX, max(0, math.ceil(edl.out_duration / BROLL_WINDOW)))
+    return broll_cap(edl.out_duration)
 
 
 def _is_abstract_token(token: str) -> bool:
@@ -740,8 +740,8 @@ async def _generate_series(
 
     Очередь здесь не от бедности, а ради связности: вторая картинка ролика,
     сгенерированная с первой перед глазами, выходит из того же комплекта, а не
-    из соседнего. Потолок вставок — две (`BROLL_MAX`), так что очередь стоит
-    одного лишнего ожидания на ролик, и на фоне рендера это не видно.
+    из соседнего. Вставок от двух до пяти (`edl.broll_cap`, по длине ролика),
+    и очередь стоит одного-трёх лишних ожиданий — на фоне рендера терпимо.
     """
     out: list[Asset | None] = []
     made: list[bytes] = []

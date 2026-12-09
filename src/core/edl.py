@@ -26,7 +26,23 @@ from src.core.overlay_models import Visuals
 # ролике их выходило три, и ролик переставал быть про говорящего. 04-08.12.2026
 # окно было 20 с; 08.12 владелец попросил вернуть вставки «как было» — снова 12.
 BROLL_WINDOW = 12.0
-BROLL_MAX = 2
+# Сколько вставок на ролик — от его длины: две на короткий и ещё по одной на
+# каждую минуту, но не больше `BROLL_MAX`. Было ровно две на любой ролик.
+# Владелец 09.12.2026 прислал монтаж конкурента из того же исходника, что наш
+# проверочный (74 с — три фото-вставки), и ещё два его ролика (151 с — четыре,
+# 172 с — три): две картинки на минуту с лишним — заметно беднее.
+BROLL_BASE = 2
+BROLL_EXTRA_EVERY = 60.0
+BROLL_MAX = 5
+
+
+def broll_cap(duration: float) -> int:
+    """Потолок вставок ролика длиной `duration` секунд результата."""
+    by_length = BROLL_BASE + int(max(duration, 0.0) // BROLL_EXTRA_EVERY)
+    by_window = max(0, math.ceil(duration / BROLL_WINDOW))
+    return min(BROLL_MAX, by_length, by_window)
+
+
 # Окно вставки относительно ключевого слова (`broll_window`). Картинка обязана
 # СТОЯТЬ на экране, когда слово звучит: в образцах конкурента (08.12.2026) она
 # входит за 0.2-0.8 с до слова. Раньше окно начиналось ровно с началом слова, а
@@ -700,11 +716,11 @@ def validate_edl(edl: EDL, *, strict_coverage: bool = True) -> list[str]:
             errors.append(f"captions: слова из вырезанных кусков попали в блоки: {extra[:8]}")
 
     # --- broll: жёсткий потолок по количеству и по плотности
-    cap = min(BROLL_MAX, max(0, math.ceil(edl.out_duration / BROLL_WINDOW)))
+    cap = broll_cap(edl.out_duration)
     if len(edl.broll) > cap:
         errors.append(
             f"broll: {len(edl.broll)} штук при потолке {cap} "
-            f"(1 на {BROLL_WINDOW:.0f} с, максимум {BROLL_MAX})"
+            f"(1 на {BROLL_WINDOW:.0f} с, {BROLL_BASE} + 1 за минуту, максимум {BROLL_MAX})"
         )
     tl = edl.timeline()
     stamps: list[float] = []

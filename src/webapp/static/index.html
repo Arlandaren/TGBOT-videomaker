@@ -57,6 +57,9 @@
       <symbol id="i-token" viewBox="0 0 24 24"><path d="M13.54 5.79A5.5 5.5 0 1 0 9.04 15.42M10.46 18.21A5.5 5.5 0 1 0 14.96 8.58" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></symbol>
       <symbol id="i-coinstack" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="9" cy="5.5" rx="6" ry="2.5"/><path d="M15 5.5v4.2M3 5.5v9c0 1.2 2 2.2 4.8 2.4M3 10c0 1.2 1.9 2.2 4.6 2.4"/><ellipse cx="15" cy="13.5" rx="6" ry="2.5"/><path d="M9 13.5v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-5M9 16c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5"/></g></symbol>
       <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-2 8 9-12h-7z" fill="currentColor"/></symbol>
+      <symbol id="i-snow" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5v19M3.8 7.25l16.4 9.5M3.8 16.75l16.4-9.5"/><path d="m9.6 4.2 2.4 2.2 2.4-2.2M9.6 19.8l2.4-2.2 2.4 2.2M4 10.6l3.1-1 .7-3.1M20 13.4l-3.1 1-.7 3.1M4 13.4l3.1 1 .7 3.1M20 10.6l-3.1-1-.7-3.1"/></g></symbol>
+      <symbol id="i-gift" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8" width="17" height="4.5" rx="1.2"/><path d="M5 12.5v7.3c0 .7.5 1.2 1.2 1.2h11.6c.7 0 1.2-.5 1.2-1.2v-7.3M12 8v13"/><path d="M12 8c-1.2-2.8-4.6-4.6-6-2.9C4.8 6.6 7.4 8 12 8Zm0 0c1.2-2.8 4.6-4.6 6-2.9C19.2 6.6 16.6 8 12 8Z"/></g></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2.5c.6 4.6 2.9 6.9 7.5 7.5-4.6.6-6.9 2.9-7.5 7.5-.6-4.6-2.9-6.9-7.5-7.5 4.6-.6 6.9-2.9 7.5-7.5Z" fill="currentColor"/></symbol>
     </defs>
   </svg>
 
@@ -96,6 +99,9 @@
     </aside>
 
     <div class="main">
+      <!-- Новогодний режим (декабрь — январь, по переключателю): снег и гирлянда.
+           Пустые, пока режим выключен; наполняет app.js (`applySeason`). -->
+      <div class="snow" id="snow" aria-hidden="true"></div>
       <!-- Шапка в двух видах. На вкладках — логотип, тема, уведомления и баланс.
            На вложенных экранах (монтаж, тарифы) — «назад», название и баланс. -->
       <header class="topbar">
@@ -106,6 +112,9 @@
           <span class="topbar__step" id="page-step" hidden></span>
         </div>
         <span class="topbar__gap"></span>
+        <button class="icon-btn icon-btn--top" type="button" data-season-toggle data-root-only data-i18n-aria="season" aria-pressed="false" hidden>
+          <svg width="20" height="20"><use href="#i-snow"/></svg>
+        </button>
         <button class="icon-btn icon-btn--top" type="button" data-theme-toggle data-root-only data-i18n-aria="theme">
           <svg width="20" height="20" class="i-sun"><use href="#i-sun"/></svg>
           <svg width="20" height="20" class="i-moon"><use href="#i-moon"/></svg>
@@ -119,13 +128,15 @@
         </button>
         <!-- В редакторе сцен на месте баланса — «Собрать»: горит, когда есть правки. -->
         <button class="build-btn" type="button" id="ed-build" data-i18n="ed.build" hidden>Собрать</button>
+        <div class="garland" id="garland" aria-hidden="true"></div>
       </header>
 
       <main class="screens">
         <!-- ============================================================ Главная -->
         <section class="screen" data-screen="home" hidden>
-          <button class="hero" type="button" data-nav="edit">
-            <span class="hero__badge"><svg width="12" height="12"><use href="#i-bolt"/></svg> <span data-i18n="hero.badge">Создай видео за</span> <b data-i18n="hero.badge_em">2 минуты</b></span>
+          <button class="hero snowcap" type="button" data-nav="edit">
+            <span class="hero__badge ny-hide"><svg width="12" height="12"><use href="#i-bolt"/></svg> <span data-i18n="hero.badge">Создай видео за</span> <b data-i18n="hero.badge_em">2 минуты</b></span>
+            <span class="hero__badge hero__badge--ny ny-only"><svg width="12" height="12"><use href="#i-spark"/></svg> <span data-i18n="hero.badge_ny">С наступающим!</span> <b data-i18n="hero.badge_ny_em">Видео за 2 минуты</b></span>
             <span class="hero__body">
               <span class="hero__text">
                 <b class="hero__title"><span data-i18n="home.new">Новый ролик</span><br><strong data-i18n="hero.title2">за пару минут</strong></b>
@@ -162,7 +173,7 @@
             <p class="lead" id="invite-lead"></p>
           </div>
 
-          <div class="card pad">
+          <div class="card pad snowcap">
             <div class="label" data-i18n="invite.your_link">Ваша ссылка</div>
             <div class="field">
               <span class="field__value" id="invite-link">…</span>
@@ -213,7 +224,7 @@
         <!-- ============================================================ Студия -->
         <section class="screen" data-screen="studio" hidden>
           <h1 class="page-title" data-i18n="nav.studio">Студия</h1>
-          <button class="studio-hero" type="button" data-nav="edit">
+          <button class="studio-hero snowcap" type="button" data-nav="edit">
             <span class="studio-hero__text">
               <b class="studio-hero__title" data-i18n="home.new">Новый ролик</b>
               <span class="studio-hero__sub" data-i18n="studio.new_sub">Из видео — готовый Reels</span>
@@ -660,9 +671,9 @@
 
         <!-- ============================================================ Тарифы -->
         <section class="screen" data-screen="tariffs" hidden>
-          <div class="card pad balance-box">
+          <div class="card pad balance-box snowcap">
             <div class="balance-box__head">
-              <div class="label" data-i18n="tariffs.balance">Баланс</div>
+              <div class="label balance-box__label"><span class="balance-box__gift ny-only"><svg width="16" height="16"><use href="#i-gift"/></svg></span><span data-i18n="tariffs.balance">Баланс</span></div>
               <button class="link-hint" type="button" id="history-open"><svg width="15" height="15"><use href="#i-clock"/></svg><span data-i18n="tariffs.history">История</span></button>
             </div>
             <div class="balance-box__value"><b class="grad-text" data-balance-value>0</b> <span class="muted" data-balance-unit></span></div>
@@ -683,7 +694,7 @@
 
         <!-- ============================================================ Профиль -->
         <section class="screen" data-screen="profile" hidden>
-          <div class="card pad profile-card">
+          <div class="card pad profile-card snowcap">
             <div class="profile-card__who">
               <span class="avatar avatar--lg" data-avatar>?</span>
               <div class="profile-card__text"><b class="profile-card__name" data-user-name>…</b><div class="muted" data-user-handle></div></div>
@@ -715,6 +726,11 @@
               <span class="list-row__text"><b data-i18n="profile.theme">Тема</b></span>
               <div class="seg seg--sm seg--icons" id="theme-seg"></div>
             </div>
+            <label class="list-row" id="season-row" hidden>
+              <span class="tile tile--plain tile--season"><svg width="20" height="20"><use href="#i-snow"/></svg></span>
+              <span class="list-row__text"><b data-i18n="profile.season">Новогодний режим</b><span class="muted" data-i18n="profile.season_sub">Снег, гирлянда и праздничные цвета</span></span>
+              <span class="switch"><input type="checkbox" id="season-switch"><span></span></span>
+            </label>
             <button class="list-row" type="button" id="open-chat">
               <span class="tile tile--plain"><svg width="20" height="20"><use href="#i-shield"/></svg></span>
               <span class="list-row__text"><b data-i18n="profile.login">Вход и уведомления</b><span class="muted">Telegram</span></span>

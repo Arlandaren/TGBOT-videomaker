@@ -8,7 +8,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 // Тексты интерфейса. Язык приходит с сервера (`user.lang`) и меняется в шапке и в профиле.
 const I18N = {
   ru: {
-    theme: "Сменить тему", back: "Назад", forward: "Вперёд", close: "Закрыть",
+    theme: "Сменить тему", season: "Новогодний режим", back: "Назад", forward: "Вперёд", close: "Закрыть",
     "nav.home": "Главная", "nav.invite": "Пригласить", "nav.studio": "Студия", "nav.edit": "Монтаж", "nav.videos": "Результаты",
     "nav.tariffs": "Тарифы", "nav.profile": "Профиль", "nav.collapse": "Свернуть панель",
     "title.invite": "Приглашайте друзей", "step": "Шаг {n} из 2",
@@ -179,6 +179,8 @@ const I18N = {
     "invite.text": "Монтирую вертикальные ролики за пару минут: субтитры, паузы, кадр 9:16.",
     "profile.noname": "Без имени",
     "profile.language": "Язык", "profile.theme": "Тема",
+    "profile.season": "Новогодний режим", "profile.season_sub": "Снег, гирлянда и праздничные цвета",
+    "hero.badge_ny": "С наступающим!", "hero.badge_ny_em": "Видео за 2 минуты",
     "profile.invite": "Пригласить друга", "profile.invite_sub": "{p}% с каждой оплаты — вам на баланс",
     "profile.login": "Вход и уведомления", "profile.channel": "Официальный канал", "profile.support": "Поддержка",
     "profile.offer": "Публичная оферта", "profile.privacy": "Политика конфиденциальности",
@@ -187,7 +189,7 @@ const I18N = {
     "blocker.failed": "Не получилось открыть",
   },
   en: {
-    theme: "Toggle theme", back: "Back", forward: "Forward", close: "Close",
+    theme: "Toggle theme", season: "New Year mode", back: "Back", forward: "Forward", close: "Close",
     "nav.home": "Home", "nav.invite": "Invite", "nav.studio": "Studio", "nav.edit": "Editor", "nav.videos": "Results",
     "nav.tariffs": "Pricing", "nav.profile": "Profile", "nav.collapse": "Collapse sidebar",
     "title.invite": "Invite friends", "step": "Step {n} of 2",
@@ -358,6 +360,8 @@ const I18N = {
     "invite.text": "I turn talking-head videos into vertical reels in a couple of minutes: captions, pauses cut, 9:16 frame.",
     "profile.noname": "No name",
     "profile.language": "Language", "profile.theme": "Theme",
+    "profile.season": "New Year mode", "profile.season_sub": "Snow, lights and festive colours",
+    "hero.badge_ny": "Happy holidays!", "hero.badge_ny_em": "A video in 2 minutes",
     "profile.invite": "Invite a friend", "profile.invite_sub": "{p}% of every payment — to your balance",
     "profile.login": "Sign-in and notifications", "profile.channel": "Official channel", "profile.support": "Support",
     "profile.offer": "Public offer", "profile.privacy": "Privacy policy",
@@ -583,11 +587,14 @@ function openLink(url) {
 const THEME_KEY = "reel-theme";
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
-  const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
-  if (tg) {
-    try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); tg.setBottomBarColor && tg.setBottomBarColor(bg); } catch (_) { /* старый клиент */ }
-  }
+  paintTelegram();
   renderThemeSeg();
+}
+// Шапка и фон Telegram — цвета фона приложения: у темы и у праздника он свой.
+function paintTelegram() {
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  if (!tg) return;
+  try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); tg.setBottomBarColor && tg.setBottomBarColor(bg); } catch (_) { /* старый клиент */ }
 }
 function setTheme(theme) {
   try { localStorage.setItem(THEME_KEY, theme); } catch (_) { /* не критично */ }
@@ -615,6 +622,109 @@ function renderThemeSeg() {
       "aria-pressed": key === now ? "true" : "false",
       onclick: () => setTheme(key),
     }, [icon(ico, 16)])));
+}
+
+// ------------------------------------------------------------------ новогодний режим
+
+// Украшение поверх темы: снег, гирлянда под шапкой, красные главные кнопки.
+// Предлагается в декабре и январе по часам телефона, включается самим
+// человеком и помнится на устройстве. Весной включённый режим гаснет сам.
+const SEASON_KEY = "reel-season";
+function inSeason(date = new Date()) {
+  const month = date.getMonth();
+  return month === 11 || month === 0;
+}
+function seasonWanted(saved, date = new Date()) {
+  return inSeason(date) && saved === "on";
+}
+// Снежинки: место, размер и скорость случайны, задержка отрицательная — снег
+// уже идёт с первого кадра, а не начинает падать все разом с верха.
+function snowflakes(count, random) {
+  return Array.from({ length: count }, () => {
+    const dur = 7 + random() * 11;
+    return {
+      left: Math.round(random() * 1000) / 10,
+      size: 3 + Math.round(random() * 9),
+      dur: Math.round(dur * 10) / 10,
+      delay: -Math.round(random() * dur * 10) / 10,
+      alpha: Math.round((0.3 + random() * 0.7) * 100) / 100,
+      drift: Math.round((random() * 2 - 1) * 24),
+    };
+  });
+}
+// Лампочка — на каждом изгибе провода, изгиб около 44 px.
+function garlandBulbs(width) {
+  return Math.max(4, Math.round(width / 44));
+}
+function seasonAvailable() {
+  return inSeason();
+}
+function fillSnow() {
+  const box = $("#snow");
+  if (!box || box.childElementCount) return;
+  box.replaceChildren(...snowflakes(28, Math.random).map((f) => {
+    const flake = el("i");
+    // --p — где снежинка была бы сейчас: по нему её ставит неподвижный снег
+    // (без анимации, prefers-reduced-motion).
+    const at = Math.round((-f.delay / f.dur) * 1000) / 10;
+    flake.style.cssText = `--x:${f.left}%;--s:${f.size}px;--d:${f.dur}s;--w:${f.delay}s;--a:${f.alpha};--drift:${f.drift}px;--p:${at}%`;
+    return flake;
+  }));
+}
+function fillGarland() {
+  const box = $("#garland");
+  if (!box) return;
+  const n = garlandBulbs(box.clientWidth || window.innerWidth);
+  if (box.childElementCount === n) return;
+  box.style.setProperty("--n", n);
+  box.replaceChildren(...Array.from({ length: n }, (_, i) => {
+    const bulb = el("i");
+    bulb.style.setProperty("--i", i);
+    return bulb;
+  }));
+}
+function applySeason(on) {
+  const root = document.documentElement;
+  if (on) root.dataset.season = "ny";
+  else delete root.dataset.season;
+  if (on) { fillSnow(); fillGarland(); }
+  for (const btn of $$("[data-season-toggle]")) btn.setAttribute("aria-pressed", on ? "true" : "false");
+  const sw = $("#season-switch");
+  if (sw) sw.checked = on;
+  paintTelegram();
+}
+function setSeason(on) {
+  try { localStorage.setItem(SEASON_KEY, on ? "on" : "off"); } catch (_) { /* не критично */ }
+  applySeason(on);
+  haptic();
+}
+function initSeason() {
+  const available = seasonAvailable();
+  // В сезон в шапке на кнопку больше: на телефоне она поджимается (app.css).
+  document.documentElement.classList.toggle("has-season", available);
+  const row = $("#season-row");
+  if (row) row.hidden = !available;
+  if (!available) return;
+  let saved = null;
+  try { saved = localStorage.getItem(SEASON_KEY); } catch (_) { /* приватный режим */ }
+  applySeason(seasonWanted(saved));
+  for (const btn of $$("[data-season-toggle]")) {
+    btn.addEventListener("click", () => setSeason(!document.documentElement.dataset.season));
+  }
+  const sw = $("#season-switch");
+  if (sw) sw.addEventListener("change", () => setSeason(sw.checked));
+  window.addEventListener("resize", () => {
+    if (document.documentElement.dataset.season) fillGarland();
+    fitSeasonToggle();
+  });
+}
+// Шапка не листается вбок: где снежинка не влезает рядом с балансом (самые
+// узкие телефоны, длинное имя бота), она уходит — переключатель есть в профиле.
+function fitSeasonToggle() {
+  const bar = $(".topbar");
+  const btn = bar && bar.querySelector("[data-season-toggle]");
+  if (!btn || btn.hidden) return;
+  if (bar.scrollWidth > bar.clientWidth) btn.hidden = true;
 }
 
 // ------------------------------------------------------------------ превью субтитров
@@ -3830,6 +3940,9 @@ function renderHeader() {
   $("#ed-build").hidden = !editing;
   $("#topbar-title").hidden = root;
   for (const n of $$("[data-root-only]")) n.hidden = !root;
+  // Снежинка в шапке — только в сезон, как и строка в профиле.
+  for (const n of $$("[data-season-toggle]")) n.hidden = !root || !seasonAvailable();
+  fitSeasonToggle();
   $("#page-title").textContent = tr(TITLES[state.screen] || "nav.home");
   const step = $("#page-step");
   step.hidden = state.screen !== "edit";
@@ -3954,6 +4067,7 @@ function sidebarTitles() {
 
 async function main() {
   initTheme();
+  initSeason();
   applyStaticTexts();
   if (!tg || !tg.initData) {
     $("#blocker").hidden = false;

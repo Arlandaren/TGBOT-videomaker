@@ -1576,3 +1576,171 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 }
 .preview.fx-music .pv-music { opacity: 1; transform: scale(1); animation: pv-bob 0.6s ease-in-out infinite alternate; }
 @media (prefers-reduced-motion: reduce) { .pv *, .pv-fx * { animation: none !important; } }
+
+/* ================================================================ новогодний режим */
+/* Украшение поверх темы (app.js, `applySeason`): в декабре и январе, по
+   переключателю. Ночной синий фон, снег, гирлянда под шапкой, главные кнопки
+   красные с золотом; фирменный зелёный остаётся у баланса, активной вкладки и
+   заголовков. На рабочих экранах (монтаж, редактор, обложка) украшений нет. */
+:root:not([data-season="ny"]) .ny-only { display: none !important; }
+:root[data-season="ny"] .ny-hide { display: none !important; }
+
+:root[data-season="ny"] {
+  --bg: #101a2a;
+  --side: #141d2d;
+  --card: #172132;
+  --card-2: #22304a;
+  --field: #263550;
+  --muted: #a9b4c6;
+  --line: rgb(190 215 255 / 9%);
+  --ny-red: linear-gradient(180deg, #f2545b 0%, #c9202c 100%);
+  --ny-red-glow: rgb(214 40 52 / 34%);
+  --ny-gold: #f5c451;
+  --ny-ice: #8fd0ff;
+  --ny-snow: #f3f8ff;
+  --ny-flake: #ffffff;
+  --ny-wire: #3a4a63;
+}
+:root[data-season="ny"][data-theme="light"] {
+  --bg: #e9f1fa;
+  --side: #ffffff;
+  --card: #ffffff;
+  --card-2: #eef3fa;
+  --line: #dbe6f2;
+  --field: #e6edf6;
+  --muted: #64708a;
+  --ny-gold: #c38a12;
+  --ny-ice: #2f7fd0;
+  --ny-snow: #cfe1f5;
+  --ny-flake: #a9cdf2;
+  --ny-wire: #8a9ab3;
+}
+
+/* ---- шапка в сезон: на кнопку-снежинку больше, на телефоне она поджимается */
+@media (max-width: 459.98px) {
+  html.has-season .topbar { gap: 6px; padding: 0 14px; }
+  html.has-season .topbar .logo { font-size: 24px; }
+  html.has-season .icon-btn--top { width: 36px; height: 36px; }
+  html.has-season .balance-pill { height: 38px; padding: 0 12px 0 10px; font-size: 15px; gap: 5px; }
+}
+@media (max-width: 380px) {
+  html.has-season .topbar .logo { font-size: 21px; }
+}
+
+/* ---- снег: поверх экранов, под шапкой (6) и нижней панелью (10), сквозной для пальца */
+.snow { display: none; position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+:root[data-season="ny"] .snow { display: block; }
+.snow i {
+  position: absolute; top: -16px; left: var(--x);
+  width: var(--s); height: var(--s); border-radius: 50%;
+  background: var(--ny-flake); opacity: var(--a);
+  box-shadow: 0 0 6px rgb(255 255 255 / 45%);
+  animation: ny-fall var(--d) linear var(--w) infinite;
+  will-change: transform;
+}
+:root[data-theme="light"] .snow i { box-shadow: none; }
+/* Каждая четвёртая — шестилучевая звёздочка, покрупнее. */
+.snow i:nth-child(4n) {
+  width: calc(var(--s) + 7px); height: calc(var(--s) + 7px); border-radius: 0; box-shadow: none;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat;
+}
+@keyframes ny-fall {
+  from { transform: translate3d(0, 0, 0) rotate(0deg); }
+  to { transform: translate3d(var(--drift), calc(100vh + 32px), 0) rotate(160deg); }
+}
+
+/* ---- гирлянда: провод изгибами по нижнему краю шапки (под кнопками свободно),
+   на каждом изгибе лампочка; ниже шапки свисают только лампочки */
+.garland { display: none; }
+:root[data-season="ny"] .garland {
+  display: flex; justify-content: space-around;
+  position: absolute; left: 0; right: 0; top: 100%; height: 22px; margin-top: -13px;
+  pointer-events: none; z-index: -1; /* провод под кнопками шапки, но над её фоном */
+}
+:root[data-season="ny"] .garland::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: 12px; background: var(--ny-wire);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 12' preserveAspectRatio='none'%3E%3Cpath d='M0 1Q22 15 44 1' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") 0 0 / calc(100% / var(--n, 8)) 12px repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 12' preserveAspectRatio='none'%3E%3Cpath d='M0 1Q22 15 44 1' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") 0 0 / calc(100% / var(--n, 8)) 12px repeat-x;
+}
+.garland i {
+  position: relative; width: 7px; height: 10px; margin-top: 8px;
+  border-radius: 50% 50% 50% 50% / 40% 40% 60% 60%;
+  background: var(--c); box-shadow: 0 0 9px 1px var(--c);
+  animation: ny-twinkle 2.6s ease-in-out calc(var(--i) * -0.43s) infinite;
+}
+.garland i::before {
+  content: ""; position: absolute; top: -3px; left: 1.5px; width: 4px; height: 3px; border-radius: 1px; background: var(--ny-wire);
+}
+.garland i:nth-child(4n+1) { --c: #ff5d5d; }
+.garland i:nth-child(4n+2) { --c: #f5c451; }
+.garland i:nth-child(4n+3) { --c: #4cd964; }
+.garland i:nth-child(4n) { --c: #5db7ff; }
+@keyframes ny-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; box-shadow: 0 0 2px 0 var(--c); } }
+
+/* Монтаж, редактор сцен и обложка — работа с видео: ни снега, ни гирлянды. */
+.main:has(> .screens > :is([data-screen="edit"], [data-screen="editor"], [data-screen="cover"]):not([hidden])) :is(.snow, .garland) { display: none; }
+
+/* ---- снег на верхнем крае первой карточки и на нижней панели */
+:root[data-season="ny"] .snowcap { position: relative; }
+:root[data-season="ny"] .snowcap::before {
+  content: ""; position: absolute; z-index: 2; left: 0; right: 0; top: 0; height: 28px; pointer-events: none;
+  border-top-left-radius: inherit; border-top-right-radius: inherit;
+  background: var(--ny-snow);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 14'%3E%3Cpath d='M0 0h120v5c-6 0-8 5-14 5s-8-4-14-3-7 5-15 4-9-5-16-4-10 3-18 2-9-4-16-3-9 4-17 3c-5-.6-6-4-10-4Z'/%3E%3C/svg%3E") 0 0 / 120px 14px repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 14'%3E%3Cpath d='M0 0h120v5c-6 0-8 5-14 5s-8-4-14-3-7 5-15 4-9-5-16-4-10 3-18 2-9-4-16-3-9 4-17 3c-5-.6-6-4-10-4Z'/%3E%3C/svg%3E") 0 0 / 120px 14px repeat-x;
+}
+:root[data-season="ny"] .tabbar::before,
+:root[data-season="ny"] .tabbar::after {
+  content: ""; position: absolute; top: -6px; width: 32%; height: 9px; pointer-events: none;
+  background: var(--ny-snow);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 9' preserveAspectRatio='none'%3E%3Cpath d='M0 9c4-5 9-7 16-6s10-3 17-3 11 4 18 3 11-3 17-2 9 3 15 2 12 1 17 6Z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 9' preserveAspectRatio='none'%3E%3Cpath d='M0 9c4-5 9-7 16-6s10-3 17-3 11 4 18 3 11-3 17-2 9 3 15 2 12 1 17 6Z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+}
+:root[data-season="ny"] .tabbar::before { left: 16px; }
+:root[data-season="ny"] .tabbar::after { right: 16px; transform: scaleX(-1); }
+
+/* ---- праздничные главные кнопки */
+:root[data-season="ny"] .hero__cta,
+:root[data-season="ny"] .cta:not(.is-idle),
+:root[data-season="ny"] .badge { background: var(--ny-red); }
+:root[data-season="ny"] .hero__cta { box-shadow: 0 8px 20px var(--ny-red-glow), inset 0 1px 0 rgb(255 255 255 / 25%); }
+:root[data-season="ny"] .cta:not(.is-idle) { box-shadow: 0 10px 30px var(--ny-red-glow); }
+:root[data-season="ny"] .pill-btn__arrow { background: #e03a44; }
+/* Шар «Студия» — ёлочная игрушка: красный шар с золотым колпачком. */
+:root[data-season="ny"] .tabbar__orb {
+  position: relative;
+  background: radial-gradient(circle at 34% 28%, #ff9a9a 0%, #ec3b45 42%, #b3121f 100%);
+  animation-name: ny-orb-glow;
+}
+:root[data-season="ny"] .tabbar__orb::before {
+  content: ""; position: absolute; top: -6px; left: 50%; width: 16px; height: 8px; margin-left: -8px;
+  border-radius: 3px 3px 2px 2px; background: linear-gradient(180deg, #ffe08a, #d9a21f);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 30%);
+}
+@keyframes ny-orb-glow {
+  0%, 100% { box-shadow: 0 10px 24px rgb(214 40 52 / 40%), inset 0 2px 0 rgb(255 255 255 / 25%); }
+  50% { box-shadow: 0 10px 34px rgb(214 40 52 / 62%), 0 0 0 6px rgb(245 196 81 / 14%), inset 0 2px 0 rgb(255 255 255 / 25%); }
+}
+
+/* ---- мелочи: плашка героя, снежинка в шапке, подарок у баланса, ёлка в телефоне */
+:root[data-season="ny"] .hero__badge--ny { background: rgb(245 196 81 / 16%); }
+:root[data-season="ny"] .hero__badge--ny svg,
+:root[data-season="ny"] .hero__badge--ny b { color: var(--ny-gold); }
+[data-season-toggle][aria-pressed="true"] { color: var(--ny-ice); }
+[data-season-toggle]:active svg { transform: rotate(60deg) scale(0.86); }
+.tile--season { color: var(--ny-ice, var(--muted)); }
+.balance-box__label { display: inline-flex; align-items: center; gap: 6px; }
+.balance-box__gift { display: inline-flex; color: var(--ny-gold); }
+:root[data-season="ny"] .phone:not(.has-image) {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 88 132'%3E%3Cpath d='M44 24 57 46h-7l12 21h-8l14 24H20l14-24h-8l12-21h-7Z' fill='%232db547'/%3E%3Crect x='40' y='91' width='8' height='9' fill='%236b4a2b'/%3E%3Cpath d='m44 13 2.4 5 5.4.6-4 3.7 1.1 5.4L44 25l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6Z' fill='%23f5c451'/%3E%3Ccircle cx='40' cy='52' r='2.2' fill='%23ff5d5d'/%3E%3Ccircle cx='50' cy='61' r='2.2' fill='%235db7ff'/%3E%3Ccircle cx='35' cy='75' r='2.2' fill='%23f5c451'/%3E%3Ccircle cx='54' cy='82' r='2.2' fill='%23ff5d5d'/%3E%3Ccircle cx='46' cy='71' r='2.2' fill='%23fff'/%3E%3C/svg%3E") center 0 / 100% auto no-repeat,
+    linear-gradient(180deg, #16305a 0%, #0c1a30 76%, #e8f1fb 76.5%, #d3e2f4 100%);
+}
+:root[data-season="ny"] .phone:not(.has-image) .phone__caption { bottom: 30%; }
+
+@media (prefers-reduced-motion: reduce) {
+  /* Снег не падает, а лежит в воздухе там, где его застал первый кадр. */
+  .snow i { animation: none; top: var(--p); }
+  .garland i { animation: none; }
+}

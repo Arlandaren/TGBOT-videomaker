@@ -1721,8 +1721,10 @@ async def job_edit(request: web.Request) -> web.Response:
     # произошло» нечем отличить от запроса, который до сервера не дошёл.
     asked = body.get("edits") if isinstance(body.get("edits"), dict) else {}
     log.info(
-        "редактор: человек %s собирает версию ролика %s — сцен с правками %d, стиль %s, цвет %s",
-        user.id, job.id, len(asked.get("scenes") or {}), body.get("preset"), body.get("accent"),
+        "редактор: человек %s собирает версию ролика %s — сцен с правками %d, вырезано кусков %d, стиль %s, цвет %s",
+        user.id, job.id, len(asked.get("scenes") or {}),
+        len(asked.get("trim") or []) if isinstance(asked.get("trim"), list) else 0,
+        body.get("preset"), body.get("accent"),
     )
     try:
         new, cut_on = apply_edits(edl, body.get("edits") or {}, apply_cuts=options.cut)

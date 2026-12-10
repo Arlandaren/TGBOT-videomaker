@@ -358,3 +358,73 @@ def test_a_reel_with_shown_hidden_scenes_still_builds_a_plan():
 
     new, _ = apply_edits(bare9(), {"scenes": {"w0": {"text": "Раз два"}, "w4": {"show": True}}}, apply_cuts=True)
     assert validate_edl(new) == []
+
+
+# ------------------------------------------------------------ вырезать кусок по времени
+
+
+def test_a_trimmed_span_is_cut_to_the_millisecond():
+    """Владелец 10.12.2026: убирать кадры секундами и миллисекундами. Кусок
+    между словами — без слов: субтитры на месте, ролик короче ровно на кусок."""
+    edl = edl9(cuts=[Cut(src_in=0.0, src_out=4.9, reason="hook")])
+    new, cut_on = apply_edits(edl, {"trim": [[0.905, 0.985]]}, apply_cuts=True)
+    assert cut_on
+    assert [(c.src_in, c.src_out) for c in new.kept_cuts] == [(0.0, 0.905), (0.985, 4.9)]
+    assert new.out_duration == pytest.approx(4.9 - 0.08)
+    assert [len(b.words) for b in new.captions] == [3, 3, 3]
+
+
+def test_trim_times_are_read_on_the_reels_own_timeline():
+    """Человек видит ролик после нарезки: его 1.5 с — это 2.0 с исходника."""
+    cuts = [Cut(src_in=0.0, src_out=1.0, reason="keep"), Cut(src_in=1.0, src_out=1.5, reason="drop_silence"),
+            Cut(src_in=1.5, src_out=4.9, reason="keep")]
+    new, _ = apply_edits(edl9(cuts=cuts), {"trim": [{"start": 1.5, "end": 1.9}]}, apply_cuts=True)
+    assert [(c.src_in, c.src_out) for c in new.kept_cuts] == [(0.0, 1.0), (1.5, 2.0), (2.4, 4.9)]
+
+
+def test_a_word_mostly_inside_the_trim_leaves_the_frame_with_its_picture():
+    pic = Broll(word_idx=4, duration=2.0, query="car", anim=BrollAnim.POP_IN, anchor="card")
+    edl = edl9(cuts=[Cut(src_in=0.0, src_out=4.9, reason="keep")], broll=[pic])
+    # Слово 4 звучит 2.0–2.4: кусок 1.95–2.35 накрывает его почти целиком.
+    new, _ = apply_edits(edl, {"trim": [[1.95, 2.35]]}, apply_cuts=True)
+    assert [cw.word_idx for cw in new.captions[1].words] == [3, 5]
+    assert new.broll == []
+    # Слово 3 (1.5–1.9) задето на 0 с — остаётся.
+    assert 3 in [cw.word_idx for cw in new.captions[1].words]
+
+
+def test_trimming_an_uncut_reel_cuts_only_the_span():
+    cuts = [Cut(src_in=0.0, src_out=1.0, reason="keep"), Cut(src_in=1.0, src_out=1.5, reason="drop_silence"),
+            Cut(src_in=1.5, src_out=4.9, reason="keep")]
+    new, cut_on = apply_edits(edl9(cuts=cuts), {"trim": [[4.42, 4.5]]}, apply_cuts=False)
+    assert cut_on is True
+    assert [(c.src_in, c.src_out) for c in new.kept_cuts] == [(0.0, 4.42), (4.5, 4.9)]
+
+
+def test_trims_and_cut_words_go_together_and_overlapping_trims_merge():
+    edl = edl9(cuts=[Cut(src_in=0.0, src_out=4.9, reason="keep")])
+    edits = {"scenes": {"2": {"cut": [8]}}, "trim": [[0.95, 0.99], [0.96, 1.0]]}
+    new, _ = apply_edits(edl, edits, apply_cuts=True)
+    assert [(c.src_in, c.src_out) for c in new.kept_cuts] == [(0.0, 0.95), (1.0, 4.0), (4.4, 4.9)]
+
+
+def test_trimming_everything_is_refused():
+    with pytest.raises(EditError) as err:
+        apply_edits(edl9(cuts=[Cut(src_in=0.0, src_out=4.9, reason="keep")]), {"trim": [[0, 4.9]]}, apply_cuts=True)
+    assert err.value.code == "edit_empty"
+
+
+@pytest.mark.parametrize("trim", [[[1.0, 1.01]], [[2.0, 1.0]], "1-2", [[1, "2"]], [[True, 2]], [[1.0]],
+                                  [[i, i + 0.05] for i in range(40)]])
+def test_bad_trims_are_refused(trim):
+    with pytest.raises(EditError):
+        apply_edits(edl9(), {"trim": trim}, apply_cuts=True)
+
+
+def test_a_trimmed_list_still_builds_a_plan():
+    from src.core.render_plan import build_plan
+
+    edl = edl9(cuts=[Cut(src_in=0.0, src_out=4.9, reason="keep")])
+    new, cut_on = apply_edits(edl, {"trim": [[1.95, 2.35], [3.42, 3.48]]}, apply_cuts=True)
+    plan = build_plan(new, "video.mp4", fps=30, width=1080, height=1920, apply_cuts=cut_on)
+    assert "w4" not in " ".join(w.text for b in plan.blocks for w in b.words)

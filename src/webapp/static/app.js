@@ -119,6 +119,12 @@ const I18N = {
     "ed.position": "Расположение текста", "ed.size": "Размер текста",
     "ed.pos.auto": "Как в ролике", "ed.pos.top": "Сверху", "ed.pos.center": "По центру", "ed.pos.bottom": "Снизу",
     "ed.size.s": "Маленький", "ed.size.m": "Средний", "ed.size.l": "Крупный",
+    "ed.trim": "Вырезать", "ed.trim_title": "Вырезать кусок видео",
+    "ed.trim_hint": "Поставьте плеер на начало и на конец куска или впишите время: секунды с миллисекундами, например 12.350 или 1:02.350.",
+    "ed.trim_from": "С", "ed.trim_to": "По", "ed.trim_now": "Кадр плеера", "ed.trim_go": "Вырезать кусок",
+    "ed.trim_list": "Вырезано", "ed.trim_bad": "Конец должен быть позже начала хотя бы на 0.04 с.",
+    "ed.trim_time": "Не разобрал время — пишите так: 12.350 или 1:02.350.", "ed.trim_check": "Проверить",
+    "ed.trim_remove": "Вернуть кусок", "ed.trim_added": "Кусок {t} вырежется при сборке",
     "ed.save": "Сохранить", "ed.done": "Готово", "ed.no_text": "Без текста", "ed.no_scenes": "В этом ролике нет речи — сцен для правки нет",
     "ed.speech": "Речь · текста в кадре нет", "ed.show_text": "Текст в кадре", "ed.show.on": "показан", "ed.show.off": "скрыт",
     "ed.cut_hint": "Нажмите на слова, которые нужно убрать из ролика — и из кадра, и из звука.",
@@ -300,6 +306,12 @@ const I18N = {
     "ed.position": "Text position", "ed.size": "Text size",
     "ed.pos.auto": "As in the reel", "ed.pos.top": "Top", "ed.pos.center": "Centre", "ed.pos.bottom": "Bottom",
     "ed.size.s": "Small", "ed.size.m": "Medium", "ed.size.l": "Large",
+    "ed.trim": "Cut", "ed.trim_title": "Cut a piece of the video",
+    "ed.trim_hint": "Put the player on the start and the end of the piece, or type the time in seconds with milliseconds, e.g. 12.350 or 1:02.350.",
+    "ed.trim_from": "From", "ed.trim_to": "To", "ed.trim_now": "Player frame", "ed.trim_go": "Cut the piece",
+    "ed.trim_list": "Cut out", "ed.trim_bad": "The end has to be at least 0.04 s after the start.",
+    "ed.trim_time": "Couldn't read the time — type it like 12.350 or 1:02.350.", "ed.trim_check": "Check",
+    "ed.trim_remove": "Bring the piece back", "ed.trim_added": "The {t} piece will be cut when you build",
     "ed.save": "Save", "ed.done": "Done", "ed.no_text": "No text", "ed.no_scenes": "This reel has no speech, so there are no scenes to edit",
     "ed.speech": "Speech · no text on screen", "ed.show_text": "Text on screen", "ed.show.on": "shown", "ed.show.off": "hidden",
     "ed.cut_hint": "Tap the words to remove from the reel — both from the frame and from the sound.",
@@ -2878,7 +2890,7 @@ function edDirty() {
   const d = editor.data;
   if (!d) return false;
   return Object.keys(editor.edits.scenes).length > 0 || editor.edits.title !== undefined
-    || editor.preset !== d.preset || editor.accent !== d.accent;
+    || edTrims().length > 0 || editor.preset !== d.preset || editor.accent !== d.accent;
 }
 
 // Сцена, какой она станет после правок.
@@ -3024,7 +3036,7 @@ function edChanges() {
   const d = editor.data;
   if (!d) return 0;
   return Object.keys(editor.edits.scenes).length + (editor.edits.title !== undefined ? 1 : 0)
-    + (editor.preset !== d.preset ? 1 : 0) + (editor.accent !== d.accent ? 1 : 0);
+    + edTrims().length + (editor.preset !== d.preset ? 1 : 0) + (editor.accent !== d.accent ? 1 : 0);
 }
 
 // Предпросмотр текущей сцены поверх кадра. Готовое видео правок не знает —
@@ -3090,6 +3102,9 @@ function renderEdLine() {
         style: `left:${(s.start / total) * 100}%;width:${Math.max(0.6, ((s.end - s.start) / total) * 100)}%`,
       });
     }),
+    ...edTrims().map(([a, b]) => el("i", {
+      class: "ed-cut", style: `left:${(a / total) * 100}%;width:${((b - a) / total) * 100}%`,
+    })),
     el("i", { class: "ed-knob", id: "ed-knob" }),
   );
   syncEdClock();
@@ -3220,6 +3235,122 @@ function edCutSheet(n) {
       // Слова сцены меняются — переписанный текст к ним уже не приложить, он сбрасывается.
       onclick: () => { closeSheet(); edPatch(n, { cut: [...cut].sort((a, b) => a - b), text: undefined }); },
     }, [el("span", { class: "cta__title", text: tr("ed.done") })]),
+  ]);
+}
+
+// «Вырезать кусок» (`edits.trim`): куски [с, по] в секундах ролика, каким его
+// видит человек. Владелец 10.12.2026: убирать кадры секундами и миллисекундами.
+// Сервер переводит их в секунды исходника и режет (`core/edit.py`).
+const TRIM_MIN = 0.04;
+
+function edTrims() {
+  return editor.edits.trim || [];
+}
+
+// 62.35 → «1:02.350».
+function edClock(sec) {
+  const ms = Math.round(Math.max(0, sec || 0) * 1000);
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor(ms / 1000) % 60;
+  return `${m}:${String(s).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`;
+}
+
+// «1:02.35», «62.35», «62,35» → секунды; не разобрать — NaN.
+function edParseTime(text) {
+  const m = String(text || "").trim().replace(",", ".").match(/^(?:(\d+):)?(\d+(?:\.\d*)?)$/);
+  if (!m) return NaN;
+  return (m[1] ? Number(m[1]) * 60 : 0) + Number(m[2]);
+}
+
+function edSetTrims(spans) {
+  const sorted = spans.map(([a, b]) => [a, b]).sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const [a, b] of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1] + 0.001) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  if (merged.length) editor.edits.trim = merged.map(([a, b]) => [Math.round(a * 1000) / 1000, Math.round(b * 1000) / 1000]);
+  else delete editor.edits.trim;
+}
+
+// Пока плеер играет, вырезанное перескакивается: ролик звучит так, как соберётся.
+function edSkipTrims(video) {
+  if (video.paused) return;
+  const t = video.currentTime;
+  for (const [a, b] of edTrims()) {
+    if (t >= a - 0.01 && t < b) {
+      try { video.currentTime = b; } catch (_) { /* видео ещё не готово */ }
+      return;
+    }
+  }
+}
+
+function edTrimSheet() {
+  const d = editor.data;
+  if (!d) return;
+  const video = $("#ed-video");
+  if (!video.paused) video.pause();
+  const total = d.duration || video.duration || 0;
+  const now = Math.min(video.currentTime || 0, total);
+  const field = (label, value) => {
+    const input = el("input", { class: "ed-input", type: "text", inputmode: "decimal", enterkeyhint: "done", "aria-label": label });
+    input.value = edClock(value);
+    const shift = (k) => () => {
+      const t = edParseTime(input.value);
+      if (Number.isNaN(t)) return;
+      input.value = edClock(Math.min(total, Math.max(0, t + k)));
+      try { video.currentTime = Math.min(total, Math.max(0, t + k)); } catch (_) { /* не готово */ }
+      haptic();
+    };
+    const row = el("div", { class: "ed-trim-row" }, [
+      el("button", { class: "btn-soft", type: "button", text: "−0.1", onclick: shift(-0.1) }),
+      input,
+      el("button", { class: "btn-soft", type: "button", text: "+0.1", onclick: shift(0.1) }),
+      el("button", {
+        class: "btn-soft", type: "button", text: tr("ed.trim_now"),
+        onclick: () => { input.value = edClock(Math.min(video.currentTime || 0, total)); haptic(); },
+      }),
+    ]);
+    return { input, parts: [el("div", { class: "label", text: label }), row] };
+  };
+  const from = field(tr("ed.trim_from"), now);
+  const to = field(tr("ed.trim_to"), Math.min(total, now + 0.5));
+  const list = edTrims().map(([a, b], k) => el("div", { class: "ed-trim-item" }, [
+    el("span", { text: `${edClock(a)} – ${edClock(b)} · ${(b - a).toFixed(3)} с` }),
+    el("button", {
+      class: "btn-soft", type: "button", "aria-label": tr("ed.trim_check"), title: tr("ed.trim_check"),
+      onclick: () => {
+        closeSheet();
+        try { video.currentTime = Math.max(0, a - 1.5); } catch (_) { /* не готово */ }
+        video.play().catch(() => { /* автозапуск запрещён */ });
+      },
+    }, [icon("play", 16)]),
+    el("button", {
+      class: "btn-soft", type: "button", "aria-label": tr("ed.trim_remove"), title: tr("ed.trim_remove"),
+      onclick: () => { closeSheet(); edCommit(() => edSetTrims(edTrims().filter((_, n) => n !== k))); },
+    }, [icon("close", 16)]),
+  ]));
+  openSheet(tr("ed.trim_title"), [
+    el("p", { class: "muted small", text: tr("ed.trim_hint") }),
+    ...from.parts,
+    ...to.parts,
+    el("button", {
+      class: "cta cta--slim ed-trim-go", type: "button",
+      onclick: () => {
+        let a = edParseTime(from.input.value);
+        let b = edParseTime(to.input.value);
+        if (Number.isNaN(a) || Number.isNaN(b)) { haptic("warning"); toast(tr("ed.trim_time")); return; }
+        a = Math.max(0, a);
+        b = Math.min(total, b);
+        if (b - a < TRIM_MIN) { haptic("warning"); toast(tr("ed.trim_bad")); return; }
+        closeSheet();
+        edCommit(() => edSetTrims([...edTrims(), [a, b]]));
+        toast(tr("ed.trim_added", { t: `${edClock(a)} – ${edClock(b)}` }));
+      },
+    }, [el("span", { class: "cta__title", text: tr("ed.trim_go") })]),
+    list.length ? el("div", { class: "label", text: tr("ed.trim_list") }) : null,
+    list.length ? el("div", { class: "ed-trims" }, list) : null,
   ]);
 }
 
@@ -3383,8 +3514,22 @@ function initEditor() {
   video.addEventListener("playing", () => { player.classList.remove("is-loading"); player.classList.add("is-playing"); });
   video.addEventListener("pause", () => player.classList.remove("is-playing"));
   video.addEventListener("ended", () => player.classList.remove("is-playing"));
+  // Перескок вырезанного: на каждом кадре, где браузер это умеет, иначе по
+  // timeupdate (4 раза в секунду — короткий кусок может проскочить).
+  let skipLoop = 0;
+  video.addEventListener("playing", () => {
+    if (!video.requestVideoFrameCallback) return;
+    const id = ++skipLoop;
+    const tick = () => {
+      if (id !== skipLoop || video.paused || !editor.data) return;
+      edSkipTrims(video);
+      video.requestVideoFrameCallback(tick);
+    };
+    video.requestVideoFrameCallback(tick);
+  });
   video.addEventListener("timeupdate", () => {
     if (!editor.data) return;
+    edSkipTrims(video);
     syncEdClock();
     if (video.paused) return;
     const n = edSceneAt(video.currentTime);
@@ -3461,6 +3606,7 @@ function initEditor() {
   $("#ed-undo").addEventListener("click", edUndo);
   $("#ed-redo").addEventListener("click", edRedo);
   $("#ed-general").addEventListener("click", () => { haptic(); edGeneralSheet(); });
+  $("#ed-trim").addEventListener("click", () => { haptic(); edTrimSheet(); });
   $("#ed-build").addEventListener("click", edBuild);
 }
 

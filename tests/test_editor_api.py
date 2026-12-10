@@ -177,6 +177,23 @@ async def test_building_a_version_creates_a_charged_job_from_the_edited_list(sta
     assert body["job"]["version"] == 3 and body["job"]["status"] == "queued"
 
 
+async def test_a_piece_cut_by_time_goes_into_the_version(stand):
+    """«Вырезать кусок» по секундам с миллисекундами (владелец 10.12.2026)."""
+    client, log = stand
+    r = await client.post(f"/api/jobs/{JOB_ID}/edit", json={"edits": {"trim": [[0.905, 0.985]]}}, headers=auth())
+    assert r.status == 200, await r.text()
+    kept = [(c["src_in"], c["src_out"]) for c in log.created[0]["edl"]["cuts"] if c["reason"] != "drop_silence"]
+    assert (0.905 in [b for _, b in kept]) and (0.985 in [a for a, _ in kept])
+    assert log.created[0]["options"]["cut"] is True
+
+
+async def test_a_too_short_piece_is_refused_with_its_own_message(stand):
+    client, log = stand
+    r = await client.post(f"/api/jobs/{JOB_ID}/edit", json={"edits": {"trim": [[1.0, 1.01]]}}, headers=auth())
+    assert r.status == 400 and log.created == []
+    assert "0.04" in (await r.json())["error"]
+
+
 async def test_a_version_of_a_version_keeps_the_original_root(stand):
     client, log = stand
     log.jobs[JOB_ID] = done_job(root_id=uuid.UUID(ROOT_ID), version=2)

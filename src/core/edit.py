@@ -15,6 +15,11 @@
   по номерам. Новых слов больше, чем было, — хвост уезжает в последнее слово;
   меньше — лишние слова в кадре просто не показываются (звучать продолжают).
 * «Вырезать слова» убирает слова из ролика совсем: из кадра и из звука.
+* «Вырезать кусок» (`trim`) убирает отрезок времени, заданный человеком в
+  секундах ролика с точностью до миллисекунды, — паузу, лишний кадр, кусок без
+  слов. Слово, большая часть которого попала в кусок, уходит из субтитров
+  вместе со своей картинкой. Владелец 10.12.2026: «в редакции вручную убирать
+  кадры на видео, именно секунды или миллисекунды».
 * Правила режиссёра (не больше двух картинок, одно выделенное слово) писались
   для модели. Человеку они не указ, кроме тех, без которых кадр ломается.
 * Речь, у которой своего текста в кадре нет, — тоже сцены, «скрытые»
@@ -62,6 +67,10 @@ MEDIA_GAP = 0.3
 # фразы начинают новую. Мера та же, что у обычного блока субтитров.
 GHOST_WORDS = 4
 GHOST_GAP = 0.6
+# «Вырезать кусок»: короче этого — не кусок, а дрожь пальца (кадр при 25 к/с —
+# 0.04 с). Кусков на версию — не больше `TRIM_MAX`.
+TRIM_MIN = 0.04
+TRIM_MAX = 30
 
 
 class EditError(ValueError):
@@ -242,11 +251,40 @@ def _out_to_src(tl: Timeline, t: float) -> float:
     return src_out
 
 
+def _trims(raw: Any, duration: float) -> list[tuple[float, float]]:
+    """Куски «вырезать» из правок: `[[с, по], ...]` в секундах ролика → по порядку,
+    слитые там, где касаются. Мусор — `EditError("edit_bad")`."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > TRIM_MAX:
+        raise EditError("edit_bad", f"trim — список до {TRIM_MAX} кусков")
+    spans: list[tuple[float, float]] = []
+    for item in raw:
+        pair = [item.get("start"), item.get("end")] if isinstance(item, dict) else item
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2 or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in pair
+        ):
+            raise EditError("edit_bad", f"кусок {item!r}")
+        a, b = max(0.0, float(pair[0])), min(duration, float(pair[1]))
+        if not (a == a and b == b) or b - a < TRIM_MIN:  # NaN или пустой кусок
+            raise EditError("edit_trim_short", f"кусок {item!r} короче {TRIM_MIN} с")
+        spans.append((round(a, 3), round(b, 3)))
+    spans.sort()
+    merged: list[tuple[float, float]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1] + 1e-3:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
 def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[EDL, bool]:
     """Правки редактора → новый лист. Исходный лист не меняется.
 
     `edits`: `{"scenes": {"<i>": {"text"?, "cut"?, "position"?, "size"?,
-    "media"?, "show"?}}, "title"?}`; `media` — `{"op": "remove"}` или
+    "media"?, "show"?}}, "title"?, "trim"?}`; `trim` — `[[с, по], ...]`
+    в секундах ролика, каким его видит человек (таймлайн результата); `media` — `{"op": "remove"}` или
     `{"op": "set", "key": "<ключ файла>"}`. `show` понимает только скрытая
     сцена (`w<слово>`): её текст встаёт в кадр блоком — как звучит или каким
     его написали в `text`.
@@ -266,6 +304,20 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
     new = edl.model_copy(deep=True)
     by_idx = {w.idx: w for w in new.words}
     tl = _timeline(new, apply_cuts)
+    # Куски «вырезать» → секунды исходника. Кусок через уже вырезанное место
+    # захватывает его в исходнике целиком — это безвредно: там нечего резать.
+    trims = _trims(edits.get("trim"), tl.duration)
+    trim_holes = [(_out_to_src(tl, a), _out_to_src(tl, b)) for a, b in trims]
+    # Слова, большая часть которых в вырезанном куске, уходят из кадра. Время
+    # слова — по таймлайну ролика: на нём человек и ставил кусок.
+    trimmed: set[int] = set()
+    for word in new.words:
+        window = tl.word_window(word)
+        if window is None or window[1] <= window[0]:
+            continue
+        inside = sum(max(0.0, min(window[1], b) - max(window[0], a)) for a, b in trims)
+        if inside > 0.5 * (window[1] - window[0]):
+            trimmed.add(word.idx)
     dropped: set[int] = set()
     custom: list[Broll] = []
     ghosts = {f"w{group[0]}": group for group in _ghosts(new, tl)}
@@ -358,6 +410,13 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
         title = " ".join(_tokens(edits["title"], MAX_TITLE))
         new.title = title or None
 
+    if trimmed:
+        for block in new.captions:
+            block.words = [cw for cw in block.words if cw.word_idx not in trimmed]
+        for b in born:
+            b.words = [cw for cw in b.words if cw.word_idx not in trimmed]
+        born = [b for b in born if b.words]
+
     # Блоки приводятся к тому, что рендерер умеет нарисовать.
     for block in new.captions:
         if block.quiet_register() and block.position != "top":
@@ -378,7 +437,7 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
         raise EditError("edit_bad", "в сцене слишком много слов")
 
     cut_on = apply_cuts
-    if dropped:
+    if dropped or trim_holes:
         if not apply_cuts or not new.kept_cuts:
             # Ролик собран без нарезки (или резов в листе нет вовсе): режем
             # только то, что вырезал человек, — из цельного исходника.
@@ -397,7 +456,7 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
                 holes[-1] = (holes[-1][0], max(holes[-1][1], end))
             else:
                 holes.append((word.start, end))
-        new.cuts = _carve(new.cuts, holes)
+        new.cuts = _carve(new.cuts, holes + trim_holes)
         if not new.kept_cuts:
             raise EditError("edit_empty", "вырезано всё — в ролике ничего не осталось")
         # «Два видео»: момент раскрытия стоит в секундах РЕЗУЛЬТАТА, а вырезанное
@@ -413,16 +472,17 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
     # Картинки, слово которых вырезано, уходят вместе с ним; свои встают в лист
     # и не наезжают друг на друга и на прежние.
     out_tl = _timeline(new, cut_on)
-    new.broll = [b for b in new.broll if b.word_idx not in dropped]
+    gone = dropped | trimmed
+    new.broll = [b for b in new.broll if b.word_idx not in gone]
     for item in custom:
-        if item.word_idx not in dropped:
+        if item.word_idx not in gone:
             new.broll.append(item)
     new.broll.sort(key=lambda b: b.word_idx)
     # Звуковые акценты (whoosh на входе картинки, swish на укрупнении) стоят на
     # словах. Сменились картинки или резы — расстановка устарела: убранная
     # картинка оставила бы свой whoosh, а своя появилась бы беззвучно. Пустой
     # список сведение расставляет заново той же функцией (`audio_post.plan_sfx`).
-    if dropped or [b.model_dump() for b in new.broll] != [b.model_dump() for b in edl.broll]:
+    if gone or trim_holes or [b.model_dump() for b in new.broll] != [b.model_dump() for b in edl.broll]:
         new.sfx = []
     busy_until = -1.0
     for item in new.broll:

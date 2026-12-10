@@ -573,6 +573,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "The pictures are too close together — remove one of the neighbours.",
     },
     "api.edit_nothing": {"ru": "Вы ничего не поменяли.", "en": "Nothing was changed."},
+    "api.edit_trim_short": {"ru": "Вырезаемый кусок слишком короткий — нужно хотя бы 0.04 с.",
+                            "en": "The piece to cut is too short — it needs at least 0.04 s."},
     # Ролик по описанию (`core/wish.py`): строки «понял так».
     "wish.sw.cut": {"ru": "Нарезка пауз", "en": "Cutting pauses"},
     "wish.cut.on": {"ru": "вырезаю паузы", "en": "cutting pauses"},

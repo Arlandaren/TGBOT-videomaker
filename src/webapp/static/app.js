@@ -112,19 +112,15 @@ const I18N = {
     "jobs.keep": "хранится до {d}", "jobs.purged_short": "удалён с сервера",
     "jobs.purged": "Удалён с сервера по сроку хранения. В чате ролик остался.",
     "jobs.send": "Прислать в чат", "jobs.sent": "Отправил в чат.", "jobs.not_sent": "Не отправилось",
-    "nav.editor": "Редактирование", "ed.build": "Собрать", "ed.scene_of": "Сцена {n} из {m}", "ed.general": "Общие",
+    "nav.editor": "Редактирование", "ed.build": "Собрать", "ed.scene_of": "{n} / {m}", "ed.general": "Общие",
     "ed.text_scene": "Текст сцены", "ed.picture": "Картинка", "ed.on_picture": "На картинке: «{w}»", "ed.own_picture": "Своё фото",
     "ed.cut_words": "Вырезать слова", "ed.cut_n": "вырезано: {n}", "ed.media": "Фото",
     "ed.media_pic": "картинка", "ed.media_own": "своё фото",
     "ed.position": "Расположение текста", "ed.size": "Размер текста",
     "ed.pos.auto": "Как в ролике", "ed.pos.top": "Сверху", "ed.pos.center": "По центру", "ed.pos.bottom": "Снизу",
     "ed.size.s": "Маленький", "ed.size.m": "Средний", "ed.size.l": "Крупный",
-    "ed.trim": "Вырезать", "ed.trim_title": "Вырезать кусок видео",
-    "ed.trim_hint": "Поставьте плеер на начало и на конец куска или впишите время: секунды с миллисекундами, например 12.350 или 1:02.350.",
-    "ed.trim_from": "С", "ed.trim_to": "По", "ed.trim_now": "Кадр плеера", "ed.trim_go": "Вырезать кусок",
-    "ed.trim_list": "Вырезано", "ed.trim_bad": "Конец должен быть позже начала хотя бы на 0.04 с.",
-    "ed.trim_time": "Не разобрал время — пишите так: 12.350 или 1:02.350.", "ed.trim_check": "Проверить",
-    "ed.trim_remove": "Вернуть кусок", "ed.trim_added": "Кусок {t} вырежется при сборке",
+    "ed.trim": "Вырезать", "ed.trim_cancel": "Отмена", "ed.trim_len": "{s} с · {t}",
+    "ed.trim_remove": "Вернуть кусок", "ed.trim_added": "Кусок {s} с вырежется при сборке",
     "ed.save": "Сохранить", "ed.done": "Готово", "ed.no_text": "Без текста", "ed.no_scenes": "В этом ролике нет речи — сцен для правки нет",
     "ed.speech": "Речь · текста в кадре нет", "ed.show_text": "Текст в кадре", "ed.show.on": "показан", "ed.show.off": "скрыт",
     "ed.cut_hint": "Нажмите на слова, которые нужно убрать из ролика — и из кадра, и из звука.",
@@ -299,19 +295,15 @@ const I18N = {
     "jobs.keep": "kept until {d}", "jobs.purged_short": "removed from the server",
     "jobs.purged": "Removed from the server after the storage period. It's still in your chat.",
     "jobs.send": "Send to chat", "jobs.sent": "Sent to the chat.", "jobs.not_sent": "Couldn't send",
-    "nav.editor": "Editing", "ed.build": "Build", "ed.scene_of": "Scene {n} of {m}", "ed.general": "General",
+    "nav.editor": "Editing", "ed.build": "Build", "ed.scene_of": "{n} / {m}", "ed.general": "General",
     "ed.text_scene": "Scene text", "ed.picture": "Picture", "ed.on_picture": "On the picture: “{w}”", "ed.own_picture": "Your photo",
     "ed.cut_words": "Cut words", "ed.cut_n": "cut: {n}", "ed.media": "Photo",
     "ed.media_pic": "picture", "ed.media_own": "your photo",
     "ed.position": "Text position", "ed.size": "Text size",
     "ed.pos.auto": "As in the reel", "ed.pos.top": "Top", "ed.pos.center": "Centre", "ed.pos.bottom": "Bottom",
     "ed.size.s": "Small", "ed.size.m": "Medium", "ed.size.l": "Large",
-    "ed.trim": "Cut", "ed.trim_title": "Cut a piece of the video",
-    "ed.trim_hint": "Put the player on the start and the end of the piece, or type the time in seconds with milliseconds, e.g. 12.350 or 1:02.350.",
-    "ed.trim_from": "From", "ed.trim_to": "To", "ed.trim_now": "Player frame", "ed.trim_go": "Cut the piece",
-    "ed.trim_list": "Cut out", "ed.trim_bad": "The end has to be at least 0.04 s after the start.",
-    "ed.trim_time": "Couldn't read the time — type it like 12.350 or 1:02.350.", "ed.trim_check": "Check",
-    "ed.trim_remove": "Bring the piece back", "ed.trim_added": "The {t} piece will be cut when you build",
+    "ed.trim": "Cut", "ed.trim_cancel": "Cancel", "ed.trim_len": "{s} s · {t}",
+    "ed.trim_remove": "Bring the piece back", "ed.trim_added": "The {s} s piece will be cut when you build",
     "ed.save": "Save", "ed.done": "Done", "ed.no_text": "No text", "ed.no_scenes": "This reel has no speech, so there are no scenes to edit",
     "ed.speech": "Speech · no text on screen", "ed.show_text": "Text on screen", "ed.show.on": "shown", "ed.show.off": "hidden",
     "ed.cut_hint": "Tap the words to remove from the reel — both from the frame and from the sound.",
@@ -2951,6 +2943,9 @@ async function loadEditor() {
   editor.past = [];
   editor.future = [];
   editor.current = 0;
+  editor.trimMode = false;
+  editor.sel = null;
+  renderEdTrim();
   $("#ed-count").textContent = "";
   $("#ed-line").replaceChildren();
   box.replaceChildren(el("div", { class: "skeleton ed-card" }));
@@ -3021,6 +3016,7 @@ function renderEditor() {
   jumpTo(box, card ? card.offsetLeft - (box.clientWidth - card.offsetWidth) / 2 : 0);
   renderEdLine();
   renderEdCount();
+  renderEdTrim();
 }
 
 // Цвет выделенного слова, каким он будет после сборки: выбранный в «Общих»,
@@ -3094,7 +3090,7 @@ function renderEdLine() {
   const d = editor.data;
   const total = d.duration || 1;
   const line = $("#ed-line");
-  line.replaceChildren(
+  line.replaceChildren(...[
     ...d.scenes.map((s, n) => {
       const view = edScene(n);
       return el("i", {
@@ -3105,8 +3101,11 @@ function renderEdLine() {
     ...edTrims().map(([a, b]) => el("i", {
       class: "ed-cut", style: `left:${(a / total) * 100}%;width:${((b - a) / total) * 100}%`,
     })),
+    editor.trimMode && editor.sel ? el("i", {
+      class: "ed-sel", style: `left:${(editor.sel.a / total) * 100}%;width:${((editor.sel.b - editor.sel.a) / total) * 100}%`,
+    }) : null,
     el("i", { class: "ed-knob", id: "ed-knob" }),
-  );
+  ].filter(Boolean));
   syncEdClock();
 }
 
@@ -3119,6 +3118,7 @@ function syncEdClock() {
   $("#ed-time").textContent = `${edTime(now)} / ${edTime(total)}`;
   const knob = $("#ed-knob");
   if (knob && total) knob.style.left = `${(now / total) * 100}%`;
+  syncEdZoomHead();
 }
 
 function edSceneAt(time) {
@@ -3239,27 +3239,26 @@ function edCutSheet(n) {
 }
 
 // «Вырезать кусок» (`edits.trim`): куски [с, по] в секундах ролика, каким его
-// видит человек. Владелец 10.12.2026: убирать кадры секундами и миллисекундами.
-// Сервер переводит их в секунды исходника и режет (`core/edit.py`).
+// видит человек. Владелец 10.12.2026: убирать кадры секундами и миллисекундами —
+// «руками в самом ползунке», без ввода времени. Режим «Вырезать» показывает под
+// шкалой её увеличенный кусок с красным отрезком: края тянутся пальцем, плеер
+// встаёт на кадр под краем. Сервер переводит куски в секунды исходника (`core/edit.py`).
 const TRIM_MIN = 0.04;
 
 function edTrims() {
   return editor.edits.trim || [];
 }
 
-// 62.35 → «1:02.350».
-function edClock(sec) {
-  const ms = Math.round(Math.max(0, sec || 0) * 1000);
-  const m = Math.floor(ms / 60000);
-  const s = Math.floor(ms / 1000) % 60;
-  return `${m}:${String(s).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`;
+function edTotal() {
+  return (editor.data && editor.data.duration) || $("#ed-video").duration || 0;
 }
 
-// «1:02.35», «62.35», «62,35» → секунды; не разобрать — NaN.
-function edParseTime(text) {
-  const m = String(text || "").trim().replace(",", ".").match(/^(?:(\d+):)?(\d+(?:\.\d*)?)$/);
-  if (!m) return NaN;
-  return (m[1] ? Number(m[1]) * 60 : 0) + Number(m[2]);
+// 62.35 → «1:02.35».
+function edClock(sec) {
+  const cs = Math.round(Math.max(0, sec || 0) * 100);
+  const m = Math.floor(cs / 6000);
+  const s = Math.floor(cs / 100) % 60;
+  return `${m}:${String(s).padStart(2, "0")}.${String(cs % 100).padStart(2, "0")}`;
 }
 
 function edSetTrims(spans) {
@@ -3286,72 +3285,94 @@ function edSkipTrims(video) {
   }
 }
 
-function edTrimSheet() {
-  const d = editor.data;
-  if (!d) return;
+// Окно увеличенной шкалы: отрезок и запас по краям. Полсекунды на ширину
+// телефона — несколько миллисекунд на точку.
+function edTrimFit() {
+  const total = edTotal();
+  const { a, b } = editor.sel;
+  const pad = Math.max(0.6, (b - a) * 0.35);
+  const w0 = Math.max(0, a - pad);
+  editor.win = [w0, Math.max(Math.min(total, b + pad), w0 + 0.2)];
+}
+
+// Выделение встаёт на время `t` (кадр плеера, место на большой шкале).
+function edTrimPlace(t) {
+  const total = edTotal();
+  const len = editor.sel ? editor.sel.b - editor.sel.a : 0.5;
+  const a = Math.max(0, Math.min(t, total - len));
+  editor.sel = { a, b: Math.min(total, a + len) };
+  edTrimFit();
+}
+
+function edTrimToggle() {
+  if (!editor.data) return;
   const video = $("#ed-video");
   if (!video.paused) video.pause();
-  const total = d.duration || video.duration || 0;
-  const now = Math.min(video.currentTime || 0, total);
-  const field = (label, value) => {
-    const input = el("input", { class: "ed-input", type: "text", inputmode: "decimal", enterkeyhint: "done", "aria-label": label });
-    input.value = edClock(value);
-    const shift = (k) => () => {
-      const t = edParseTime(input.value);
-      if (Number.isNaN(t)) return;
-      input.value = edClock(Math.min(total, Math.max(0, t + k)));
-      try { video.currentTime = Math.min(total, Math.max(0, t + k)); } catch (_) { /* не готово */ }
-      haptic();
-    };
-    const row = el("div", { class: "ed-trim-row" }, [
-      el("button", { class: "btn-soft", type: "button", text: "−0.1", onclick: shift(-0.1) }),
-      input,
-      el("button", { class: "btn-soft", type: "button", text: "+0.1", onclick: shift(0.1) }),
-      el("button", {
-        class: "btn-soft", type: "button", text: tr("ed.trim_now"),
-        onclick: () => { input.value = edClock(Math.min(video.currentTime || 0, total)); haptic(); },
-      }),
-    ]);
-    return { input, parts: [el("div", { class: "label", text: label }), row] };
-  };
-  const from = field(tr("ed.trim_from"), now);
-  const to = field(tr("ed.trim_to"), Math.min(total, now + 0.5));
-  const list = edTrims().map(([a, b], k) => el("div", { class: "ed-trim-item" }, [
-    el("span", { text: `${edClock(a)} – ${edClock(b)} · ${(b - a).toFixed(3)} с` }),
-    el("button", {
-      class: "btn-soft", type: "button", "aria-label": tr("ed.trim_check"), title: tr("ed.trim_check"),
-      onclick: () => {
-        closeSheet();
-        try { video.currentTime = Math.max(0, a - 1.5); } catch (_) { /* не готово */ }
-        video.play().catch(() => { /* автозапуск запрещён */ });
-      },
-    }, [icon("play", 16)]),
-    el("button", {
-      class: "btn-soft", type: "button", "aria-label": tr("ed.trim_remove"), title: tr("ed.trim_remove"),
-      onclick: () => { closeSheet(); edCommit(() => edSetTrims(edTrims().filter((_, n) => n !== k))); },
-    }, [icon("close", 16)]),
-  ]));
-  openSheet(tr("ed.trim_title"), [
-    el("p", { class: "muted small", text: tr("ed.trim_hint") }),
-    ...from.parts,
-    ...to.parts,
-    el("button", {
-      class: "cta cta--slim ed-trim-go", type: "button",
-      onclick: () => {
-        let a = edParseTime(from.input.value);
-        let b = edParseTime(to.input.value);
-        if (Number.isNaN(a) || Number.isNaN(b)) { haptic("warning"); toast(tr("ed.trim_time")); return; }
-        a = Math.max(0, a);
-        b = Math.min(total, b);
-        if (b - a < TRIM_MIN) { haptic("warning"); toast(tr("ed.trim_bad")); return; }
-        closeSheet();
-        edCommit(() => edSetTrims([...edTrims(), [a, b]]));
-        toast(tr("ed.trim_added", { t: `${edClock(a)} – ${edClock(b)}` }));
-      },
-    }, [el("span", { class: "cta__title", text: tr("ed.trim_go") })]),
-    list.length ? el("div", { class: "label", text: tr("ed.trim_list") }) : null,
-    list.length ? el("div", { class: "ed-trims" }, list) : null,
-  ]);
+  if (editor.trimMode) {
+    editor.trimMode = false;
+    editor.sel = null;
+  } else {
+    editor.trimMode = true;
+    editor.sel = null;
+    edTrimPlace(Math.min(video.currentTime || 0, edTotal()));
+  }
+  renderEdTrim();
+  renderEdLine();
+}
+
+function edTrimCommit() {
+  if (!editor.sel) return;
+  const { a, b } = editor.sel;
+  editor.trimMode = false;
+  editor.sel = null;
+  edCommit(() => edSetTrims([...edTrims(), [a, b]]));
+  toast(tr("ed.trim_added", { s: (b - a).toFixed(2) }));
+}
+
+function renderEdTrim() {
+  const panel = $("#ed-trim-panel");
+  if (!panel) return;
+  panel.hidden = !editor.trimMode;
+  $("#ed-trim").classList.toggle("is-on", !!editor.trimMode);
+  const list = $("#ed-trim-list");
+  const spans = edTrims();
+  list.hidden = !spans.length;
+  list.replaceChildren(...spans.map(([a, b], k) => el("button", {
+    class: "ed-trim__chip", type: "button", title: tr("ed.trim_remove"), "aria-label": tr("ed.trim_remove"),
+    onclick: () => edCommit(() => edSetTrims(edTrims().filter((_, n) => n !== k))),
+  }, [el("span", { text: `${edClock(a)}–${edClock(b)}` }), icon("close", 14)])));
+  if (!editor.trimMode || !editor.sel) return;
+  const [w0, w1] = editor.win;
+  const span = w1 - w0;
+  const pos = (t) => `${((t - w0) / span) * 100}%`;
+  const step = span > 6 ? 1 : span > 2.5 ? 0.5 : 0.1;
+  const ticks = [];
+  for (let k = Math.ceil(w0 / step); k * step <= w1 + 1e-6; k += 1) {
+    const t = k * step;
+    ticks.push(el("i", { class: `ed-zoom__tick${Math.abs(t - Math.round(t)) < 1e-6 ? " is-major" : ""}`, style: `left:${pos(t)}` }));
+  }
+  const old = spans.filter(([a, b]) => b > w0 && a < w1).map(([a, b]) => el("i", {
+    class: "ed-zoom__old", style: `left:${pos(Math.max(a, w0))};width:${((Math.min(b, w1) - Math.max(a, w0)) / span) * 100}%`,
+  }));
+  const { a, b } = editor.sel;
+  $("#ed-zoom").replaceChildren(
+    ...ticks, ...old,
+    el("i", { class: "ed-zoom__sel", style: `left:${pos(a)};width:${((b - a) / span) * 100}%` }),
+    el("i", { class: "ed-zoom__handle", style: `left:${pos(a)}` }),
+    el("i", { class: "ed-zoom__handle", style: `left:${pos(b)}` }),
+    el("i", { class: "ed-zoom__head", id: "ed-zoom-head" }),
+  );
+  $("#ed-trim-len").textContent = tr("ed.trim_len", { s: (b - a).toFixed(2), t: `${edClock(a)}–${edClock(b)}` });
+  syncEdZoomHead();
+}
+
+function syncEdZoomHead() {
+  const head = $("#ed-zoom-head");
+  if (!head || !editor.trimMode || !editor.win) return;
+  const [w0, w1] = editor.win;
+  const t = $("#ed-video").currentTime || 0;
+  head.hidden = t < w0 || t > w1;
+  head.style.left = `${((t - w0) / (w1 - w0)) * 100}%`;
 }
 
 function edChoiceSheet(n, field, values, prefix) {
@@ -3564,6 +3585,7 @@ function initEditor() {
     if (knob) knob.style.left = `${share * 100}%`;
     const n = edSceneAt(time);
     if (final || n !== editor.current) edSetCurrent(n, { scroll: final });
+    if (final && editor.trimMode) { edTrimPlace(time); renderEdTrim(); renderEdLine(); }
     $("#ed-time").textContent = `${edTime(time)} / ${edTime(editor.data.duration || video.duration || 0)}`;
   };
   line.addEventListener("pointerdown", (ev) => {
@@ -3606,7 +3628,51 @@ function initEditor() {
   $("#ed-undo").addEventListener("click", edUndo);
   $("#ed-redo").addEventListener("click", edRedo);
   $("#ed-general").addEventListener("click", () => { haptic(); edGeneralSheet(); });
-  $("#ed-trim").addEventListener("click", () => { haptic(); edTrimSheet(); });
+  $("#ed-trim").addEventListener("click", () => { haptic(); edTrimToggle(); });
+  $("#ed-trim-cancel").addEventListener("click", () => { haptic(); edTrimToggle(); });
+  $("#ed-trim-go").addEventListener("click", edTrimCommit);
+  // Увеличенная шкала: палец берёт ближний край отрезка и тянет его; плеер
+  // стоит на кадре под краем. Отпустили — окно заново обнимает отрезок.
+  const zoom = $("#ed-zoom");
+  let grip = null;
+  const zoomTime = (ev) => {
+    const box = zoom.getBoundingClientRect();
+    const share = Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width));
+    return editor.win[0] + share * (editor.win[1] - editor.win[0]);
+  };
+  const pull = (ev, final) => {
+    const t = zoomTime(ev);
+    const s = editor.sel;
+    if (grip === "a") s.a = Math.min(Math.max(0, t), s.b - TRIM_MIN);
+    else s.b = Math.max(Math.min(edTotal(), t), s.a + TRIM_MIN);
+    const at = grip === "a" ? s.a : s.b;
+    try {
+      if (!final && video.fastSeek) video.fastSeek(at);
+      else video.currentTime = at;
+    } catch (_) { /* видео ещё не готово */ }
+    renderEdTrim();
+  };
+  zoom.addEventListener("pointerdown", (ev) => {
+    if (!editor.trimMode || !editor.sel || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+    const t = zoomTime(ev);
+    grip = Math.abs(t - editor.sel.a) <= Math.abs(t - editor.sel.b) ? "a" : "b";
+    if (!video.paused) video.pause();
+    try { zoom.setPointerCapture(ev.pointerId); } catch (_) { /* старый WebView */ }
+    pull(ev, false);
+    ev.preventDefault();
+  });
+  zoom.addEventListener("pointermove", (ev) => { if (grip) pull(ev, false); });
+  const letGo = (ev) => {
+    if (!grip) return;
+    if (ev.type !== "pointercancel") pull(ev, true);
+    grip = null;
+    edTrimFit();
+    renderEdTrim();
+    renderEdLine();
+    haptic();
+  };
+  zoom.addEventListener("pointerup", letGo);
+  zoom.addEventListener("pointercancel", letGo);
   $("#ed-build").addEventListener("click", edBuild);
 }
 

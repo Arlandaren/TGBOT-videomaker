@@ -658,6 +658,16 @@
               <div class="ed__line" id="ed-line"></div>
               <span class="ed__time" id="ed-time">0:00 / 0:00</span>
             </div>
+            <!-- «Вырезать»: увеличенный кусок шкалы, края красного отрезка тянутся пальцем. -->
+            <div class="ed__trim" id="ed-trim-panel" hidden>
+              <div class="ed-zoom" id="ed-zoom"></div>
+              <div class="ed-trim__foot">
+                <span id="ed-trim-len"></span>
+                <button class="btn-soft" type="button" id="ed-trim-cancel" data-i18n="ed.trim_cancel">Отмена</button>
+                <button class="btn-soft ed-trim__go" type="button" id="ed-trim-go" data-i18n="ed.trim">Вырезать</button>
+              </div>
+              <div class="ed-trim__list" id="ed-trim-list" hidden></div>
+            </div>
             <div class="ed__nav">
               <button class="ed__hist" type="button" id="ed-undo" data-i18n-aria="ed.undo" disabled><svg width="20" height="20"><use href="#i-undo"/></svg></button>
               <button class="ed__hist" type="button" id="ed-redo" data-i18n-aria="ed.redo" disabled><svg width="20" height="20"><use href="#i-redo"/></svg></button>

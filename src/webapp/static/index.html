@@ -658,15 +658,24 @@
               <div class="ed__line" id="ed-line"></div>
               <span class="ed__time" id="ed-time">0:00 / 0:00</span>
             </div>
-            <!-- «Вырезать»: увеличенный кусок шкалы, края красного отрезка тянутся пальцем. -->
+            <!-- «Вырезать», как в CapCut: лента кадров, белая черта по центру,
+                 «Разрезать» под чертой, нажатый кусок удаляется или возвращается. -->
             <div class="ed__trim" id="ed-trim-panel" hidden>
-              <div class="ed-zoom" id="ed-zoom"></div>
+              <div class="ed-strip-box">
+                <div class="ed-strip" id="ed-strip"><div class="ed-strip__track" id="ed-strip-track"></div></div>
+                <i class="ed-strip__head" aria-hidden="true"></i>
+              </div>
               <div class="ed-trim__foot">
                 <span id="ed-trim-len"></span>
-                <button class="btn-soft" type="button" id="ed-trim-cancel" data-i18n="ed.trim_cancel">Отмена</button>
-                <button class="btn-soft ed-trim__go" type="button" id="ed-trim-go" data-i18n="ed.trim">Вырезать</button>
+                <button class="ed-trim__zoom" type="button" id="ed-zoom-out" data-i18n-aria="ed.zoom_out">−</button>
+                <button class="ed-trim__zoom" type="button" id="ed-zoom-in" data-i18n-aria="ed.zoom_in">+</button>
               </div>
-              <div class="ed-trim__list" id="ed-trim-list" hidden></div>
+              <div class="ed-trim__acts">
+                <button class="btn-soft" type="button" id="ed-trim-split"><svg width="16" height="16"><use href="#i-scissors"/></svg><span data-i18n="ed.trim_split">Разрезать</span></button>
+                <button class="btn-soft ed-trim__del" type="button" id="ed-trim-del" disabled data-i18n="ed.trim_delete">Удалить</button>
+                <button class="btn-soft ed-trim__done" type="button" id="ed-trim-done" data-i18n="ed.trim_done">Готово</button>
+              </div>
+              <p class="ed-trim__hint muted small" data-i18n="ed.trim_hint">Листайте ленту пальцем. «Разрезать» ставит разрез под белой чертой — разрежьте с двух сторон лишнее, нажмите на него и удалите.</p>
             </div>
             <div class="ed__nav">
               <button class="ed__hist" type="button" id="ed-undo" data-i18n-aria="ed.undo" disabled><svg width="20" height="20"><use href="#i-undo"/></svg></button>

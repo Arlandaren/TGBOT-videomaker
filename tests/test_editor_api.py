@@ -211,6 +211,17 @@ async def test_changing_only_the_style_is_a_version_too(stand):
     assert log.created[0]["preset"] == "bold" and log.created[0]["edl"]["preset"] == "bold"
 
 
+async def test_switching_the_colour_correction_off_is_a_version_too(stand):
+    """Кирилл 11.12.2026: цветокоррекцию — «через общие настройки», после сборки."""
+    client, log = stand
+    r = await client.get(f"/api/jobs/{JOB_ID}/scenes", headers=auth())
+    body = await r.json()
+    assert body["grade"] is True and body["layouts"] == [] and body["music"] is None
+    r = await client.post(f"/api/jobs/{JOB_ID}/edit", json={"edits": {}, "grade": False}, headers=auth())
+    assert r.status == 200
+    assert log.created[0]["options"]["grade"] is False
+
+
 async def test_nothing_changed_costs_nothing(stand):
     client, log = stand
     r = await client.post(f"/api/jobs/{JOB_ID}/edit", json={"edits": {"scenes": {}}}, headers=auth())
@@ -523,3 +534,12 @@ async def test_descriptions_are_limited_per_person_per_hour(stand, wish_model):
     assert len(wish_model.calls) == WISH_PER_HOUR
     # Счёт у каждого свой.
     assert (await client.post("/api/wish", json=body, headers=auth(7))).status == 200
+
+
+def test_the_strip_grid_keeps_the_sprite_small_and_covers_the_reel():
+    from src.webapp.server import STRIP_COLS, STRIP_MAX, strip_grid
+
+    assert strip_grid(30.0) == (0.5, STRIP_COLS, 60)
+    step, cols, count = strip_grid(600.0)
+    assert count <= STRIP_MAX and step * count >= 600.0 and cols == STRIP_COLS
+    assert strip_grid(1.2) == (0.5, 3, 3)

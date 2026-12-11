@@ -21,6 +21,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import math
 import os
 import logging
 import re
@@ -1634,7 +1635,7 @@ async def _edit_context(request: web.Request) -> tuple[Any, Job, Any, JobOptions
 
 async def job_scenes(request: web.Request) -> web.Response:
     """Сцены ролика для редактора: текст, слова, место и размер текста, картинка."""
-    from src.core.edit import MAX_SCENE_TEXT, MAX_TITLE, scenes_of
+    from src.core.edit import MAX_SCENE_TEXT, MAX_TITLE, layouts_of, music_of, scenes_of
 
     cfg = request.app[CFG_KEY]
     got = await _edit_context(request)
@@ -1642,10 +1643,24 @@ async def job_scenes(request: web.Request) -> web.Response:
         return got
     user, job, edl, options = got
     lang = lang_of(user)
+    strip = None
+    if job.result_key and job.result_duration:
+        # Лента кадров для «Вырезать»: сетка спрайта считается здесь, сам
+        # спрайт снимает `strip` по первому запросу.
+        step, cols, count = strip_grid(float(job.result_duration))
+        strip = {
+            "url": f"/media/{job.id}.strip.jpg?t={media_token(str(job.id), cfg.bot_token)}",
+            "step": step, "cols": cols, "count": count, "w": STRIP_W, "h": STRIP_H,
+        }
     return web.json_response(
         {
             "job": _job_view(job, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg),
             "scenes": scenes_of(edl, apply_cuts=options.cut),
+            # Смены раскладки кадра (смена фона, доска, телефон) — их можно убрать.
+            "layouts": layouts_of(edl, apply_cuts=options.cut),
+            "music": music_of(edl),
+            "grade": options.grade,
+            "strip": strip,
             # Длина того же таймлайна, на котором стоят сцены: ролик «без
             # нарезки» идёт целиком, и сумма резов здесь была бы короче видео.
             "duration": round(float(edl.out_duration if options.cut else edl.source_duration), 2),
@@ -1721,10 +1736,12 @@ async def job_edit(request: web.Request) -> web.Response:
     # произошло» нечем отличить от запроса, который до сервера не дошёл.
     asked = body.get("edits") if isinstance(body.get("edits"), dict) else {}
     log.info(
-        "редактор: человек %s собирает версию ролика %s — сцен с правками %d, вырезано кусков %d, стиль %s, цвет %s",
+        "редактор: человек %s собирает версию ролика %s — сцен с правками %d, вырезано кусков %d, "
+        "стиль %s, цвет %s, цветокоррекция %s, музыка %s, убрано оформлений %d",
         user.id, job.id, len(asked.get("scenes") or {}),
         len(asked.get("trim") or []) if isinstance(asked.get("trim"), list) else 0,
-        body.get("preset"), body.get("accent"),
+        body.get("preset"), body.get("accent"), body.get("grade"), asked.get("music"),
+        len(asked.get("drop_layouts") or []) if isinstance(asked.get("drop_layouts"), list) else 0,
     )
     try:
         new, cut_on = apply_edits(edl, body.get("edits") or {}, apply_cuts=options.cut)
@@ -1740,11 +1757,13 @@ async def job_edit(request: web.Request) -> web.Response:
     asked_preset, asked_accent = body.get("preset"), body.get("accent")
     preset = asked_preset if isinstance(asked_preset, str) and asked_preset in available() else job.preset
     accent = asked_accent if isinstance(asked_accent, str) and asked_accent in ACCENTS else options.accent
-    if not changed(edl, new) and preset == job.preset and accent == options.accent:
+    # Цветокоррекция включается и выключается и после сборки (Кирилл 11.12.2026).
+    grade = body["grade"] if isinstance(body.get("grade"), bool) else options.grade
+    if not changed(edl, new) and preset == job.preset and accent == options.accent and grade == options.grade:
         log.warning("редактор: в правках ролика %s ничего не меняется: %s", job.id, json.dumps(asked, ensure_ascii=False)[:400])
         return await _fail(request, 400, "api.edit_nothing")
     new.preset = preset
-    fresh = options.model_copy(update={"cut": cut_on, "accent": accent})
+    fresh = options.model_copy(update={"cut": cut_on, "accent": accent, "grade": grade})
 
     gate = await _new_job_gate(request, user, cfg)
     if gate is not None:
@@ -2184,6 +2203,81 @@ async def thumb(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(cache, headers={"Cache-Control": "private, max-age=86400"})
 
 
+# Лента кадров редактора («Вырезать», как в CapCut): кадр ролика на каждый шаг
+# времени, все в одном JPEG сеткой `cols` в ряд. Кадров не больше STRIP_MAX —
+# у длинного ролика шаг растёт; не меньше STRIP_STEP_MIN с между кадрами.
+STRIP_W, STRIP_H = 54, 96
+STRIP_COLS = 20
+STRIP_MAX = 240
+STRIP_STEP_MIN = 0.5
+
+
+def strip_grid(duration: float) -> tuple[float, int, int]:
+    """Шаг между кадрами ленты (с), кадров в ряду спрайта и всего кадров."""
+    step = max(STRIP_STEP_MIN, math.ceil(max(0.0, duration) / STRIP_MAX * 2) / 2)
+    count = max(1, math.ceil(max(0.0, duration) / step))
+    return step, min(STRIP_COLS, count), count
+
+
+async def strip(request: web.Request) -> web.StreamResponse:
+    """Лента кадров ролика для «Вырезать». Снимается один раз, лежит в `media-cache`."""
+    cfg = request.app[CFG_KEY]
+    job_id = request.match_info["job_id"]
+    if not check_media_token(job_id, request.query.get("t", ""), cfg.bot_token):
+        return _json_error(403, t("api.link_expired", _browser_lang(request)))
+    try:
+        job = await repo.get_job(job_id)
+    except ValueError:
+        job = None
+    if (job is None or not job.result_key or not job.result_duration
+            or job.files_purged_at is not None or getattr(job, "kind", "video") == "cover"):
+        return _json_error(404, t("api.video_not_found", _browser_lang(request)))
+    folder = Path(cfg.work_dir) / "media-cache"
+    cache = folder / f"{job.id}.strip.jpg"
+    if not cache.exists():
+        async with request.app[THUMB_LOCK_KEY]:
+            if not cache.exists():
+                try:
+                    await _grab_strip(job, folder, cache)
+                except Exception as e:  # noqa: BLE001 — без ленты шкала останется серой
+                    log.warning("задача %s: лента кадров не снялась: %s", job.id, e)
+                    return _json_error(404, t("api.video_not_found", _browser_lang(request)))
+    return web.FileResponse(cache, headers={"Cache-Control": "private, max-age=86400"})
+
+
+async def _grab_strip(job: Job, folder: Path, cache: Path) -> None:
+    from src.core.proc import affmpeg
+
+    step, cols, count = strip_grid(float(job.result_duration))
+    rows = math.ceil(count / cols)
+    folder.mkdir(parents=True, exist_ok=True)
+    video = folder / f"{job.id}.mp4"
+    borrowed: Path | None = None
+    if not video.exists():
+        borrowed = folder / f"{job.id}.strip-src.part"
+        await storage.download(job.result_key, borrowed)
+        video = borrowed
+    part = folder / f"{job.id}.strip.jpg.part"
+    try:
+        # Кадр k — момент k·step; ячейка пустой сетки (ролик короче) — чёрная.
+        # Кадру 54×96 не нужны ни B-кадры, ни деблокинг: без них ролик 2:45
+        # разбирается вдвое быстрее (замер 11.12.2026 на занятом сервере: 18 с
+        # против 34).
+        await affmpeg(
+            ["-threads", "3", "-skip_frame", "noref", "-skip_loop_filter", "all", "-flags2", "+fast",
+             "-i", str(video), "-an",
+             "-vf", f"fps=1/{step:g}:round=down,scale={STRIP_W}:{STRIP_H}:flags=area,"
+                    f"tile={cols}x{rows}",
+             "-frames:v", "1", "-q:v", "5", "-f", "image2", str(part)],
+            timeout=180,
+        )
+        part.replace(cache)
+    finally:
+        part.unlink(missing_ok=True)
+        if borrowed is not None:
+            borrowed.unlink(missing_ok=True)
+
+
 async def _grab_frame(job: Job, folder: Path, cache: Path) -> None:
     from src.core.proc import affmpeg
 
@@ -2336,6 +2430,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_get("/legal/{name}", legal_page)
     app[THUMB_LOCK_KEY] = asyncio.Lock()
     app.router.add_get("/media/{job_id}.mp4", media)
+    app.router.add_get("/media/{job_id}.strip.jpg", strip)
     app.router.add_get("/media/{job_id}.jpg", thumb)
     app.router.add_get("/fonts/ui/{name}", font_ui)
     app.router.add_get("/fonts/{name}", font)

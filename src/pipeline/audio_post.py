@@ -44,7 +44,7 @@ from pathlib import Path
 import numpy as np
 
 from src.core.config import Settings, settings as default_settings
-from src.core.edl import EDL, Emphasis, Music, Sfx, Timeline, Word, broll_window
+from src.core.edl import EDL, MUSIC_MUTE_DB, Emphasis, Music, Sfx, Timeline, Word, broll_window
 from src.core.preset import Preset, load_preset
 from src.core.proc import capture, ffmpeg
 from src.pipeline import voice_ai
@@ -508,14 +508,21 @@ def resolve_music(
     играет без музыки — метку «reel» в assets/music не ищем.
     """
     cfg = cfg or default_settings
+    spec = edl.music
+    if spec is not None and spec.gain_db <= MUSIC_MUTE_DB:
+        # Музыку выключили в редакторе (`core/edit.py`): ни трек листа, ни
+        # звук рилса, ни трек темы.
+        log.info("музыка выключена в редакторе — ролик соберётся без неё")
+        return None
     if music_file is not None:
         if _audio_duration(music_file) is None:
             log.warning("трек из рилса %s не читается — ролик соберётся без музыки", music_file)
             return None
+        # Громкость звука рилса правится в редакторе и живёт в листе.
+        gain = spec.gain_db if spec is not None and spec.source == "reel" else 0.0
         return Path(music_file), Music(
-            source="reel", track="reel", gain_db=0.0, duck_db=REEL_DUCK_DB
+            source="reel", track="reel", gain_db=gain, duck_db=REEL_DUCK_DB
         )
-    spec = edl.music
     if spec is not None and spec.source == "reel":
         log.warning("в листе трек из рилса, а файла нет — ролик соберётся без музыки")
         return None
@@ -1278,7 +1285,9 @@ def build_audio(
     # edl.json — артефакт джоба, и он обязан описывать РЕАЛЬНЫЙ микс. Раньше
     # незарезолвленная подложка оставалась в EDL, и два артефакта одного джоба
     # противоречили друг другу: отчёт писал music=None, а edl.json — имя трека.
-    edl.music = music[1] if music is not None else None
+    # Выключенная в редакторе остаётся: следующая версия обязана её помнить.
+    muted = edl.music is not None and edl.music.gain_db <= MUSIC_MUTE_DB
+    edl.music = music[1] if music is not None else (edl.music if muted else None)
 
     target = preset.audio.target_lufs
     record = raw = measured = measure_loudness(video, target_lufs=target)

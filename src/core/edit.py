@@ -27,6 +27,16 @@
   выключенной галочкой «Субтитры» и после стёртого текста сцены. Без них
   редактор такого ролика был пуст (04.12.2026), а в скрытой сцене можно всё то
   же: вырезать слова, поставить фото, показать или написать текст.
+* «Оформление» (`drop_layouts`) убирает смену раскладки кадра — смену фона,
+  доску, лист, рамку телефона (`edl.visuals.scenes`) — вместе с её
+  содержимым: на эти секунды остаётся обычный кадр. Кирилл 11.12.2026: «белый
+  фон появляется… я не смогу его вообще убрать».
+* Громкость музыки (`music`): `quiet` — тише на `MUSIC_STEP_QUIET` дБ, `loud` —
+  громче на `MUSIC_STEP_LOUD`, `off` — без музыки, `on` — вернуть выключенную
+  (`MUSIC_DEFAULT_DB`). Шаг считается от громкости этой версии: «тише» дважды —
+  ещё тише. Выключенная музыка остаётся в листе
+  подложкой с громкостью `MUSIC_MUTE_DB`: так её не вернёт ни трек темы, ни звук
+  рилса, который версия снова скачивает у исходной задачи.
 """
 
 from __future__ import annotations
@@ -37,6 +47,8 @@ from src.core.edl import (
     BLOCK_MAX_WORDS,
     BLOCK_POSTER_MAX_WORDS,
     EDL,
+    MUSIC_DEFAULT_DB,
+    MUSIC_MUTE_DB,
     LIST_MIN_ITEMS,
     Broll,
     BrollAnim,
@@ -71,6 +83,12 @@ GHOST_GAP = 0.6
 # 0.04 с). Кусков на версию — не больше `TRIM_MAX`.
 TRIM_MIN = 0.04
 TRIM_MAX = 30
+# Громкость музыки: шаги «тише» и «громче», дБ к громкости версии, и пределы,
+# за которые шаги не уводят. Голос важнее: громче подложка ставится на мало.
+MUSIC_STEP_QUIET = -6.0
+MUSIC_STEP_LOUD = 4.0
+MUSIC_GAIN_MIN = -40.0
+MUSIC_GAIN_MAX = 6.0
 
 
 class EditError(ValueError):
@@ -184,6 +202,43 @@ def scenes_of(edl: EDL, *, apply_cuts: bool) -> list[dict[str, Any]]:
     return out
 
 
+def layouts_of(edl: EDL, *, apply_cuts: bool) -> list[dict[str, Any]]:
+    """Смены раскладки кадра (`edl.visuals.scenes`) на таймлайне результата.
+
+    `n` — номер сцены в листе, его и присылает правка `drop_layouts`. Сцена,
+    целиком попавшая под нарезку, в ролике не видна и здесь не показывается.
+    """
+    if edl.visuals is None:
+        return []
+    tl = _timeline(edl, apply_cuts)
+    by_idx = {w.idx: w for w in edl.words}
+    out: list[dict[str, Any]] = []
+    for n, scene in enumerate(edl.visuals.scenes):
+        windows = [
+            window for idx in range(scene.word_from, scene.word_to + 1)
+            if (word := by_idx.get(idx)) is not None and (window := tl.word_window(word))
+        ]
+        if not windows:
+            continue
+        out.append(
+            {
+                "n": n,
+                "layout": scene.layout,
+                "start": round(windows[0][0], 3),
+                "end": round(windows[-1][1], 3),
+                "heading": scene.heading,
+            }
+        )
+    return out
+
+
+def music_of(edl: EDL) -> dict[str, Any] | None:
+    """Музыка версии для «Общих»: есть ли она и не выключена ли. `None` — нет."""
+    if edl.music is None:
+        return None
+    return {"source": edl.music.source, "off": edl.music.gain_db <= MUSIC_MUTE_DB}
+
+
 def _tokens(text: Any, limit: int) -> list[str]:
     if not isinstance(text, str):
         raise EditError("edit_bad", "текст сцены — строка")
@@ -283,7 +338,9 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
     """Правки редактора → новый лист. Исходный лист не меняется.
 
     `edits`: `{"scenes": {"<i>": {"text"?, "cut"?, "position"?, "size"?,
-    "media"?, "show"?}}, "title"?, "trim"?}`; `trim` — `[[с, по], ...]`
+    "media"?, "show"?}}, "title"?, "trim"?, "drop_layouts"?, "music"?}`;
+    `drop_layouts` — номера сцен `edl.visuals.scenes` (`layouts_of`), `music` —
+    `quiet` | `loud` | `off` | `on`; `trim` — `[[с, по], ...]`
     в секундах ролика, каким его видит человек (таймлайн результата); `media` — `{"op": "remove"}` или
     `{"op": "set", "key": "<ключ файла>"}`. `show` понимает только скрытая
     сцена (`w<слово>`): её текст встаёт в кадр блоком — как звучит или каким
@@ -409,6 +466,33 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
     if "title" in edits and edits["title"] is not None:
         title = " ".join(_tokens(edits["title"], MAX_TITLE))
         new.title = title or None
+
+    drop = edits.get("drop_layouts")
+    if drop:
+        count = len(new.visuals.scenes) if new.visuals is not None else 0
+        if not isinstance(drop, list) or not all(
+            isinstance(n, int) and not isinstance(n, bool) and 0 <= n < count for n in drop
+        ):
+            raise EditError("edit_bad", f"оформление {drop!r}")
+        gone_scenes = set(drop)
+        assert new.visuals is not None
+        new.visuals.scenes = [sc for n, sc in enumerate(new.visuals.scenes) if n not in gone_scenes]
+
+    level = edits.get("music")
+    if level is not None:
+        if level not in ("quiet", "loud", "off", "on"):
+            raise EditError("edit_bad", f"музыка {level!r}")
+        if new.music is None:
+            raise EditError("edit_bad", "в ролике нет музыки")
+        muted = new.music.gain_db <= MUSIC_MUTE_DB
+        base = MUSIC_DEFAULT_DB[new.music.source] if muted else new.music.gain_db
+        if level == "off":
+            new.music.gain_db = MUSIC_MUTE_DB
+        elif level == "on":
+            new.music.gain_db = base
+        else:
+            step = MUSIC_STEP_QUIET if level == "quiet" else MUSIC_STEP_LOUD
+            new.music.gain_db = round(min(MUSIC_GAIN_MAX, max(MUSIC_GAIN_MIN, base + step)), 1)
 
     if trimmed:
         for block in new.captions:

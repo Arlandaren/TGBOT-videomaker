@@ -428,3 +428,97 @@ def test_a_trimmed_list_still_builds_a_plan():
     new, cut_on = apply_edits(edl, {"trim": [[1.95, 2.35], [3.42, 3.48]]}, apply_cuts=True)
     plan = build_plan(new, "video.mp4", fps=30, width=1080, height=1920, apply_cuts=cut_on)
     assert "w4" not in " ".join(w.text for b in plan.blocks for w in b.words)
+
+
+# ------------------------------------------------------------------ оформление и музыка
+#
+# Кирилл 11.12.2026: белый фон сцены «не убрать», музыка громкая и её не
+# сделать тише после сборки.
+
+
+def _with_layouts():
+    from src.core.overlay_models import Scene, Visuals
+
+    return edl9(visuals=Visuals(scenes=[
+        Scene(layout="paper", word_from=0, word_to=2, heading="Лист"),
+        Scene(layout="backdrop", word_from=4, word_to=6, backdrop="barbershop", asset="/x/bg.jpg"),
+    ]))
+
+
+def test_layouts_are_shown_on_the_reel_timeline():
+    from src.core.edit import layouts_of
+
+    got = layouts_of(_with_layouts(), apply_cuts=True)
+    assert [(g["n"], g["layout"]) for g in got] == [(0, "paper"), (1, "backdrop")]
+    assert got[0]["start"] == 0.0 and got[1]["start"] == pytest.approx(2.0)
+    assert layouts_of(edl9(), apply_cuts=True) == []
+
+
+def test_a_layout_can_be_removed_and_the_rest_stays():
+    new, _ = apply_edits(_with_layouts(), {"drop_layouts": [0]}, apply_cuts=True)
+    assert [sc.layout for sc in new.visuals.scenes] == ["backdrop"]
+    assert changed(_with_layouts(), new)
+
+
+@pytest.mark.parametrize("bad", [[5], [-1], ["0"], [True], "0"])
+def test_a_layout_that_does_not_exist_is_refused(bad):
+    with pytest.raises(EditError) as e:
+        apply_edits(_with_layouts(), {"drop_layouts": bad}, apply_cuts=True)
+    assert e.value.code == "edit_bad"
+
+
+def _with_music(source="asset", gain=-20.0):
+    from src.core.edl import Music
+
+    return edl9(music=Music(source=source, track="calm.mp3" if source == "asset" else "reel", gain_db=gain))
+
+
+def test_music_gets_quieter_or_louder_from_this_versions_level():
+    from src.core.edit import MUSIC_STEP_LOUD, MUSIC_STEP_QUIET
+
+    quiet, _ = apply_edits(_with_music(), {"music": "quiet"}, apply_cuts=True)
+    assert quiet.music.gain_db == pytest.approx(-20.0 + MUSIC_STEP_QUIET)
+    again, _ = apply_edits(quiet, {"music": "quiet"}, apply_cuts=True)
+    assert again.music.gain_db == pytest.approx(-20.0 + 2 * MUSIC_STEP_QUIET)
+    loud, _ = apply_edits(_with_music(source="reel", gain=0.0), {"music": "loud"}, apply_cuts=True)
+    assert loud.music.gain_db == pytest.approx(MUSIC_STEP_LOUD)
+
+
+def test_music_switched_off_stays_in_the_list_and_comes_back_at_its_default():
+    from src.core.edit import music_of
+    from src.core.edl import MUSIC_DEFAULT_DB, MUSIC_MUTE_DB
+
+    off, _ = apply_edits(_with_music(source="reel", gain=-6.0), {"music": "off"}, apply_cuts=True)
+    assert off.music is not None and off.music.gain_db == MUSIC_MUTE_DB
+    assert music_of(off) == {"source": "reel", "off": True}
+    back, _ = apply_edits(off, {"music": "on"}, apply_cuts=True)
+    assert back.music.gain_db == MUSIC_DEFAULT_DB["reel"]
+    assert music_of(edl9()) is None
+
+
+def test_music_edits_need_music():
+    with pytest.raises(EditError):
+        apply_edits(edl9(), {"music": "quiet"}, apply_cuts=True)
+    with pytest.raises(EditError):
+        apply_edits(_with_music(), {"music": "loudest"}, apply_cuts=True)
+
+
+def test_muted_music_is_not_mixed_and_is_remembered(tmp_path):
+    from src.core.edl import MUSIC_MUTE_DB, Music
+    from src.core.preset import load_preset
+    from src.pipeline.audio_post import resolve_music
+
+    muted = _with_music(source="reel", gain=MUSIC_MUTE_DB)
+    reel = tmp_path / "reel.m4a"
+    reel.write_bytes(b"")
+    assert resolve_music(muted, preset=load_preset("glass"), music_file=reel) is None
+    louder = _with_music(source="reel", gain=4.0)
+    import src.pipeline.audio_post as ap
+
+    real = ap._audio_duration
+    try:
+        ap._audio_duration = lambda _p: 10.0
+        got = resolve_music(louder, preset=load_preset("glass"), music_file=reel)
+    finally:
+        ap._audio_duration = real
+    assert got is not None and got[1] == Music(source="reel", track="reel", gain_db=4.0, duck_db=got[1].duck_db)

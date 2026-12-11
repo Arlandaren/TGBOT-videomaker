@@ -19,6 +19,15 @@
 Копия необязательна. Не собралась, оборвалась, вышла другой длины — ролик
 собирается по исходнику, как раньше, только дольше. Выключатель —
 `LIGHT_SOURCE=0` в окружении.
+
+HDR (ролик Кирилла 11.12.2026: айфон, HEVC 10 бит, BT.2020, HLG). Дальше копии
+ни один этап про HDR не знает: кадр HLG, прочитанный как обычный, выходит
+серым и блёклым — «цветокоррекцию выключил, а видео всё равно серое». Поэтому
+HDR-исходник получает копию всегда, даже лёгкий, и в ней картинка переводится в
+обычный цвет (BT.709) тонмаппингом `hable` — из сравнения на кадрах того же
+ролика он один дал цвет и контраст как в жизни: `mobius` молочно высветлял
+светлое, прямой перевод без тонмаппинга пережигал стены. Выключатель —
+`HDR_TONEMAP=0`.
 """
 
 from __future__ import annotations
@@ -56,10 +65,22 @@ LIGHT_MIN_TIMEOUT = 900.0
 LIGHT_TIMEOUT_PER_SECOND = 20.0
 # На сколько длина копии может разойтись с исходником.
 LIGHT_DURATION_SLACK = 0.5
+# HDR → обычный цвет: в линейный свет (100 кд/м² — белый обычного экрана), в
+# основные цвета BT.709, сжатие ярких мест `hable` без обесцвечивания, обратно
+# в гамму BT.709. Считается после уменьшения кадра: на 4K float — втрое дольше.
+TONEMAP = (
+    "zscale=tin={transfer}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,"
+    "format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+    "zscale=t=bt709:m=bt709:r=tv"
+)
 
 
 def light_enabled() -> bool:
     return os.environ.get("LIGHT_SOURCE", "1").strip().lower() in ("1", "true", "yes", "on")
+
+
+def tonemap_enabled() -> bool:
+    return os.environ.get("HDR_TONEMAP", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _even(v: float) -> int:
@@ -99,8 +120,11 @@ def light_fps(info: MediaInfo, cfg: Settings) -> int | None:
     return target if 0 < target < src_fps else None
 
 
-def _command(src: Path, dst: Path, size: tuple[int, int], fps: int | None) -> list[str]:
-    """Аргументы ffmpeg для копии.
+def _command(
+    src: Path, dst: Path, size: tuple[int, int], fps: int | None, *, hdr: str = "",
+) -> list[str]:
+    """Аргументы ffmpeg для копии. `hdr` — передаточная функция HDR-исходника
+    (`MediaInfo.transfer`): копия тогда выходит в обычном цвете (`TONEMAP`).
 
     Пресет `ultrafast`: замер 09.12.2026 на проде (4K → 1440×2560, crf 18,
     58 с) — копия 281 МБ, читается за 39 с, SSIM к исходнику 0.988; `superfast`
@@ -111,14 +135,21 @@ def _command(src: Path, dst: Path, size: tuple[int, int], fps: int | None) -> li
     Поворот из метаданных ffmpeg применяет сам — у копии кадр уже стоит как надо.
     """
     w, h = size
-    chain = (f"fps={fps}," if fps else "") + f"scale={w}:{h}:flags=bicubic,format=yuv420p"
+    chain = (f"fps={fps}," if fps else "") + f"scale={w}:{h}:flags=bicubic,"
+    tags: list[str] = []
+    if hdr:
+        chain += TONEMAP.format(transfer=hdr) + ","
+        # Метки цвета — обычные: иначе копия унесла бы метку HLG исходника, и
+        # плеер второй раз перевёл бы уже переведённую картинку.
+        tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+    chain += "format=yuv420p"
     return [
         "-i", str(src),
         # Те же дорожки, что берёт граф нарезки (`[0:v]`, `[0:a]`): первые.
         "-map", "0:v:0", "-map", "0:a:0?",
         "-vf", chain,
         "-c:v", "libx264", "-preset", LIGHT_PRESET, "-crf", str(LIGHT_CRF),
-        "-pix_fmt", "yuv420p",
+        "-pix_fmt", "yuv420p", *tags,
         "-c:a", "copy", str(dst),
     ]
 
@@ -142,6 +173,8 @@ class LightSource:
         self.size = size
         self.fps = fps
         self.cfg = cfg
+        # HDR переводится в обычный цвет — тогда здесь его передаточная функция.
+        self.hdr = info.transfer if info.is_hdr and tonemap_enabled() else ""
         self.seconds = 0.0  # сколько шла сборка копии
         self._proc: subprocess.Popen[bytes] | None = None
         self._alarm: AbstractContextManager[None] | None = None
@@ -153,7 +186,7 @@ class LightSource:
     def start(self) -> None:
         self.dst.parent.mkdir(parents=True, exist_ok=True)
         self.dst.unlink(missing_ok=True)
-        cmd = _ffmpeg_cmd(_command(self.src, self.dst, self.size, self.fps))
+        cmd = _ffmpeg_cmd(_command(self.src, self.dst, self.size, self.fps, hdr=self.hdr))
         self._t0 = time.perf_counter()
         limit = max(LIGHT_MIN_TIMEOUT, self.info.duration * LIGHT_TIMEOUT_PER_SECOND)
         try:
@@ -170,9 +203,10 @@ class LightSource:
             self._done = True
             return
         log.info(
-            "рабочая копия: %dx%d → %dx%d%s, собирается в фоне",
+            "рабочая копия: %dx%d → %dx%d%s%s, собирается в фоне",
             self.info.width, self.info.height, *self.size,
             f", {self.fps} к/с" if self.fps else "",
+            f", HDR ({self.hdr}) → обычный цвет" if self.hdr else "",
         )
 
     def wait(self) -> tuple[Path, MediaInfo] | None:
@@ -235,6 +269,8 @@ class LightSource:
             return f"длина {made.duration:.2f} с при исходнике {self.info.duration:.2f} с"
         if self.info.has_audio and not made.has_audio:
             return "в копии нет звука"
+        if self.hdr and made.is_hdr:
+            return "в копии остался HDR"
         return ""
 
     def _tail(self) -> str:
@@ -248,11 +284,12 @@ class LightSource:
 def plan_light(
     src: str | Path, dst: str | Path, info: MediaInfo, cfg: Settings | None = None,
 ) -> LightSource | None:
-    """Копия для этого исходника или `None`, если он и так лёгкий."""
+    """Копия для этого исходника или `None`, если он и так лёгкий и не HDR."""
     cfg = cfg or default_settings
-    if not light_enabled():
-        return None
-    size = light_size(info, cfg.render_width, cfg.render_height)
+    size = light_size(info, cfg.render_width, cfg.render_height) if light_enabled() else None
+    if size is None and info.is_hdr and tonemap_enabled() and info.width > 0 and info.height > 0:
+        # Лёгкий HDR: копия того же кадра, только в обычном цвете.
+        size = (_even(info.width), _even(info.height))
     if size is None:
         return None
     return LightSource(Path(src), Path(dst), info, size=size, fps=light_fps(info, cfg), cfg=cfg)

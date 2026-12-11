@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 # локального Bot API и читаться вхолодную. Но не бесконечный — ffprobe зовут и
 # из бота, и из приложения, где зависший вызов виден пользователю сразу.
 PROBE_TIMEOUT = 120
+# Передаточные функции HDR: HLG (айфон, Android) и PQ (HDR10, Dolby Vision 5).
+HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})
 
 
 @dataclass(slots=True)
@@ -32,6 +34,15 @@ class MediaInfo:
     rotation: int  # градусы из side data; после поворота ширина/высота уже поменяны местами
     video_codec: str
     bitrate: int
+    # Передаточная функция картинки (`color_transfer` ffprobe): у HDR с айфона —
+    # `arib-std-b67` (HLG), у HDR10 — `smpte2084` (PQ). Пусто — не указана.
+    transfer: str = ""
+
+    @property
+    def is_hdr(self) -> bool:
+        """Картинка в HDR: без перевода в обычный цвет она выходит серой и
+        блёклой (ролик Кирилла 11.12.2026 с айфона, «видео серое»)."""
+        return self.transfer in HDR_TRANSFERS
 
     @property
     def is_vertical(self) -> bool:
@@ -269,6 +280,7 @@ def probe(path: str | Path) -> MediaInfo:
         rotation=rot,
         video_codec=video.get("codec_name", "?"),
         bitrate=int(fmt.get("bit_rate") or 0),
+        transfer=str(video.get("color_transfer") or ""),
     )
 
 

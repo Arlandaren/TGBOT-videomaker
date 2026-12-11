@@ -17,17 +17,19 @@ from src.core.config import settings
 from src.pipeline import light as light_mod
 from src.pipeline.cut import apply_cuts, load_deferred
 from src.pipeline.light import (
-    LIGHT_HEADROOM, light_enabled, light_fps, light_size, make_light, plan_light,
+    LIGHT_HEADROOM, _command, light_enabled, light_fps, light_size, make_light, plan_light,
 )
 from src.pipeline.probe import MediaInfo, probe
 from tests.test_cut_deferred import CUTS, audio_md5, clip, edl_of, frames_of
 
 
-def info_of(width: int, height: int, *, fps: float = 30.0, duration: float = 60.0) -> MediaInfo:
+def info_of(
+    width: int, height: int, *, fps: float = 30.0, duration: float = 60.0, transfer: str = "",
+) -> MediaInfo:
     return MediaInfo(
         path="x.mp4", duration=duration, width=width, height=height, fps=fps,
         has_audio=True, audio_channels=2, audio_rate=48000, rotation=0,
-        video_codec="hevc", bitrate=0,
+        video_codec="hevc", bitrate=0, transfer=transfer,
     )
 
 
@@ -82,6 +84,51 @@ def test_light_footage_asks_for_nothing(tmp_path):
     assert make_light(tmp_path / "a.mp4", tmp_path / "light.mp4", info_of(1080, 1920), settings) is None
 
 
+# ------------------------------------------------------------------ HDR
+
+
+@pytest.mark.parametrize("transfer", ["arib-std-b67", "smpte2084"])
+def test_light_hdr_footage_still_gets_a_copy_of_the_same_frame(tmp_path, transfer):
+    """Айфон снимает и 1080p в HDR: копия нужна ради цвета, а не ради скорости."""
+    light = plan_light(tmp_path / "a.mp4", tmp_path / "light.mp4",
+                       info_of(1080, 1920, transfer=transfer), settings)
+    assert light is not None
+    assert light.size == (1080, 1920)
+    assert light.hdr == transfer
+
+
+def test_heavy_hdr_footage_is_shrunk_and_tonemapped_in_one_pass(tmp_path):
+    light = plan_light(tmp_path / "a.mp4", tmp_path / "light.mp4",
+                       info_of(2160, 3840, transfer="arib-std-b67"), settings)
+    assert light is not None and light.size == (1436, 2554) and light.hdr == "arib-std-b67"
+
+
+def test_ordinary_colour_is_not_tonemapped(tmp_path):
+    light = plan_light(tmp_path / "a.mp4", tmp_path / "light.mp4",
+                       info_of(2160, 3840, transfer="bt709"), settings)
+    assert light is not None and light.hdr == ""
+    cmd = _command(Path("a.mp4"), Path("b.mp4"), (1436, 2554), None)
+    assert "tonemap" not in " ".join(cmd)
+
+
+def test_the_hdr_switch_leaves_light_hdr_footage_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("HDR_TONEMAP", "0")
+    info = info_of(1080, 1920, transfer="arib-std-b67")
+    assert plan_light(tmp_path / "a.mp4", tmp_path / "light.mp4", info, settings) is None
+    heavy = plan_light(tmp_path / "a.mp4", tmp_path / "light.mp4",
+                       info_of(2160, 3840, transfer="arib-std-b67"), settings)
+    assert heavy is not None and heavy.hdr == ""
+
+
+def test_the_hdr_copy_shrinks_first_and_is_tagged_as_ordinary_colour():
+    cmd = _command(Path("a.mp4"), Path("b.mp4"), (1436, 2554), 30, hdr="arib-std-b67")
+    chain = cmd[cmd.index("-vf") + 1]
+    # Уменьшение — до перевода цвета: float на 4K втрое дольше.
+    assert chain.index("scale=1436:2554") < chain.index("tin=arib-std-b67") < chain.index("tonemap=hable")
+    assert chain.endswith("format=yuv420p")
+    assert cmd[cmd.index("-color_trc") + 1] == "bt709"
+
+
 # ------------------------------------------------------------------ сборка
 
 
@@ -114,6 +161,39 @@ def test_a_60_fps_source_is_copied_at_the_reel_rate(tmp_path, small_is_heavy):
     assert round(made[1].fps) == 30
     assert abs(frames_of(made[0]) - 60) <= 1
     assert abs(made[1].duration - 2.0) < 0.05
+
+
+def _hlg_clip(tmp_path: Path) -> Path:
+    """Клип с меткой HLG, как у айфона (картинка та же, метка цвета — HDR)."""
+    plain = clip(tmp_path, size="180x320", seconds=2)
+    hdr = tmp_path / "hlg.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-i", str(plain),
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+         "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+         "-c:a", "copy", str(hdr)],
+        check=True,
+    )
+    return hdr
+
+
+def _has_zscale() -> bool:
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    return " zscale " in out and " tonemap " in out
+
+
+@pytest.mark.skipif(not _has_zscale(), reason="ffmpeg без zscale/tonemap")
+def test_an_hdr_source_comes_out_in_ordinary_colour(tmp_path):
+    src = _hlg_clip(tmp_path)
+    info = probe(src)
+    assert info.is_hdr and info.transfer == "arib-std-b67"
+    made = make_light(src, tmp_path / "light.mp4", info, settings)
+    assert made is not None
+    path, got = made
+    assert not got.is_hdr and got.transfer == "bt709"
+    assert (got.width, got.height) == (180, 320)
+    assert abs(got.duration - info.duration) < 0.05
+    assert audio_md5(path) == audio_md5(src)
 
 
 def test_a_rotated_source_comes_out_upright(tmp_path, small_is_heavy):

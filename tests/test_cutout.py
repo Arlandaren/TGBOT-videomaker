@@ -256,3 +256,44 @@ def test_the_painter_puts_only_the_person_on_the_sheet(clip, tmp_path):
     painter._windows.clear()
     y2, _, _ = painter._in_scene(*video, 30, sheet)
     assert y2[cy, int(edge + 30)] <= 45
+
+
+# ------------------------------------------------------------------ модель для видео (RVM)
+
+
+def test_the_video_model_file_is_the_one_the_cutout_was_tuned_on():
+    assert matte.video_model_ok(), "файл RVM не тот или его нет"
+
+
+def test_the_video_model_sees_every_frame_in_order_with_a_warm_up(clip, tmp_path):
+    """RVM связывает кадры: идёт по каждому, подряд, и смотрит разгон до сцены."""
+    seen: list[int] = []
+
+    def estimator(frames):
+        seen.append(len(frames))
+        return left_half(frames)
+
+    answer = matte.run_cutout(
+        {"video": str(clip), "first": 15, "last": 45, "frame": list(FRAME),
+         "out_dir": str(tmp_path / "m"), "video_model": "rvm.onnx"},
+        estimator=estimator,
+    )
+    assert answer["ok"], answer
+    assert seen == [31 + matte.CUTOUT_WARMUP]
+    names = sorted(p.name for p in (tmp_path / "m").iterdir())
+    assert names == [f"{n:05d}.png" for n in range(15, 46)]
+
+
+def test_the_real_video_model_finds_a_person_shaped_blob(tmp_path):
+    """Настоящий RVM на синтетике: светлая «фигура» на тёмном фоне не ломает
+    расчёт, маска — числа 0..1 нужного размера."""
+    est = matte.make_video_estimator(threads=1)
+    frames = np.zeros((3, 192, 108, 3), np.uint8)
+    frames[:, 40:180, 30:78] = 200
+    got = est(frames)
+    assert got.shape == (3, 192, 108) and float(got.min()) >= 0.0 and float(got.max()) <= 1.0
+
+
+def test_switching_back_to_modnet_is_one_variable(monkeypatch):
+    monkeypatch.setenv("SCENE_MATTE", "modnet")
+    assert not matte.video_model_ok()

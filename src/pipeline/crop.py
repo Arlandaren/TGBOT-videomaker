@@ -646,6 +646,7 @@ def track_attention(
     detector: Detector | None = None,
     find_scene_cuts: bool = True,
     deferred: DeferredCut | None = None,
+    region: tuple[int, int, int, int] | None = None,
 ) -> Track:
     """Кадры → трек лица в пикселях ИСХОДНИКА.
 
@@ -713,6 +714,10 @@ def track_attention(
         idx += 1
         if not ok or frame is None:
             continue
+        if region is not None:
+            # Кадр без чёрных полос (`find_bars`): трек — в координатах картинки.
+            rx, ry, rw, rh = region
+            frame = frame[ry:ry + rh, rx:rx + rw]
 
         frame_no = (idx - 1) * stride
         passed = bisect_right(cut_frames, frame_no)
@@ -1428,6 +1433,10 @@ def project_track(
 # --------------------------------------------------------------------------- ffmpeg
 
 
+# Хвост последней команды: дальше конца любого ролика.
+SENDCMD_TAIL = 86400.0
+
+
 def build_sendcmd(
     times: Sequence[float],
     xs: Sequence[int],
@@ -1446,18 +1455,30 @@ def build_sendcmd(
     первом кадре, чьё время не раньше её начала, а команды теперь покадровые:
     округление к ближайшему ставило бы каждую третью позже её кадра (2/30 с →
     «0.067»), и окно на этих кадрах отставало бы на шаг.
+
+    Интервал команды тянется до начала СЛЕДУЮЩЕЙ команды (у последней — до
+    конца ролика), а не на один кадр: `sendcmd` шлёт команду на первом кадре
+    ВНУТРИ интервала. Кадры для масок и замеров отбираются `select` до кропа
+    (`lazy.LazyVideo.inputs`), и команда в один кадр, чей кадр в отбор не
+    попал, не срабатывала вовсе: маска сцены считалась по прежнему окну, на
+    74×71 px в стороне от видео, — белый силуэт рядом с человеком и дыры в нём
+    на смене фона (ролик Кирилла 11.12.2026). При проходе подряд разницы нет.
     """
 
     def stamp(t: float) -> str:
         return f"{math.floor(max(0.0, t) * 1000 + 1e-6) / 1000:.3f}"
 
-    lines: list[str] = []
+    starts: list[int] = []
     prev: tuple[int, int] | None = None
-    for i, t in enumerate(times):
+    for i in range(len(times)):
         pair = (xs[i], ys[i])
-        if pair == prev:
-            continue
-        end = times[i + 1] if i + 1 < len(times) else t + 1.0
+        if pair != prev:
+            starts.append(i)
+        prev = pair
+    lines: list[str] = []
+    for k, i in enumerate(starts):
+        t = times[i]
+        end = times[starts[k + 1]] if k + 1 < len(starts) else max(t, times[-1]) + SENDCMD_TAIL
         cmds = []
         if not static_x:
             cmds.append(f"{target} x {xs[i]}")
@@ -1642,6 +1663,67 @@ def warn_missing_inputs(
         )
 
 
+# Полосы по краям кадра — запись экрана, леттербокс, видео в рамке. Ряд или
+# столбец считается полосой, если на всех пробах он почти чёрный: ярче
+# BAR_LUMA не бывает ни одного пикселя. Тёмное ночное небо (Y' ≈ 30) — уже
+# картинка, а не полоса. Обрезается только заметное: от BAR_MIN доли стороны.
+BAR_LUMA = 22
+BAR_MIN = 0.04
+BAR_SAMPLES = 12
+
+
+def bars_from_frames(frames: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Прямоугольник картинки без полос по пробам кадра (N, H, W, серые) или
+    None — полос нет. Координаты — в растре проб."""
+    if frames.ndim != 3 or frames.shape[0] == 0:
+        return None
+    peak = frames.max(axis=0)
+    rows = np.where(peak.max(axis=1) > BAR_LUMA)[0]
+    cols = np.where(peak.max(axis=0) > BAR_LUMA)[0]
+    if rows.size == 0 or cols.size == 0:
+        return None  # чёрный ролик целиком — резать нечего
+    h, w = peak.shape
+    y0, y1, x0, x1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    if (h - (y1 - y0)) < h * BAR_MIN and (w - (x1 - x0)) < w * BAR_MIN:
+        return None
+    if (y1 - y0) < h * 0.3 or (x1 - x0) < w * 0.3:
+        return None  # «картинка» с полоску — скорее тёмный ролик, чем рамка
+    return x0, y0, x1 - x0, y1 - y0
+
+
+def find_bars(path: str | Path, info: MediaInfo) -> tuple[int, int, int, int] | None:
+    """Чёрные полосы исходника: `(x, y, w, h)` картинки в пикселях кадра или
+    None. Пробы — BAR_SAMPLES кадров по всему ролику, вдвое уменьшенные."""
+    if info.width <= 0 or info.height <= 0 or info.duration <= 0:
+        return None
+    sw, sh = max(2, info.width // 2), max(2, info.height // 2)
+    rate = BAR_SAMPLES / max(0.5, info.duration)
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-i", str(path), "-an",
+           "-vf", f"fps={rate:.6f},scale={sw}:{sh}:flags=area,format=gray",
+           "-frames:v", str(BAR_SAMPLES), "-f", "rawvideo", "-"]
+    try:
+        raw = subprocess.run(cmd, capture_output=True, timeout=600).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("полосы не искали: %s", e)
+        return None
+    n = len(raw) // (sw * sh)
+    if n == 0:
+        return None
+    box = bars_from_frames(np.frombuffer(raw[: n * sw * sh], np.uint8).reshape(n, sh, sw))
+    if box is None:
+        return None
+    # Растр проб → кадр, с запасом в пиксель внутрь (край пробы размыт
+    # уменьшением) и чётными сторонами — у цветности половинное разрешение.
+    # Край без полосы остаётся краем кадра.
+    x, y, w, h = box
+    kx, ky = info.width / sw, info.height / sh
+    x0 = 0 if x == 0 else (min(info.width - 2, int(math.ceil(x * kx)) + 1) + 1) // 2 * 2
+    y0 = 0 if y == 0 else (min(info.height - 2, int(math.ceil(y * ky)) + 1) + 1) // 2 * 2
+    x1 = info.width if x + w >= sw else max(x0 + 2, int(math.floor((x + w) * kx)) - 1) // 2 * 2
+    y1 = info.height if y + h >= sh else max(y0 + 2, int(math.floor((y + h) * ky)) - 1) // 2 * 2
+    return x0, y0, (x1 - x0) // 2 * 2, (y1 - y0) // 2 * 2
+
+
 def autocrop(
     src: str | Path,
     dst: str | Path,
@@ -1700,6 +1782,15 @@ def autocrop(
             fps=float(deferred.fps), duration=round(deferred.duration, 3),
         )
     info = info or probe(src)
+    # Чёрные полосы (запись экрана, леттербокс): кадрируется картинка без них —
+    # иначе полосы уезжали в ролик, а окно считало их частью кадра. Отложенная
+    # нарезка (`deferred`) кадры уже сняла в своём растре — там полосы не ищем.
+    bars = find_bars(src, info) if deferred is None else None
+    if bars is not None:
+        bx, by, bw, bh = bars
+        log.info("автокроп: чёрные полосы — картинка %dx%d из %dx%d (x=%d, y=%d)",
+                 bw, bh, info.width, info.height, bx, by)
+        info = replace(info, width=bw, height=bh)
     out_w = out_width or cfg.render_width
     out_h = out_height or cfg.render_height
     warn_missing_inputs(preset, framing, cfg)
@@ -1722,7 +1813,7 @@ def autocrop(
     # всем кадрам файла ничего не даст.
     track = track_attention(
         src, info=info, sample_fps=1.0 if frozen else sample_fps, find_scene_cuts=not frozen,
-        deferred=deferred,
+        deferred=deferred, region=bars,
     )
     # Двое в кадре — одно решение на весь ролик: окно вмещает всех и не меняется
     # ни на резах, ни по доле лица (`plan_group`). Дальше флаг едет в трек, и
@@ -1772,7 +1863,8 @@ def autocrop(
     vf = build_crop_filter(
         segments, frame_w=info.width, frame_h=info.height,
         out_w=out_w, out_h=out_h, grade=grade, cmd_file=cmd_file,
-        source="[0:v]" if deferred is None else "[vcut]",
+        source=("[0:v]" if deferred is None else "[vcut]")
+        + (f"crop={bars[2]}:{bars[3]}:{bars[0]}:{bars[1]}," if bars else ""),
     )
     if track_out is not None:
         # Сетка трека — частота ГОТОВОГО ролика, а не этого файла: после кропа

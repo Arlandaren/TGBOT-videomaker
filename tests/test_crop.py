@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1534,6 +1535,48 @@ def test_sendcmd_never_starts_a_command_after_its_frame():
             assert start > times[i - 1]  # и не раньше предыдущего кадра
 
 
+def test_sendcmd_holds_each_window_until_the_next_command():
+    """Окно держится до следующей команды: кадр, отобранный посреди, его видит.
+
+    Ролик Кирилла 11.12.2026: окно прыгнуло на 8.066 с одной командой в кадр, а
+    маску смены фона считали с 8.7 с, отбирая кадры до кропа, — команда не
+    сработала, и маска легла мимо человека.
+    """
+    script = build_sendcmd([0.0, 1 / 30, 2 / 30, 3 / 30], [10, 10, 40, 40], [0, 0, 5, 5])
+    lines = script.strip().splitlines()
+    assert len(lines) == 2
+    first, second = (line.split(" ")[0].split("-") for line in lines)
+    assert float(first[1]) == float(second[0]) == pytest.approx(0.066, abs=1e-3)
+    assert float(second[1]) > 1000.0
+
+
+def test_a_selected_frame_after_a_window_jump_is_cut_with_the_new_window(tmp_path):
+    """Настоящий ffmpeg: `select` до кропа, как у масок, и прыжок окна раньше отбора."""
+    import numpy as np
+
+    src = tmp_path / "grad.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-f", "lavfi",
+         "-i", "nullsrc=size=200x100:rate=30:duration=2,geq=lum='X':cb=128:cr=128",
+         "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", str(src)],
+        check=True,
+    )
+    times = [i / 30 for i in range(60)]
+    xs = [0] * 30 + [100] * 30  # на 1 с окно уезжает вправо
+    cmd_file = tmp_path / "c.sendcmd"
+    cmd_file.write_text(build_sendcmd(times, xs, [0] * 60, static_y=True, target="crop@c0"))
+    graph = (f"select='between(n\\,45\\,46)',sendcmd=f='{cmd_file}',"
+             "crop@c0=w=100:h=100:x=0:y=0:exact=1")
+    raw = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-v", "error", "-i", str(src), "-vf", graph,
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    frame = np.frombuffer(raw[: 100 * 100], np.uint8).reshape(100, 100)
+    # Правая половина градиента (x ≥ 100): яркость слева в кадре — около 100.
+    assert frame[:, 0].mean() > 80, frame[:, 0].mean()
+
+
 # ------------------------------------------------------------------ граф ffmpeg
 
 
@@ -2086,3 +2129,61 @@ def test_ffmpeg_survives_the_fitted_window(tmp_path):
     info = probe(out)
     assert (info.width, info.height) == (1080, 1920)
     assert info.duration == pytest.approx(1.0, abs=0.2)
+
+
+# ------------------------------------------------------------------ чёрные полосы
+
+
+def test_bars_are_found_only_where_every_sample_is_black():
+    import numpy as np
+
+    from src.pipeline.crop import bars_from_frames
+
+    frames = np.zeros((4, 200, 100), np.uint8)
+    frames[:, 40:160, :] = 30  # картинка — тёмная, как ночное небо, но не чёрная
+    frames[2, 40:160, 10] = 200
+    assert bars_from_frames(frames) == (0, 40, 100, 120)
+
+
+def test_a_dark_frame_without_bars_is_left_alone():
+    import numpy as np
+
+    from src.pipeline.crop import bars_from_frames
+
+    frames = np.full((3, 200, 100), 30, np.uint8)
+    frames[0, :3, :] = 0  # тонкая кромка — меньше 4 % стороны
+    assert bars_from_frames(frames) is None
+    assert bars_from_frames(np.zeros((3, 200, 100), np.uint8)) is None
+
+
+def test_a_letterboxed_screen_recording_is_cropped_without_its_bars(tmp_path):
+    """Запись экрана с полосами сверху и снизу: в ролик полосы не попадают."""
+    import subprocess
+
+    import numpy as np
+
+    from src.pipeline.crop import autocrop, find_bars
+    from src.pipeline.probe import probe
+
+    src = tmp_path / "letterbox.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i",
+         "testsrc2=s=360x400:r=30:d=2", "-vf", "pad=360:640:0:120:black",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)],
+        check=True, timeout=120,
+    )
+    info = probe(src)
+    box = find_bars(src, info)
+    assert box is not None
+    x, y, w, h = box
+    assert x == 0 and w == 360
+    assert 120 <= y <= 124 and 396 <= h <= 400
+    out = autocrop(src, tmp_path / "v.mp4", out_width=360, out_height=640, preset="pulse",
+                   framing=[], work_dir=tmp_path)
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", "-i", str(out), "-frames:v", "1",
+         "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True, timeout=60,
+    ).stdout
+    frame = np.frombuffer(raw, np.uint8).reshape(640, 360)
+    assert frame[:20].mean() > 40 and frame[-20:].mean() > 40, "полосы уехали в ролик"

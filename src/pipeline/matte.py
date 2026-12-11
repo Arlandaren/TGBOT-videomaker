@@ -57,6 +57,13 @@ MODELS_DIR = Path(__file__).resolve().parents[2] / "assets" / "models"
 MODEL = MODELS_DIR / "modnet_photographic_portrait_matting.onnx"
 # Файл, под который подобраны пороги `behind`. Другой файл — другие маски.
 MODEL_SHA256 = "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9"
+# Вырез говорящего в сцене — моделью для ВИДЕО RVM (Robust Video Matting,
+# MobileNetV3): она помнит прошлые кадры, поэтому край не дрожит, а быстро
+# движущаяся рука с деньгами не становится полупрозрачной, как у MODNet между
+# опорными кадрами (сравнение на ролике Кирилла 11.12.2026). Лицензия GPL-3:
+# модель работает на своём сервере и никому не раздаётся.
+VIDEO_MODEL = MODELS_DIR / "rvm_mobilenetv3_fp32.onnx"
+VIDEO_MODEL_SHA256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 # Растр модели, ширина и высота: стороны кратны 32, пропорция — кадр 9:16.
 # Замер на сервере (3 ядра): 0.25 с на кадр и 290 МБ; край по волосам при этом
 # неотличим от растра 576×1024, который вдвое медленнее.
@@ -187,6 +194,39 @@ def make_estimator(model: str | Path = MODEL, *, threads: int = 3) -> Estimator:
         for i, frame in enumerate(frames):
             x = ((frame.astype(np.float32) / 255.0 - 0.5) / 0.5).transpose(2, 0, 1)[None]
             out[i] = session.run(None, {name: x})[0][0, 0]
+        return np.clip(out, 0.0, 1.0)
+
+    return estimate
+
+
+def make_video_estimator(
+    model: str | Path = VIDEO_MODEL, *, threads: int = 3, ratio: float = 0.5,
+) -> Estimator:
+    """RVM как функция «кадры подряд → маски человека» (`[n, h, w]`, 0..1).
+
+    Кадры обязаны идти подряд: модель несёт состояние от кадра к кадру. `ratio`
+    — во сколько раз сеть уменьшает кадр для основной части; край она
+    уточняет на полном кадре сама.
+    """
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = max(1, threads)
+    options.inter_op_num_threads = 1
+    options.enable_cpu_mem_arena = False
+    session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+    scale = np.array([ratio], np.float32)
+
+    def estimate(frames: np.ndarray) -> np.ndarray:
+        out = np.empty(frames.shape[:3], dtype=np.float32)
+        state = [np.zeros((1, 1, 1, 1), np.float32)] * 4
+        for i, frame in enumerate(frames):
+            x = (frame.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
+            _fgr, pha, *state = session.run(None, {
+                "src": x, "r1i": state[0], "r2i": state[1], "r3i": state[2], "r4i": state[3],
+                "downsample_ratio": scale,
+            })
+            out[i] = pha[0, 0]
         return np.clip(out, 0.0, 1.0)
 
     return estimate
@@ -735,6 +775,11 @@ CUTOUT_STEP = 2
 # против 1.14 с на полном растре — сцена 3.7 с (112 кадров) стоит 48 с вместо
 # 80, из них 12 с — кадры из ленивого видео.
 CUTOUT_SIZE = (256, 448)
+# Растр RVM: каждый кадр, без пропусков — модель связывает кадры между собой.
+# Перед сценой модель смотрит `CUTOUT_WARMUP` кадров вхолостую: на первых
+# кадрах её память ещё пуста, и маска на входе в сцену была бы хуже.
+CUTOUT_VIDEO_SIZE = (432, 768)
+CUTOUT_WARMUP = 12
 # Человек обязан занимать заметную часть кадра, но не весь кадр: иначе модель
 # ошиблась, и «вырез» оказался бы пустым листом или тем же окном.
 CUTOUT_PERSON = (0.06, 0.92)
@@ -768,6 +813,18 @@ def cutout_enabled() -> bool:
     import os
 
     return os.environ.get("SCENE_CUTOUT", "1").strip() not in ("0", "false", "no", "off")
+
+
+def video_model_ok(model: Path = VIDEO_MODEL) -> bool:
+    """RVM на месте и не выключен (`SCENE_MATTE=modnet` — прежняя модель)."""
+    import os
+
+    if os.environ.get("SCENE_MATTE", "rvm").strip().lower() == "modnet":
+        return False
+    try:
+        return hashlib.sha256(model.read_bytes()).hexdigest() == VIDEO_MODEL_SHA256
+    except OSError:
+        return False
 
 
 def _edge(matte: np.ndarray) -> np.ndarray:
@@ -810,20 +867,28 @@ def run_cutout(request: dict[str, Any], *, estimator: Estimator | None = None) -
         shutil.rmtree(out_dir, ignore_errors=True)
         return {"ok": False, "reason": reason, "seconds": round(time.perf_counter() - t0, 2)}
 
-    size = tuple(request.get("size") or CUTOUT_SIZE)
+    video_model = request.get("video_model")
+    # RVM: каждый кадр подряд и разгон перед сценой (`CUTOUT_WARMUP`).
+    warm = min(first, CUTOUT_WARMUP) if video_model else 0
+    if video_model:
+        step = 1
+    size = tuple(request.get("size") or (CUTOUT_VIDEO_SIZE if video_model else CUTOUT_SIZE))
     frames = decode_span(
-        request["video"], first, last, (int(size[0]), int(size[1])),
+        request["video"], first - warm, last, (int(size[0]), int(size[1])),
         threads=int(request.get("ffmpeg_threads", 0)), timeout=CUTOUT_DECODE_S,
     )
     count = last - first + 1
-    if len(frames) < count:
-        return refuse(f"видео кончилось раньше сцены: {len(frames)} кадров из {count}")
+    if len(frames) < count + warm:
+        return refuse(f"видео кончилось раньше сцены: {len(frames) - warm} кадров из {count}")
     t_decoded = time.perf_counter()
 
-    estimate = estimator or make_estimator(
-        request.get("model") or MODEL, threads=int(request.get("threads", 3))
-    )
-    keys = [_edge(m) for m in estimate(frames[::step])]
+    if estimator is None:
+        threads = int(request.get("threads", 3))
+        estimator = (
+            make_video_estimator(video_model, threads=threads) if video_model
+            else make_estimator(request.get("model") or MODEL, threads=threads)
+        )
+    keys = [_edge(m) for m in estimator(frames[::step])[warm:]]
     del frames
     t_model = time.perf_counter()
     shares = sorted(float(m.mean()) for m in keys)
@@ -1014,6 +1079,8 @@ def _cut_out(
     total = max(1, round(float(plan.duration) * fps))
     done = 0
     left = CUTOUT_BUDGET_S
+    # Модель для видео — если файл на месте; иначе прежний MODNet через кадр.
+    video_model = str(VIDEO_MODEL) if video_model_ok() else None
     group = _group_shot(work)
     for index, scene in scenes:
         first = max(0, int(float(scene["start"]) * fps + 0.5))
@@ -1043,7 +1110,8 @@ def _cut_out(
             log.info("вырез спикера: сцена %d не помещается в срок — остаётся окно", index)
             continue
         timeout = min(
-            left, CUTOUT_START_S + CUTOUT_DECODE_S + CUTOUT_FRAME_S * count / CUTOUT_STEP
+            left, CUTOUT_START_S + CUTOUT_DECODE_S
+            + CUTOUT_FRAME_S * (count + CUTOUT_WARMUP if video_model else count / CUTOUT_STEP)
         )
         out_dir = work / f"matte-scene-{index}"
         request = {
@@ -1051,7 +1119,8 @@ def _cut_out(
             "video": str(video),
             "first": first,
             "last": last,
-            "step": CUTOUT_STEP,
+            "step": 1 if video_model else CUTOUT_STEP,
+            "video_model": video_model,
             "frame": [int(plan.width), int(plan.height)],
             "out_dir": str(out_dir),
             "threads": cfg.matte_threads,

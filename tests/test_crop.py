@@ -1808,8 +1808,10 @@ def test_autocrop_branches_survive_with_sendcmd(tmp_path):
     # горизонтали: первое даёт разные окна у wide и tight, второе — движение окна,
     # ради которого и существует sendcmd.
     src = tmp_path / "pan.mp4"
+    # Поле — тёмно-серое, как у фикстуры: чёрное поле вокруг ролика — это рамка,
+    # и `find_bars` честно срезал бы его до кропа (окна обоих кусков совпали бы).
     ffmpeg([
-        "-f", "lavfi", "-i", "color=c=black:s=1620x2160:r=30",
+        "-f", "lavfi", "-i", "color=c=0x101418:s=1620x2160:r=30",
         "-t", "4", "-i", str(REFERENCE_CLIP),
         "-filter_complex",
         "[1:v]scale=-2:900[f];[0:v][f]overlay=x='(W-w)/2+300*sin(2*PI*t/4)':y=(H-h)/2",
@@ -2143,6 +2145,17 @@ def test_bars_are_found_only_where_every_sample_is_black():
     frames[:, 40:160, :] = 30  # картинка — тёмная, как ночное небо, но не чёрная
     frames[2, 40:160, 10] = 200
     assert bars_from_frames(frames) == (0, 40, 100, 120)
+
+
+def test_a_flat_dark_grey_border_is_picture_not_a_bar():
+    """Ровный тёмно-серый край (фон фикстуры 0x101418 → 20) — картинка."""
+    import numpy as np
+
+    from src.pipeline.crop import bars_from_frames
+
+    frames = np.full((3, 200, 100), 20, np.uint8)
+    frames[:, 60:140, 30:70] = 180
+    assert bars_from_frames(frames) is None
 
 
 def test_a_dark_frame_without_bars_is_left_alone():

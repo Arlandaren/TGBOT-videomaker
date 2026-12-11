@@ -94,6 +94,17 @@ VISUALS_TIER = "smart"
 
 LEXICON_PATH = Path(__file__).with_name("visuals_lexicon.json")
 
+# Раскладки, которых в новых роликах нет. `paper` — белый лист в клетку на весь
+# кадр: Кирилл 11.12.2026 принял его за баг («на весь экран фон какой-то белый
+# появляется… не понимаю вообще, зачем она, её нужно убрать»). Из типа листа он
+# не уходит — старые ролики с ним обязаны пересобираться, — но модели его не
+# предлагают, а пришедший из ответа снимается.
+RETIRED_LAYOUTS = frozenset({"paper"})
+
+
+def planned_layouts() -> list[str]:
+    return [v for v in _values(SceneLayout) if v not in RETIRED_LAYOUTS]
+
 
 # --------------------------------------------------------------------------- схема ответа
 
@@ -242,7 +253,7 @@ def build_schema(stickers: Sequence[str]) -> dict[str, Any]:
                     "additionalProperties": False,
                     "required": ["layout", "word_from", "word_to"],
                     "properties": {
-                        "layout": {"type": "string", "enum": _values(SceneLayout)},
+                        "layout": {"type": "string", "enum": planned_layouts()},
                         "word_from": {
                             "type": "integer",
                             "description": "Сцена начинается на начале этого слова.",
@@ -1289,6 +1300,9 @@ def visuals_from_answer(data: Mapping[str, Any]) -> Visuals:
 
     scenes: list[Scene] = []
     for raw in data.get("scenes") or []:
+        if isinstance(raw, dict) and raw.get("layout") in RETIRED_LAYOUTS:
+            log.info("графика: раскладки %r в новых роликах нет — сцена снята", raw.get("layout"))
+            continue
         try:
             items = [
                 SceneItem(

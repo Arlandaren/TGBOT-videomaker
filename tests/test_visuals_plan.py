@@ -60,6 +60,7 @@ from src.pipeline.visuals import (
     ADJ_ENDINGS,
     LEXICON_PATH,
     NOUN_ENDINGS,
+    RETIRED_LAYOUTS,
     VISUALS_PROMPT,
     VISUALS_SCHEMA,
     VISUALS_TIER,
@@ -950,7 +951,8 @@ def test_schema_enums_come_from_the_sheet_types_and_the_sticker_set():
     assert overlay["style"]["enum"] == list(get_args(ChipStyle))
     assert overlay["slot"]["enum"] == list(get_args(Slot))
     assert overlay["glyph"]["enum"] == [*get_args(DecorGlyph), None]
-    assert one_scene["layout"]["enum"] == list(get_args(SceneLayout))
+    # Снятая раскладка (`RETIRED_LAYOUTS`) в типе листа есть, а модели не предлагается.
+    assert one_scene["layout"]["enum"] == [v for v in get_args(SceneLayout) if v not in RETIRED_LAYOUTS]
     assert item["kind"]["enum"] == list(get_args(SceneItemKind))
     index_file = ROOT / "assets" / "stickers" / "index.json"
     index_keys = list(json.loads(index_file.read_text(encoding="utf-8"))["stickers"])
@@ -970,6 +972,9 @@ def test_prompt_file_parses_and_names_every_enum_value():
     assert "<!-- system -->" not in prompt.system
     for literal in (OverlayKind, ChipStyle, DecorGlyph, Slot, SceneLayout, SceneItemKind):
         for value in get_args(literal):
+            if value in RETIRED_LAYOUTS:
+                assert f"`{value}`" not in prompt.system, f"промпт предлагает снятое {value!r}"
+                continue
             assert f"`{value}`" in prompt.system, f"промпт не называет значение {value!r}"
 
 
@@ -1459,3 +1464,25 @@ async def test_the_result_always_passes_the_rules_whatever_the_model_says():
         got = await plan_visuals(edl, llm=client_with(answer, answer), cfg=flag())
         assert validate_visuals(edl, got) == []
         assert sanitize_visuals(got, edl) == got
+
+
+def _layout_enum(schema: Any) -> list[str]:
+    scenes = schema["properties"]["scenes"]["items"]["properties"]["layout"]
+    return list(scenes["enum"])
+
+
+def test_the_white_paper_sheet_is_neither_offered_nor_taken():
+    """Кирилл 11.12.2026: белый лист в клетку на весь кадр выглядит как баг.
+
+    Модели раскладка не предлагается, а пришедшая всё равно сцена снимается;
+    остальные раскладки — как были.
+    """
+    assert "paper" not in _layout_enum(VISUALS_SCHEMA)
+    assert {"card_top", "phone", "backdrop"} <= set(_layout_enum(VISUALS_SCHEMA))
+    answer = good_answer()
+    answer["scenes"].append(
+        {"layout": "paper", "word_from": 20, "word_to": 27, "heading": "Расчёт",
+         "items": [{"kind": "chip", "word_idx": 21, "text": "18%"}]}
+    )
+    sheet = visuals_from_answer(answer)
+    assert [s.layout for s in sheet.scenes] == ["card_top"]

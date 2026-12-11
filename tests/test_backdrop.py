@@ -33,7 +33,7 @@ def test_the_models_answer_keeps_the_description_and_drops_the_items():
     sheet = planner.visuals_from_answer({"overlays": [], "scenes": [
         {"layout": "backdrop", "word_from": 8, "word_to": 14, "heading": "Будущий интерьер",
          "backdrop": "  modern barbershop interior  ", "items": [{"kind": "chip", "word_idx": 9, "text": "100"}]},
-        {"layout": "paper", "word_from": 20, "word_to": 28, "backdrop": "a beach", "items": []},
+        {"layout": "phone", "word_from": 20, "word_to": 28, "backdrop": "a beach", "items": []},
     ]})
     first, second = sheet.scenes
     assert first.backdrop == "modern barbershop interior" and first.items == [] and first.heading == "Будущий интерьер"

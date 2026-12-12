@@ -204,6 +204,24 @@ async def test_a_version_of_a_version_keeps_the_original_root(stand):
     assert str(log.created[0]["root_id"]) == ROOT_ID
 
 
+async def test_a_name_fixed_in_an_earlier_version_reaches_the_chips_of_the_next_one(stand):
+    """Кирилл 13.12.2026: в версии исправил «CJ» на «SJ», а плашка осталась «CJ»."""
+    from src.core.overlay_models import Overlay, Visuals
+
+    client, log = stand
+    original = base_edl()
+    original.words[1].text = "CJ"
+    original.visuals = Visuals(overlays=[Overlay(kind="chip", word_idx=4, text="МАГАЗИН CJ")])
+    version = original.model_copy(deep=True)
+    version.words[1].text = "SJ"
+    log.jobs[ROOT_ID] = done_job(id=uuid.UUID(ROOT_ID), edl=json.loads(original.model_dump_json()))
+    log.jobs[JOB_ID] = done_job(root_id=uuid.UUID(ROOT_ID), version=2, edl=json.loads(version.model_dump_json()))
+    r = await client.post(f"/api/jobs/{JOB_ID}/edit", json={"edits": {"scenes": {"2": {"size": "l"}}}},
+                          headers=auth())
+    assert r.status == 200
+    assert log.created[0]["edl"]["visuals"]["overlays"][0]["text"] == "МАГАЗИН SJ"
+
+
 async def test_changing_only_the_style_is_a_version_too(stand):
     client, log = stand
     r = await client.post(f"/api/jobs/{JOB_ID}/edit", json={"edits": {}, "preset": "bold"}, headers=auth())

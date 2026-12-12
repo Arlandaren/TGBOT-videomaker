@@ -27,6 +27,16 @@
   выключенной галочкой «Субтитры» и после стёртого текста сцены. Без них
   редактор такого ролика был пуст (04.12.2026), а в скрытой сцене можно всё то
   же: вырезать слова, поставить фото, показать или написать текст.
+* Исправленное слово расходится по ролику (`_spread_fixes`). Кирилл
+  13.12.2026: «вместо C S добавил… здесь поменял, а там сверху не поменял» —
+  плашка доски «Магазин CJ» осталась с ослышкой. Замена «было → стало» из
+  текста сцены ложится целым словом в плашки, заголовки, пункты сцен и
+  заголовок ролика и в то же слово в других сценах. Расходятся только
+  названия — слово с латиницей или цифрами, слово, которое во всей речи пишется
+  с большой буквы: переписанная фраза («CJ на третьем» → «SJ 3 этаж») иначе
+  дала бы «на → 3» во всех плашках. Исправления прошлых версий тоже
+  расходятся: слова сверяются с исходным роликом (`origin`), номера слов в
+  версиях те же.
 * «Оформление» (`drop_layouts`) убирает смену раскладки кадра — смену фона,
   доску, лист, рамку телефона (`edl.visuals.scenes`) — вместе с её
   содержимым: на эти секунды остаётся обычный кадр. Кирилл 11.12.2026: «белый
@@ -41,6 +51,8 @@
 
 from __future__ import annotations
 
+import re
+from difflib import SequenceMatcher
 from typing import Any
 
 from src.core.edl import (
@@ -56,6 +68,7 @@ from src.core.edl import (
     CaptionWord,
     Cut,
     Timeline,
+    Word,
     list_runs,
 )
 
@@ -258,6 +271,84 @@ def _spread(count: int, slots: int) -> list[int]:
     return sorted({round(i * (slots - 1) / (count - 1)) for i in range(count)})
 
 
+_EDGE = re.compile(r"^[^\w]+|[^\w]+$")
+
+
+def _core(token: str) -> str:
+    """Слово без знаков по краям: «CJ,» → «CJ»."""
+    return _EDGE.sub("", token)
+
+
+def _fixes(old: list[str], new: list[str]) -> list[tuple[str, str]]:
+    """Какие слова человек исправил: пары «было → стало» без знаков по краям.
+
+    Слова сопоставляются выравниванием, а не по номеру: вставленное или
+    стёртое слово не должно превращать всё после него в «исправления».
+    Исправление — только замена слово в слово, а не дописанная фраза.
+    """
+    a = [_core(t).lower() for t in old]
+    b = [_core(t).lower() for t in new]
+    out: list[tuple[str, str]] = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "replace" and i2 - i1 == j2 - j1:
+            for x, y in zip(old[i1:i2], new[j1:j2]):
+                was, now = _core(x), _core(y)
+                if was and now and was.lower() != now.lower():
+                    out.append((was, now))
+    return out
+
+
+def _cased(sample: str, word: str) -> str:
+    """`word` в регистре `sample`: на плашке капсом — капсом."""
+    letters = [c for c in sample if c.isalpha()]
+    if len(letters) > 1 and all(c.isupper() for c in letters):
+        return word.upper()
+    if letters and sample[0].isupper():
+        return word[:1].upper() + word[1:]
+    return word
+
+
+def _swap(text: str, was: str, now: str) -> str:
+    """Заменить слово `was` целым словом, без учёта регистра, в регистре места."""
+    pattern = re.compile(rf"(?<!\w){re.escape(was)}(?!\w)", re.IGNORECASE)
+    return pattern.sub(lambda m: _cased(m.group(0), now), text)
+
+
+def _name_like(word: str, everywhere: list[str]) -> bool:
+    """Название, а не обычное слово: латиница или цифры (бренд, «SJ», «2+1»),
+    либо слово, которое во всей речи пишется с большой буквы (имя)."""
+    if re.search(r"[A-Za-z0-9]", word):
+        return True
+    return bool(everywhere) and all(w[:1].isupper() for w in everywhere)
+
+
+def _spread_fixes(new: EDL, fixes: list[tuple[str, str]], edited: set[int], *, title_typed: bool) -> None:
+    """Разнести исправленные названия по надписям ролика и по другим сценам."""
+    if not fixes:
+        return
+    by_key: dict[str, list[str]] = {}
+    for w in new.words:
+        by_key.setdefault(_core(w.text).lower(), []).append(_core(w.text))
+    for was, now in dict.fromkeys(fixes):
+        if not (_name_like(was, by_key.get(was.lower(), [])) or re.search(r"[A-Za-z0-9]", now)):
+            continue
+        if new.visuals is not None:
+            for o in new.visuals.overlays:
+                if o.text:
+                    o.text = _swap(o.text, was, now)
+            for sc in new.visuals.scenes:
+                if sc.heading:
+                    sc.heading = _swap(sc.heading, was, now)
+                for item in sc.items:
+                    if item.text:
+                        item.text = _swap(item.text, was, now)
+        if new.title and not title_typed:
+            new.title = _swap(new.title, was, now)
+        for w in new.words:
+            if w.idx not in edited and _core(w.text).lower() == was.lower():
+                w.text = _swap(w.text, was, now)
+
+
 def _carve(cuts: list[Cut], holes: list[tuple[float, float]]) -> list[Cut]:
     """Вырезать отрезки из оставленных кусков: кусок делится на «до» и «после»."""
     out: list[Cut] = []
@@ -285,10 +376,16 @@ def _carve(cuts: list[Cut], holes: list[tuple[float, float]]) -> list[Cut]:
     return out
 
 
-def apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[EDL, bool]:
-    """Правки → лист; любой мусор во входе — `EditError("edit_bad")`, а не 500."""
+def apply_edits(
+    edl: EDL, edits: dict[str, Any], *, apply_cuts: bool, origin: list[Word] | None = None,
+) -> tuple[EDL, bool]:
+    """Правки → лист; любой мусор во входе — `EditError("edit_bad")`, а не 500.
+
+    `origin` — слова исходного ролика (у версии): по ним видно, какие слова
+    человек исправил в прошлых версиях.
+    """
     try:
-        return _apply_edits(edl, edits, apply_cuts=apply_cuts)
+        return _apply_edits(edl, edits, apply_cuts=apply_cuts, origin=origin)
     except EditError:
         raise
     except (TypeError, ValueError, KeyError, AttributeError) as e:
@@ -334,7 +431,9 @@ def _trims(raw: Any, duration: float) -> list[tuple[float, float]]:
     return merged
 
 
-def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[EDL, bool]:
+def _apply_edits(
+    edl: EDL, edits: dict[str, Any], *, apply_cuts: bool, origin: list[Word] | None = None,
+) -> tuple[EDL, bool]:
     """Правки редактора → новый лист. Исходный лист не меняется.
 
     `edits`: `{"scenes": {"<i>": {"text"?, "cut"?, "position"?, "size"?,
@@ -377,6 +476,16 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
             trimmed.add(word.idx)
     dropped: set[int] = set()
     custom: list[Broll] = []
+    # Исправленные человеком слова — разойдутся по надписям (`_spread_fixes`):
+    # и в прошлых версиях (сверка с исходным роликом), и в этой правке.
+    fixes: list[tuple[str, str]] = []
+    edited: set[int] = set()
+    for old in origin or []:
+        now = by_idx.get(old.idx)
+        if now is not None and " " not in now.text.strip() and " " not in old.text.strip():
+            was, fixed = _core(old.text), _core(now.text)
+            if was and fixed and was.lower() != fixed.lower():
+                fixes.append((was, fixed))
     ghosts = {f"w{group[0]}": group for group in _ghosts(new, tl)}
     # Скрытые сцены, которым человек дал текст: встанут в лист блоками.
     born: list[CaptionBlock] = []
@@ -413,6 +522,8 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
             if not tokens:
                 left = []
             elif live:
+                fixes += _fixes([by_idx[cw.word_idx].text for cw in live], tokens)
+                edited |= {cw.word_idx for cw in block.words}
                 take = _spread(len(tokens), len(live))
                 slots = [live[k] for k in take]
                 texts = tokens[: len(slots) - 1] + [" ".join(tokens[len(slots) - 1 :])]
@@ -466,6 +577,7 @@ def _apply_edits(edl: EDL, edits: dict[str, Any], *, apply_cuts: bool) -> tuple[
     if "title" in edits and edits["title"] is not None:
         title = " ".join(_tokens(edits["title"], MAX_TITLE))
         new.title = title or None
+    _spread_fixes(new, fixes, edited, title_typed=edits.get("title") is not None)
 
     drop = edits.get("drop_layouts")
     if drop:

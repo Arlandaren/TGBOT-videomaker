@@ -522,3 +522,57 @@ def test_muted_music_is_not_mixed_and_is_remembered(tmp_path):
     finally:
         ap._audio_duration = real
     assert got is not None and got[1] == Music(source="reel", track="reel", gain_db=4.0, duck_db=got[1].duck_db)
+
+
+# ------------------------------------------------------------------ исправленное слово расходится
+#
+# Кирилл 13.12.2026: «вместо C S добавил… здесь поменял, а там сверху не
+# поменял» — плашка доски «Магазин CJ» осталась с ослышкой.
+
+
+def _shop(**kw):
+    from src.core.edl import Word
+    from src.core.overlay_models import Overlay, Scene, SceneItem, Visuals
+
+    texts = ["Магазин", "CJ", "третий", "этаж.", "Это", "CJ,", "это", "круто.", "Пока."]
+    ws = [Word(idx=i, text=t, start=i * 0.5, end=i * 0.5 + 0.4) for i, t in enumerate(texts)]
+    return edl9(words=ws, visuals=Visuals(
+        overlays=[Overlay(kind="chip", word_idx=7, text="это круто")],
+        scenes=[Scene(layout="card_top", word_from=0, word_to=3, heading="Где взяли CJ",
+                      items=[SceneItem(kind="chip", word_idx=1, text="МАГАЗИН CJ"),
+                             SceneItem(kind="chip", word_idx=3, text="Третий этаж")])],
+    ), **kw)
+
+
+def test_a_corrected_name_reaches_the_board_chips_and_the_other_scenes():
+    new, _ = apply_edits(_shop(), {"scenes": {"0": {"text": "Магазин SJ третий"}}}, apply_cuts=True)
+    scene = new.visuals.scenes[0]
+    assert [i.text for i in scene.items] == ["МАГАЗИН SJ", "Третий этаж"]
+    assert scene.heading == "Где взяли SJ"
+    # То же название в другой сцене — тоже, со своим знаком после.
+    assert new.words[5].text == "SJ,"
+
+
+def test_a_rewritten_phrase_does_not_spread_ordinary_words():
+    """«это → вот» в одной сцене — не повод менять «это» в плашках и в речи."""
+    new, _ = apply_edits(_shop(), {"scenes": {"1": {"text": "Вот CJ, это"}}}, apply_cuts=True)
+    assert new.visuals.overlays[0].text == "это круто"
+    assert new.words[6].text == "это"
+
+
+def test_a_fix_made_in_an_earlier_version_reaches_the_chips_on_the_next_build():
+    """У Кирилла «SJ» уже исправлено в версии 3 — плашка исправится на следующей сборке."""
+    origin = [w.model_copy() for w in _shop().words]
+    fixed = _shop()
+    fixed.words[1].text = "SJ"
+    new, _ = apply_edits(fixed, {"scenes": {"2": {"size": "l"}}}, apply_cuts=True, origin=origin)
+    assert new.visuals.scenes[0].items[0].text == "МАГАЗИН SJ"
+    assert new.words[5].text == "SJ,"
+
+
+def test_casing_follows_the_place_it_lands_in():
+    from src.core.edit import _swap
+
+    assert _swap("МАГАЗИН CJ", "cj", "Sj") == "МАГАЗИН SJ"
+    assert _swap("магазин cj рядом", "CJ", "SJ") == "магазин SJ рядом"
+    assert _swap("CJX и CJ", "CJ", "SJ") == "CJX и SJ"

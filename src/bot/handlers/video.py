@@ -216,6 +216,11 @@ async def on_video(message: Message, bot: Bot) -> None:
     if understood is not None:
         # Отдельным сообщением: следующее бот переписывает ходом монтажа.
         await message.answer(wish_reply(understood, lang))
+    if message.video is not None:
+        # «Как видео» Telegram пережимает на телефоне ещё до отправки (у файла —
+        # нет). Кирилл 13.12.2026: «у Брендли написано: отправьте видеофайлы,
+        # чтобы качество оставалось». Отдельным сообщением, как и выше.
+        await message.answer(t("video.send_as_file", lang))
     status = await message.answer(t("video.accepted", lang))
     await repo.update_job(job.id, status_message_id=status.message_id)
 
@@ -289,8 +294,9 @@ async def send_result(bot: Bot, chat_id: int, job) -> None:
         return
     dst = Path(settings.work_dir) / f"resend-{job.id}.mp4"
     try:
-        await storage.download(job.result_key, dst)
-        await _send_video(bot, chat_id, job, dst, job.preset, await _lang_for_job(str(job.id)))
+        squeezed = await _fetch_for_chat(job.result_key, dst)
+        await _send_video(bot, chat_id, job, dst, job.preset, await _lang_for_job(str(job.id)),
+                          squeezed=squeezed)
         await repo.mark_delivered(job.id)
     finally:
         dst.unlink(missing_ok=True)
@@ -403,6 +409,20 @@ async def _safe_edit(bot: Bot, chat_id: int, message_id: int, text: str) -> None
         await bot.edit_message_text(text=text, chat_id=chat_id, message_id=message_id)
 
 
+async def _fetch_for_chat(key: str, dst: Path) -> bool:
+    """Скачать то, что уйдёт в чат: копию под предел чата, если воркер её
+    сделал (`fit.chat_key`), иначе сам мастер. True — в чат идёт копия."""
+    chat = fit.chat_key(key)
+    try:
+        if await storage.exists(chat):
+            await storage.download(chat, dst)
+            return True
+    except Exception as e:  # noqa: BLE001 — копии нет или не скачалась: отдаём мастер
+        log.warning("копия для чата %s не скачалась (%s) — беру мастер", chat, e)
+    await storage.download(key, dst)
+    return False
+
+
 async def _send_video(
     bot: Bot,
     chat_id: int,
@@ -413,14 +433,20 @@ async def _send_video(
     *,
     caption: str | None = None,
     filename: str = "reel.mp4",
+    squeezed: bool = False,
 ) -> None:
     """Отдать ролик в чат: сначала размер, потом заливка.
 
-    Облачный Bot API берёт от бота до 50 МБ. Рендер укладывает ролик в предел
-    сам, но файлы, собранные до этого, бывают крупнее — такому делаем ужатую
-    копию (`fit.for_chat`), иначе он не уйдёт ни с какой попытки.
+    Облачный Bot API берёт от бота до 50 МБ. Мастер длинного ролика больше —
+    воркер кладёт рядом ужатую копию (`squeezed`), а файлам без неё делаем
+    копию здесь (`fit.for_chat`), иначе он не уйдёт ни с какой попытки. Ужатый
+    ролик говорит об этом в подписи: полное качество — в приложении.
     """
     fitted = await fit.for_chat(dst, fit.send_limit_bytes(settings))
+    if squeezed or fitted != dst:
+        caption = (caption if caption is not None else _caption(job, lang)) + "\n\n" + t(
+            "video.caption_chat_copy", lang
+        )
     try:
         await _upload_video(
             bot, chat_id, job, fitted, preset, lang, caption=caption, filename=filename
@@ -542,8 +568,8 @@ async def _deliver(bot: Bot, chat_id: int, message_id: int, job_id: str, preset:
 
     dst = Path(settings.work_dir) / f"deliver-{job_id}.mp4"
     try:
-        await storage.download(job.result_key, dst)
-        await _send_video(bot, chat_id, job, dst, preset, lang)
+        squeezed = await _fetch_for_chat(job.result_key, dst)
+        await _send_video(bot, chat_id, job, dst, preset, lang, squeezed=squeezed)
         # Отмечаем только ПОСЛЕ успешной отправки: если заливка сорвалась,
         # задача должна остаться в очереди на доставку.
         await repo.mark_delivered(job_id)
@@ -712,13 +738,13 @@ async def _deliver_rerender(
         return
     dst = Path(settings.work_dir) / f"rerender-{job_id}-{preset}.mp4"
     try:
-        await storage.download(key, dst)
+        squeezed = await _fetch_for_chat(key, dst)
         # Через `_send_video`, а не голым `send_video`: обрыв связи на заливке
         # стоил бы пользователю всего перерендера, как когда-то стоил монтажа.
         await _send_video(
             bot, chat_id, job, dst, preset, lang,
             caption=t("video.caption_style", lang, preset=theme_label(preset, lang, preset)),
-            filename=f"reel-{preset}.mp4",
+            filename=f"reel-{preset}.mp4", squeezed=squeezed,
         )
         await _safe_edit(bot, chat_id, message_id, t("video.done", lang))
     except Exception:  # noqa: BLE001

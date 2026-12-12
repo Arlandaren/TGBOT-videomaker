@@ -6,15 +6,15 @@
 
 Здесь два слоя.
 
-1. `render_cap` — потолок битрейта для рендера, посчитанный по длине ролика.
-   Качество по-прежнему задаёт crf, потолок только не даёт файлу перерасти
-   предел. Короткие ролики до него не доходят и выходят как раньше; длинный
-   ролик теряет в битрейте ровно столько, сколько нужно. Это бесплатно: второго
-   прохода кодека нет. Замер 2026-11-27: монтаж 2:28 с потолком 2359 кбит/с
-   вышел 46.2 МБ; без потолка, по битрейту прежних роликов, было бы около 98.
-2. `for_chat` — подстраховка при отправке. Файл, который всё равно больше
-   предела (ролики, собранные до этой правки, бэкенд `ass`), пережимается в
-   копию под предел. Оригинал в хранилище не меняется.
+1. Мастер — ролик в полном качестве, его задаёт crf. До 13.12.2026 рендер
+   сам держал потолок под чат (`render_cap`), и в хранилище лежал уже ужатый
+   файл: ролик Кирилла 2:34 — 45 МБ и 2.3 Мбит/с видео против ~4.5 у
+   минутных («как будто качество чуть похуже стало»). Теперь потолок мастера —
+   предел своего сервера Bot API (`master_limit_bytes`), то есть его нет.
+2. `for_chat` — копия под предел чата. Воркер делает её сразу после монтажа
+   (`chat_key` — рядом с мастером), бот отправляет её, а мастер отдаёт
+   приложение («Скачать»). Ролики, собранные до этого, бот ужимает сам при
+   отправке, как раньше.
 
 Со своим сервером Bot API (`BOT_API_URL`) предел — 2 ГБ, и ничего из этого не
 срабатывает.
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,13 @@ NO_CAP_KBPS = 20_000
 # Ниже этого картинку 1080×1920 уже не спасти; до такого доходит только при
 # поднятом `MAX_VIDEO_MINUTES` (три минуты — это ~1900).
 VIDEO_FLOOR_KBPS = 300
+# Копия для чата, которую делает воркер: монтаж к этому моменту закончен, и
+# ядра его. Замер 13.12.2026, ролик 2:45 (мастер 160 МБ → 46 МБ), 6 потоков:
+# veryfast — 104 с (SSIM к мастеру 0.984), superfast — 84 с (0.982),
+# ultrafast — 31 с, но 0.939 и квадраты на движении. Ролик до ~85 с копии не
+# требует вовсе: мастер и так меньше 50 МБ.
+CHAT_COPY_THREADS = max(2, os.cpu_count() or 4)
+CHAT_COPY_PRESET = "superfast"
 
 
 class TooBigToSend(RuntimeError):
@@ -81,6 +89,16 @@ def send_limit_bytes(cfg: Any) -> int:
     return int(mb * MB)
 
 
+def master_limit_bytes(cfg: Any) -> int:
+    """Потолок мастера: `RESULT_MAX_MB`, если задан, иначе предел своего Bot API."""
+    return int((cfg.result_max_mb or LOCAL_SEND_MAX_MB) * MB)
+
+
+def chat_key(key: str) -> str:
+    """Ключ копии для чата рядом с мастером: `…/result.mp4` → `…/result.chat.mp4`."""
+    return key[: -len(".mp4")] + ".chat.mp4" if key.endswith(".mp4") else key + ".chat.mp4"
+
+
 def budget(duration: float, limit_bytes: int) -> Budget:
     """Битрейты, с которыми ролик такой длины уложится в `limit_bytes`."""
     total = limit_bytes * MARGIN * 8 / max(duration, 1.0) / 1000
@@ -90,8 +108,8 @@ def budget(duration: float, limit_bytes: int) -> Budget:
 
 
 def render_cap(duration: float, cfg: Any) -> Budget | None:
-    """Потолок для рендера или None, если ролику такой длины он не нужен."""
-    b = budget(duration, send_limit_bytes(cfg))
+    """Потолок для рендера мастера или None, если ролику такой длины он не нужен."""
+    b = budget(duration, master_limit_bytes(cfg))
     return b if b.video_kbps < NO_CAP_KBPS else None
 
 
@@ -102,11 +120,13 @@ def _size(path: Path) -> int | None:
         return None
 
 
-async def for_chat(path: Path, limit_bytes: int) -> Path:
+async def for_chat(path: Path, limit_bytes: int, *, threads: int = 2, preset: str = "veryfast") -> Path:
     """Файл, который можно отправить: сам `path` или ужатая копия рядом.
 
     Копию (`<имя>.fit.mp4`) убирает вызывающий. Не получилось ужать —
-    `TooBigToSend`: отправлять нет смысла, Telegram файл не примет.
+    `TooBigToSend`: отправлять нет смысла, Telegram файл не примет. `threads` —
+    потоков на чтение и на кодек, `preset` — x264: бот жмёт в два потока и
+    veryfast, воркер — `CHAT_COPY_THREADS` и `CHAT_COPY_PRESET`.
     """
     size = _size(path)
     if size is None or size <= limit_bytes:
@@ -127,15 +147,15 @@ async def for_chat(path: Path, limit_bytes: int) -> Path:
             # у него на сервере 768 МБ на всё. Замер 2026-11-27, файл 129 МБ,
             # 2:36, 1080×1920: четыре потока — 63 с и пик 500 МБ, два — 83 с и
             # 320 МБ. Двадцать секунд не стоят риска, что ядро снимет бота.
-            ["-threads", "2", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?",
+            ["-threads", str(threads), "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?",
              # Один проход со средним битрейтом и тем же потолком: быстрее двух
              # проходов, а точности хватает — запас заложен в `MARGIN` (тот же
              # замер: цель 46.0 МБ, вышло 46.1).
-             "-c:v", "libx264", "-preset", "veryfast",
+             "-c:v", "libx264", "-preset", preset,
              "-b:v", f"{b.video_kbps}k", "-maxrate", f"{b.video_kbps}k",
              "-bufsize", f"{b.video_kbps * 2}k", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-b:a", f"{b.audio_kbps or AUDIO_DEFAULT_KBPS}k",
-             "-threads", "2", "-movflags", "+faststart", str(fitted)],
+             "-threads", str(threads), "-movflags", "+faststart", str(fitted)],
             timeout=1800,
         )
     except Exception as e:  # noqa: BLE001 — причина любая, итог один: не отправить

@@ -183,3 +183,59 @@ def test_the_caption_says_when_the_reel_music_was_lost():
     used = {"music": {"source": "reel", "track": "reel", "gain_db": 0.0, "duck_db": -12.0}}
     assert lost not in _caption(_job_for_caption(music_key="k", edl=used), "ru")
     assert lost not in _caption(_job_for_caption(), "ru")
+
+
+# ------------------------------------------------------------------ мастер и копия для чата
+#
+# Кирилл 13.12.2026: «как будто качество чуть похуже стало». Мастер — в полном
+# качестве, в чат уходит копия под 50 МБ и честно говорит об этом в подписи.
+
+
+class Shelf:
+    """Хранилище: ключ → байты."""
+
+    def __init__(self, **files: bytes) -> None:
+        self.files = dict(files)
+
+    async def exists(self, key):
+        return key in self.files
+
+    async def download(self, key, path):
+        if key not in self.files:
+            raise FileNotFoundError(key)
+        path.write_bytes(self.files[key])
+        return path
+
+
+async def test_the_chat_gets_the_copy_and_is_told_where_the_full_quality_is(tmp_path, monkeypatch):
+    shelf = Shelf(**{"results/r.mp4": b"master", "results/r.chat.mp4": b"chat"})
+    monkeypatch.setattr(mod, "storage", shelf)
+    dst = tmp_path / "d.mp4"
+    assert await mod._fetch_for_chat("results/r.mp4", dst) is True
+    assert dst.read_bytes() == b"chat"
+
+    sent: list[dict] = []
+
+    class Bot(FakeBot):
+        async def send_video(self, **kw):
+            sent.append(kw)
+            return "ok"
+
+    await mod._send_video(Bot(), 1, job(), dst, "glass", "ru", squeezed=True)
+    assert "В полном качестве — в приложении" in sent[0]["caption"]
+
+
+async def test_without_a_copy_the_master_goes_and_the_caption_stays_plain(tmp_path, monkeypatch):
+    monkeypatch.setattr(mod, "storage", Shelf(**{"results/r.mp4": b"master"}))
+    dst = tmp_path / "d.mp4"
+    assert await mod._fetch_for_chat("results/r.mp4", dst) is False
+    assert dst.read_bytes() == b"master"
+    sent: list[dict] = []
+
+    class Bot(FakeBot):
+        async def send_video(self, **kw):
+            sent.append(kw)
+            return "ok"
+
+    await mod._send_video(Bot(), 1, job(), dst, "glass", "ru")
+    assert "полном качестве" not in sent[0]["caption"]

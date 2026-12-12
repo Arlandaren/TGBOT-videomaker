@@ -60,9 +60,11 @@ async def test_expired_jobs_lose_their_files_and_get_marked(env, monkeypatch):
     monkeypatch.setattr(tasks, "storage", fake)
     out = await tasks.purge_expired_files({})
 
-    assert sorted(fake.deleted) == ["results/a.mp4", "results/b.mp4", "sources/a.mp4"]
+    # Копия ролика для чата (`fit.chat_key`) лежит рядом с мастером и уходит с ним.
+    assert sorted(fake.deleted) == ["results/a.chat.mp4", "results/a.mp4", "results/b.chat.mp4",
+                                    "results/b.mp4", "sources/a.mp4"]
     assert seen["purged"] == [j.id for j in jobs]
-    assert out == {"jobs": 2, "files": 3, "swept": 3}
+    assert out == {"jobs": 2, "files": 5, "swept": 3}
     age = datetime.now(timezone.utc) - seen["cutoff"]
     assert timedelta(days=7) - timedelta(minutes=1) < age < timedelta(days=7) + timedelta(minutes=1)
 
@@ -109,7 +111,7 @@ async def test_purge_deletes_the_top_source_too(env, monkeypatch):
     out = await tasks.purge_expired_files({})
 
     assert "sources/a-top.mp4" in fake.deleted
-    assert out["files"] == 4
+    assert out["files"] == 6
 
 
 async def test_purge_deletes_the_reel_music_too(env, monkeypatch):

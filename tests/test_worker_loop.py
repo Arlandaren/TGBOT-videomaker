@@ -1022,3 +1022,37 @@ async def test_a_reel_in_a_script_the_captions_cannot_draw_is_refused(harness, m
         await process_video(src, work, preset="pulse", cfg=Settings(_env_file=None))
     assert e.value.code == "unsupported_language"
     assert "autocrop" not in seen, "отказ до тяжёлых этапов"
+
+
+async def test_the_master_is_kept_whole_and_the_chat_gets_a_copy_next_to_it(tmp_path, monkeypatch):
+    """Кирилл 13.12.2026: качество. Мастер — в `key`, копия под чат — рядом."""
+    from src.pipeline import fit
+    from src.worker import tasks
+
+    master = tmp_path / "result.mp4"
+    master.write_bytes(b"m" * 10)
+    copy = tmp_path / "result.fit.mp4"
+    uploaded: dict[str, bytes] = {}
+
+    async def fake_upload(path, key, **kw):
+        uploaded[key] = Path(path).read_bytes()
+
+    async def fake_for_chat(path, limit, *, threads=2, preset="veryfast"):
+        assert threads == fit.CHAT_COPY_THREADS and preset == fit.CHAT_COPY_PRESET
+        copy.write_bytes(b"c" * 5)
+        return copy
+
+    monkeypatch.setattr(tasks.storage, "upload", fake_upload)
+    monkeypatch.setattr(fit, "for_chat", fake_for_chat)
+    files = await tasks.upload_result(master, "results/x/result.mp4")
+    assert files == ("results/x/result.mp4", "results/x/result.chat.mp4")
+    assert uploaded == {"results/x/result.mp4": b"m" * 10, "results/x/result.chat.mp4": b"c" * 5}
+    assert not copy.exists(), "копия — во временном файле, после заливки не нужна"
+
+    async def small_enough(path, limit, *, threads=2, preset="veryfast"):
+        return path
+
+    uploaded.clear()
+    monkeypatch.setattr(fit, "for_chat", small_enough)
+    assert await tasks.upload_result(master, "results/y/result.mp4") == ("results/y/result.mp4",)
+    assert list(uploaded) == ["results/y/result.mp4"]

@@ -1769,3 +1769,6 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
   .snow i { animation: none; top: var(--p); }
   .garland i { animation: none; }
 }
+
+/* «Скачать файл» под «Прислать в чат»: мастер в полном качестве. */
+.player__download { width: 100%; min-height: 44px; margin-top: 8px; }

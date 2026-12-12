@@ -64,11 +64,18 @@ def test_the_bitrate_never_goes_to_zero():
     assert fit.budget(100_000, CLOUD).video_kbps == fit.VIDEO_FLOOR_KBPS
 
 
-def test_render_gets_no_cap_when_it_cannot_matter():
-    # Совсем короткий ролик и свой сервер Bot API: кодек работает как раньше.
+def test_the_master_is_rendered_without_the_chat_cap():
+    """Кирилл 13.12.2026: «как будто качество чуть похуже стало». Мастер — в
+    полном качестве; под 50 МБ чата жмётся отдельная копия (`for_chat`)."""
     assert fit.render_cap(15, cfg()) is None
+    assert fit.render_cap(180, cfg()) is None
     assert fit.render_cap(180, cfg(bot_api_url="http://localhost:8081")) is None
-    assert fit.render_cap(180, cfg()) == fit.budget(180, CLOUD)
+    # Свой потолок (`RESULT_MAX_MB`) мастер по-прежнему держит.
+    assert fit.render_cap(180, cfg(result_max_mb=50)) == fit.budget(180, CLOUD)
+
+
+def test_the_chat_copy_lies_next_to_the_master():
+    assert fit.chat_key("results/2026/12/13/x/result.mp4") == "results/2026/12/13/x/result.chat.mp4"
 
 
 # ---------------------------------------------------------------- рендер
@@ -88,20 +95,21 @@ def _payload(duration: float, settings) -> dict:
 
 
 def test_the_render_request_carries_the_cap_for_a_long_reel():
-    payload = _payload(180, cfg())
+    payload = _payload(180, cfg(result_max_mb=50))
     assert payload["maxVideoKbps"] == fit.budget(180, CLOUD).video_kbps
     assert payload["audioKbps"] == fit.AUDIO_TIGHT_KBPS
 
 
 def test_the_render_request_of_a_mid_reel_caps_video_only():
-    payload = _payload(60, cfg())
+    payload = _payload(60, cfg(result_max_mb=50))
     assert payload["maxVideoKbps"] > 5000
     assert "audioKbps" not in payload
 
 
 def test_the_render_request_is_unchanged_without_a_limit():
-    payload = _payload(180, cfg(bot_api_url="http://localhost:8081"))
-    assert "maxVideoKbps" not in payload and "audioKbps" not in payload
+    for settings in (cfg(), cfg(bot_api_url="http://localhost:8081")):
+        payload = _payload(180, settings)
+        assert "maxVideoKbps" not in payload and "audioKbps" not in payload
 
 
 def test_the_render_script_passes_the_cap_to_the_encoder():

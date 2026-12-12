@@ -469,6 +469,18 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "Музыка не успела подготовиться — ролик будет без неё",
         "en": "The music wasn't ready — the video will have none",
     },
+    "video.caption_chat_copy": {
+        "ru": "В чат ролик пришёл сжатым: Telegram берёт от бота файлы до 50 МБ. "
+              "В полном качестве — в приложении: «Мои ролики» → «Скачать файл».",
+        "en": "The reel in the chat is compressed: Telegram takes files up to 50 MB from bots. "
+              "Full quality is in the app: “My reels” → “Download the file”.",
+    },
+    "video.send_as_file": {
+        "ru": "Совет: Telegram сжимает видео, отправленное как видео. Чтобы качество не терялось, "
+              "отправляйте его файлом (📎 → Файл) или через «Приложение».",
+        "en": "Tip: Telegram compresses videos sent as videos. To keep the quality, "
+              "send it as a file (📎 → File) or through the app.",
+    },
     "video.caption_music_lost": {
         "ru": "Музыку из рилса подложить не удалось — ролик без неё.",
         "en": "Couldn't add the reel's music — the video has none.",

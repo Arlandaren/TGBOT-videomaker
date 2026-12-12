@@ -34,6 +34,7 @@ from src.db.models import JobStatus
 from src.core.options import JobOptions, apply_accent, apply_font, apply_grade, job_settings
 from src.llm.client import LLMClient, Usage
 from src.pipeline.job import STAGE_KEYS_BY_TITLE, JobError, process_video
+from src.pipeline import fit
 from src.storage.s3 import RESULTS, SOURCES, storage
 
 log = logging.getLogger(__name__)
@@ -108,6 +109,40 @@ LINK_RETRY_EVERY = 10
 PUBLISH_TIMEOUT = 15
 # Ошибки, за которыми стоит связь, а не сам ролик.
 LINK_ERRORS = (OSError, asyncio.TimeoutError, DBAPIError, RedisError)
+
+
+async def upload_result(master: Path, key: str) -> tuple[str, ...]:
+    """Мастер в полном качестве — в `key`, а если он больше предела чата, рядом
+    ужатая копия для отправки (`fit.chat_key`). Копию жмёт воркер: у бота на это
+    768 МБ и два потока, а ролик в чат должен уйти сразу после монтажа.
+
+    Копия не вышла — не беда: бот ужмёт мастер сам при отправке, как раньше.
+    Возвращает залитые ключи.
+    """
+    chat: Path | None = None
+    try:
+        made = await fit.for_chat(
+            master, fit.send_limit_bytes(settings),
+            threads=fit.CHAT_COPY_THREADS, preset=fit.CHAT_COPY_PRESET,
+        )
+        chat = made if made != master else None
+    except fit.TooBigToSend as e:
+        log.warning("копия для чата не вышла: %s — бот попробует при отправке", e)
+    try:
+        await through_outage(
+            "заливка результата",
+            lambda: storage.upload(master, key, content_type="video/mp4"),
+        )
+        if chat is not None:
+            await through_outage(
+                "заливка копии для чата",
+                lambda: storage.upload(chat, fit.chat_key(key), content_type="video/mp4"),
+            )
+            return key, fit.chat_key(key)
+        return (key,)
+    finally:
+        if chat is not None:
+            chat.unlink(missing_ok=True)
 
 
 def heartbeat_ttl() -> int:
@@ -392,8 +427,11 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
                 "задача %s: прогресс «%s» не записан: %s: %s", job.id, stage, type(e).__name__, e
             )
 
-    async def finish(result_key: str, **values: Any) -> bool:
-        """Записать итог и показать его наблюдателю. False — задачу уже сняли."""
+    async def finish(result_key: str, *, files: tuple[str, ...] = (), **values: Any) -> bool:
+        """Записать итог и показать его наблюдателю. False — задачу уже сняли.
+
+        `files` — что залито в хранилище (мастер и копия для чата); по умолчанию
+        только `result_key`."""
         if not await through_outage(
             "запись итога",
             lambda: repo.finish_if_running(job.id, result_key=result_key, stage="done", **values),
@@ -404,8 +442,9 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
                 "задача %s: готова, но её уже сняли и вернули ролик на баланс — результат не отдаю",
                 job.id,
             )
-            with suppress(Exception):
-                await storage.delete(result_key)
+            for key in files or (result_key,):
+                with suppress(Exception):
+                    await storage.delete(key)
             return False
         with suppress(Exception):  # итог уже в базе, наблюдатель сверится с ней
             await redis.set(
@@ -462,13 +501,11 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
 
             await publish("Загружаю результат", 0.99, "upload")
             result_key = storage.key_for(RESULTS, str(job.id), "result.mp4")
-            await through_outage(
-                "заливка результата",
-                lambda: storage.upload(result.output, result_key, content_type="video/mp4"),
-            )
+            files = await upload_result(result.output, result_key)
 
             if not await finish(
                 result_key,
+                files=files,
                 result_duration=round(result.edl.out_duration, 2),
                 source_duration=result.info.duration,
                 edl=json.loads(result.edl.model_dump_json()),
@@ -717,7 +754,7 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
             await arender_remotion(plan, out, assets_dir=work, job_key=work.name, cfg=cfg)
 
         key = storage.key_for(RESULTS, f"{job.id}-{preset}", "result.mp4")
-        await storage.upload(out, key, content_type="video/mp4")
+        await upload_result(out, key)
         await redis.set(
             progress_key(f"{job_id}:{preset}"),
             json.dumps({"stage": "done", "progress": 1.0, "result_key": key}),
@@ -909,7 +946,9 @@ async def purge_expired_files(ctx: dict[str, Any]) -> dict[str, int]:
     files = 0
     for job in jobs:
         keys = {job.source_key, getattr(job, "top_source_key", None),
-                getattr(job, "music_key", None), job.result_key}
+                getattr(job, "music_key", None), job.result_key,
+                # Копия для чата лежит рядом с мастером (`upload_result`).
+                fit.chat_key(job.result_key) if job.result_key else None}
         # Куски несклеенного ролика (задача упала до склейки).
         keys |= {part_key(job.id, i) for i in range(1, int(getattr(job, "source_parts", None) or 0) + 1)}
         for key in keys - {None}:

@@ -1743,8 +1743,20 @@ async def job_edit(request: web.Request) -> web.Response:
         body.get("preset"), body.get("accent"), body.get("grade"), asked.get("music"),
         len(asked.get("drop_layouts") or []) if isinstance(asked.get("drop_layouts"), list) else 0,
     )
+    # Слова исходного ролика: исправления прошлых версий тоже расходятся по
+    # надписям (`core/edit._spread_fixes`).
+    origin_words = None
+    root_id = getattr(job, "root_id", None)
+    if root_id:
+        from src.core.edl import Word
+
+        origin = await repo.get_job(root_id)
+        raw = (getattr(origin, "edl", None) or {}).get("words") if origin is not None else None
+        if isinstance(raw, list):
+            with contextlib.suppress(Exception):  # старый лист — просто без истории
+                origin_words = [Word(**w) for w in raw]
     try:
-        new, cut_on = apply_edits(edl, body.get("edits") or {}, apply_cuts=options.cut)
+        new, cut_on = apply_edits(edl, body.get("edits") or {}, apply_cuts=options.cut, origin=origin_words)
     except EditError as e:
         log.warning("редактор: правки ролика %s отклонены (%s): %s", job.id, e.code, e)
         return await _fail(request, 400, f"api.{e.code}")
@@ -2161,7 +2173,12 @@ async def media(request: web.Request) -> web.StreamResponse:
         part = cache.with_suffix(".part")
         await storage.download(job.result_key, part)
         part.replace(cache)
-    return web.FileResponse(cache, headers={"Cache-Control": "private, max-age=3600"})
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if request.query.get("dl"):
+        # «Скачать файл»: мастер в полном качестве, мимо сжатия Telegram
+        # (Кирилл 13.12.2026). Тот же файл, только браузер сохраняет, а не играет.
+        headers["Content-Disposition"] = f'attachment; filename="ClipLy-{str(job.id)[:8]}.mp4"'
+    return web.FileResponse(cache, headers=headers)
 
 
 # Кадры снимаются по одному: список роликов просит их пачкой, а ffmpeg на

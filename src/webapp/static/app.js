@@ -133,6 +133,7 @@ const I18N = {
     "ed.music": "Музыка", "ed.music.quiet": "Тише", "ed.music.keep": "Как сейчас", "ed.music.loud": "Громче",
     "ed.music.off": "Без музыки", "ed.music.on": "Вернуть музыку",
     "ed.grade": "Цветокоррекция", "ed.grade.on": "Включена", "ed.grade.off": "Выключена",
+    "ed.fix_spread": "«{a}» → «{b}»: исправится и в надписях ролика, и в других сценах",
     "ed.save": "Сохранить", "ed.done": "Готово", "ed.no_text": "Без текста", "ed.no_scenes": "В этом ролике нет речи — сцен для правки нет",
     "ed.speech": "Речь · текста в кадре нет", "ed.show_text": "Текст в кадре", "ed.show.on": "показан", "ed.show.off": "скрыт",
     "ed.cut_hint": "Нажмите на слова, которые нужно убрать из ролика — и из кадра, и из звука.",
@@ -149,6 +150,7 @@ const I18N = {
     "ed.hint": "Правок: {n}. В ролике они появятся после кнопки «Собрать» — придёт новая версия.",
     "ed.global": "общие настройки — для всего ролика",
     "jobs.edit": "Редактировать", "jobs.version": "{t} · версия {n}",
+    "jobs.download": "Скачать файл", "jobs.download_hint": "В полном качестве — без сжатия Telegram",
     "studio.more": "Ещё в студии", "cover.title": "Обложка", "cover.sub": "Для Reels из ролика", "cover.reel": "Ролик",
     "cover.random": "Случайные", "cover.all": "Все стили", "cover.less": "Свернуть", "cover.caption": "Надпись",
     "cover.who": "Кто на обложке", "cover.from_video": "Из ролика", "cover.from_photo": "Своё фото",
@@ -328,6 +330,7 @@ const I18N = {
     "ed.music": "Music", "ed.music.quiet": "Quieter", "ed.music.keep": "As it is", "ed.music.loud": "Louder",
     "ed.music.off": "No music", "ed.music.on": "Bring the music back",
     "ed.grade": "Colour correction", "ed.grade.on": "On", "ed.grade.off": "Off",
+    "ed.fix_spread": "“{a}” → “{b}”: fixed in the reel's labels and other scenes too",
     "ed.save": "Save", "ed.done": "Done", "ed.no_text": "No text", "ed.no_scenes": "This reel has no speech, so there are no scenes to edit",
     "ed.speech": "Speech · no text on screen", "ed.show_text": "Text on screen", "ed.show.on": "shown", "ed.show.off": "hidden",
     "ed.cut_hint": "Tap the words to remove from the reel — both from the frame and from the sound.",
@@ -344,6 +347,7 @@ const I18N = {
     "ed.hint": "Edits: {n}. They appear in the reel after you tap “Build” — a new version arrives.",
     "ed.global": "general settings apply to the whole reel",
     "jobs.edit": "Edit", "jobs.version": "{t} · version {n}",
+    "jobs.download": "Download the file", "jobs.download_hint": "Full quality — not compressed by Telegram",
     "studio.more": "More in the studio", "cover.title": "Cover", "cover.sub": "For Reels, from your reel", "cover.reel": "Reel",
     "cover.random": "Shuffle", "cover.all": "All styles", "cover.less": "Show fewer", "cover.caption": "Caption",
     "cover.who": "Who's on the cover", "cover.from_video": "From the reel", "cover.from_photo": "My photo",
@@ -2454,6 +2458,24 @@ async function sendToChat(j, btn) {
   }
 }
 
+// «Скачать файл»: мастер в полном качестве, мимо сжатия Telegram (Кирилл
+// 13.12.2026: «можем сделать файлом, чтобы качество не терялось?»). Новые
+// клиенты Telegram показывают своё окно загрузки (`downloadFile`, Bot API 8.0),
+// старые открывают ссылку в браузере.
+function downloadJob(j) {
+  haptic();
+  const url = new URL(`${j.video_url}&dl=1`, location.href).href;
+  const name = `ClipLy-${String(j.id).slice(0, 8)}.mp4`;
+  try {
+    if (tg && tg.downloadFile && tg.isVersionAtLeast && tg.isVersionAtLeast("8.0")) {
+      tg.downloadFile({ url, file_name: name });
+      return;
+    }
+  } catch (_) { /* старый клиент — ниже ссылкой */ }
+  if (tg && tg.openLink) tg.openLink(url);
+  else window.open(url, "_blank");
+}
+
 function openPlayer(j) {
   haptic();
   openSheet(jobTitle(j), [
@@ -2465,7 +2487,11 @@ function openPlayer(j) {
     el("button", { class: "cta cta--slim", type: "button", onclick: (ev) => sendToChat(j, ev.currentTarget) }, [
       el("span", { class: "cta__title", text: tr("jobs.send") }),
     ]),
-  ]);
+    isCover(j) ? null : el("button", { class: "btn-soft player__download", type: "button", onclick: () => downloadJob(j) }, [
+      el("span", { text: tr("jobs.download") }),
+    ]),
+    isCover(j) ? null : el("p", { class: "muted small player__meta", text: tr("jobs.download_hint") }),
+  ].filter(Boolean));
 }
 
 function renderHome() {
@@ -3288,10 +3314,30 @@ function edTextSheet(n) {
   openSheet(tr("ed.text_scene"), [
     area,
     el("div", { class: "ed-sheet__foot" }, [count]),
-    el("button", { class: "cta cta--slim", type: "button", onclick: () => { const text = area.value.trim().replace(/\s+/g, " "); closeSheet(); edPatch(n, { text }); } },
+    el("button", { class: "cta cta--slim", type: "button", onclick: () => {
+      const text = area.value.trim().replace(/\s+/g, " ");
+      closeSheet();
+      edPatch(n, { text });
+      const fix = edNameFix(v.words.map((w) => w.text), text.split(" "));
+      if (fix) toast(tr("ed.fix_spread", fix));
+    } },
       [el("span", { class: "cta__title", text: tr("ed.save") })]),
   ]);
   area.focus();
+}
+
+// Исправленное название («CJ» → «SJ»): сервер разнесёт его по плашкам и
+// другим сценам (`core/edit._spread_fixes`) — человек должен об этом знать.
+// Здесь грубая сверка слово в слово; решает всё равно сервер.
+function edNameFix(before, after) {
+  if (before.length !== after.length) return null;
+  const core = (t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  for (let k = 0; k < before.length; k += 1) {
+    const a = core(before[k]);
+    const b = core(after[k]);
+    if (a && b && a.toLowerCase() !== b.toLowerCase() && /[A-Za-z0-9]/.test(a + b)) return { a, b };
+  }
+  return null;
 }
 
 function edCutSheet(n) {

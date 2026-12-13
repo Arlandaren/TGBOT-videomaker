@@ -414,6 +414,33 @@ async def test_a_long_telegram_outage_ends_the_process(monkeypatch):
     assert "Telegram недоступен" in str(e.value)
 
 
+async def test_a_dead_polling_connection_is_noticed_in_seconds(monkeypatch):
+    """getUpdates не ждёт таймаут заливки (900 с), а прочие запросы ждут.
+
+    13.12.2026 соединение с Telegram тихо оборвалось, и нажатия кнопок дошли
+    до бота через три минуты: aiogram ждал ответа на getUpdates 910 с.
+    """
+    from aiogram import Bot
+    from aiogram.client.session.aiohttp import AiohttpSession
+    from aiogram.methods import GetUpdates, SendMessage
+
+    from src.bot import main as bot_main
+
+    waited = []
+
+    async def make_request(self, bot, method, timeout=None):
+        waited.append((type(method).__name__, self.timeout if timeout is None else timeout))
+        return [] if isinstance(method, GetUpdates) else None
+
+    monkeypatch.setattr(AiohttpSession, "make_request", make_request)
+    session = bot_main.BotSession(timeout=900)
+    bot = Bot("1:test", session=session)
+    # Так getUpdates зовёт сам aiogram: request_timeout = session.timeout + polling_timeout.
+    await bot(GetUpdates(timeout=10), request_timeout=int(session.timeout + 10))
+    await bot(SendMessage(chat_id=1, text="ролик"))
+    assert waited == [("GetUpdates", 10 + bot_main.POLL_SLACK_S), ("SendMessage", 900)]
+
+
 # ------------------------------------------------------------------ бесплатный режим
 
 

@@ -15,6 +15,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
+from aiogram.methods import GetUpdates
 
 from src.bot import notify
 from src.bot.handlers import common, fallback, menu, payments, video
@@ -27,6 +28,25 @@ from src.storage.s3 import storage
 
 log = logging.getLogger(__name__)
 
+# Сколько ждём ответа на getUpdates сверх срока long polling.
+POLL_SLACK_S = 20
+
+
+class BotSession(AiohttpSession):
+    """Сессия, в которой getUpdates не ждёт таймаут заливки роликов.
+
+    aiogram ждёт ответа на getUpdates `session.timeout + polling_timeout`, у
+    нас это 910 с. Соединение с api.telegram.org тихо рвётся раз в пару часов
+    (в логе «Request timeout error»), и всё это время бот глух. 13.12.2026
+    нажатия «Начать монтаж» пришли через три минуты, и человек решил, что
+    сервер лёг. Ждать ответа могло прийтись до пятнадцати минут.
+    """
+
+    async def make_request(self, bot, method, timeout=None):
+        if isinstance(method, GetUpdates):
+            timeout = (method.timeout or 0) + POLL_SLACK_S
+        return await super().make_request(bot, method, timeout)
+
 
 def make_bot() -> Bot:
     # Отдача готового ролика — это заливка десятков мегабайт. Дефолтные 60 с
@@ -35,10 +55,10 @@ def make_bot() -> Bot:
     if settings.bot_api_url:
         # local=True — aiogram знает, что file_path это путь на диске, а не URL.
         api = TelegramAPIServer.from_base(settings.bot_api_url.rstrip("/"), is_local=True)
-        session = AiohttpSession(api=api, timeout=settings.bot_upload_timeout_s)
+        session = BotSession(api=api, timeout=settings.bot_upload_timeout_s)
         log.info("использую локальный Bot API: %s", settings.bot_api_url)
     else:
-        session = AiohttpSession(timeout=settings.bot_upload_timeout_s)
+        session = BotSession(timeout=settings.bot_upload_timeout_s)
         log.warning(
             "BOT_API_URL пуст — работает облачный Bot API, лимит файла 20 МБ. "
             "Поднимите telegram-bot-api из docker-compose, чтобы принимать до 2 ГБ."

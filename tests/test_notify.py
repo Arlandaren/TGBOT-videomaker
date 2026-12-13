@@ -92,8 +92,10 @@ def test_texts_escape_names_and_show_the_money():
     assert "&lt;b&gt;x" in notify.registration_text(user, 7)
     stars = Payment(user_id=5, stars=749, rub=0, tokens=240, payload="tokens:240")
     assert "749 ⭐ → 240 токенов" in notify.payment_text(stars, user, 1)
-    rub = Payment(user_id=5, stars=0, rub=1099, tokens=240, payload="payhot:sbp:tokens:240")
+    rub = Payment(user_id=5, stars=0, rub=1099, tokens=240, payload="wata:sbp:tokens:240")
     assert "1099 ₽ (sbp)" in notify.payment_text(rub, None, 2)
+    old = Payment(user_id=5, stars=0, rub=2799, tokens=590, payload="payhot:card:tokens:590")
+    assert "2799 ₽ (card)" in notify.payment_text(old, None, 3)
 
 
 async def test_group_messages_never_reach_private_chat_handlers():

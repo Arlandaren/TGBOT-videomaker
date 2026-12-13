@@ -49,7 +49,7 @@ from src.core.ui_font import unicode_range
 from src.core.referral import code_of
 from src.db import repo
 from src.db.models import Job, JobStatus
-from src.payments import payhot as payhot_mod
+from src.payments import wata as wata_mod
 from src.storage.s3 import SOURCES, storage
 from src.webapp.auth import AuthError, WebAppUser, validate_init_data
 
@@ -618,7 +618,7 @@ async def bootstrap(request: web.Request) -> web.Response:
             # один с тем, которым они нарезаны (`core/ui_font.py`).
             "font_ui_range": unicode_range(),
             "packages": _packages_view(cfg),
-            # Способы оплаты по порядку показа: включённые способы PayHot и звёзды.
+            # Способы оплаты по порядку показа: СБП через WATA (если есть токен) и звёзды.
             "pay_methods": _pay_methods_view(cfg),
             # Цена ролика в токенах: приложение по ней решает, хватает ли баланса.
             "video_cost": cfg.tokens_per_video,
@@ -794,21 +794,12 @@ def _packages_view(cfg: Settings) -> list[dict[str, Any]]:
 
 
 def _pay_methods_view(cfg: Settings) -> list[dict[str, Any]]:
-    """Способы в «Тарифах». Цена у PayHot — рубли пакета (карту PayHot выставит
-    в евро по своему курсу, итог покажет на странице оплаты), у звёзд — звёзды."""
+    """Способы в «Тарифах». Цена у WATA — рубли пакета, у звёзд — звёзды."""
     out: list[dict[str, Any]] = []
-    wallets: list[dict[str, Any]] = []
-    for m in payhot_mod.methods(cfg):
-        min_rub = m.min_amount_minor // 100 if m.currency == "RUB" and m.min_amount_minor else 0
-        # Карта и кошельки выставляются в евро по курсу PayHot: рубли — ориентир («≈»).
-        view = {"key": m.key, "kind": "payhot", "min_rub": min_rub, "approx": m.currency != "RUB"}
-        (wallets if m.key in WALLETS else out).append(view)
+    if wata_mod.enabled(cfg):
+        out.append({"key": "sbp", "kind": "wata", "min_rub": 0})
     out.append({"key": "stars", "kind": "stars", "min_rub": 0})
-    # Apple Pay и Google Pay — в самом конце, после звёзд (порядок владельца).
-    return out + wallets
-
-
-WALLETS = ("applepay", "googlepay")
+    return out
 
 
 def _day_start(request: web.Request, now: datetime | None = None) -> datetime:
@@ -1418,7 +1409,7 @@ async def job_send(request: web.Request) -> web.Response:
         await send_result(request.app[BOT_KEY], user.id, job)
     except Exception as e:  # noqa: BLE001
         log.warning("задача %s: повторная отправка не удалась: %s", job.id, e)
-        return await _fail(request, 503, "api.resend_failed")  # не 502 — см. payhot_order
+        return await _fail(request, 503, "api.resend_failed")  # не 502 — см. wata_order
     return web.json_response({"ok": True})
 
 
@@ -1831,40 +1822,46 @@ async def job_edit(request: web.Request) -> web.Response:
     )
 
 
-# ------------------------------------------------------------------ PayHot
+# ------------------------------------------------------------------ WATA
 
-PAYHOT_KEY = web.AppKey("payhot", object)
-# Не больше стольких счетов на человека за окно: каждый — настоящий платёж в
-# PayHot и работа для фонового опроса.
-PAYHOT_ORDERS_PER_WINDOW = 5
-PAYHOT_ORDER_WINDOW = timedelta(minutes=10)
-# Заказ старше часа опрашивается раз в столько проходов (≈10 минут при 30 с).
-PAYHOT_SLOW_EVERY = 20
+WATA_KEY = web.AppKey("wata", object)
+# Не больше стольких ссылок на человека за окно: каждая — настоящий заказ в
+# WATA и работа для фонового опроса.
+WATA_ORDERS_PER_WINDOW = 5
+WATA_ORDER_WINDOW = timedelta(minutes=10)
+# Заказ с истёкшей ссылкой опрашивается раз в столько проходов (≈17 минут при
+# 50 с): поздняя оплата должна дойти, но неделя брошенных заказов не должна
+# раздувать каждый запрос.
+WATA_SLOW_EVERY = 20
+# Транзакции ищутся с запасом раньше самого старого заказа: часы WATA и наши
+# могут разойтись.
+WATA_CLOCK_SLACK = timedelta(minutes=5)
 # Замок на человека вокруг «посчитать заказы → записать новый». Без него
 # десять запросов разом проходили проверку лимита до первой записи. Приложение
 # — один процесс (служба reelbot-bot), поэтому замка в памяти достаточно.
-PAYHOT_LOCKS_KEY = web.AppKey("payhot_locks", dict)
+WATA_LOCKS_KEY = web.AppKey("wata_locks", dict)
 
 
-async def _payhot_return_url(request: web.Request) -> str:
+async def _wata_return_url(request: web.Request) -> str:
     cfg = request.app[CFG_KEY]
-    if cfg.payhot_return_url.strip():
-        return cfg.payhot_return_url.strip()
+    if cfg.wata_return_url.strip():
+        return cfg.wata_return_url.strip()
     me = await request.app[BOT_KEY].me()
     return f"https://t.me/{me.username}"
 
 
-async def payhot_order(request: web.Request) -> web.Response:
-    """Пакет + способ → заказ у нас → счёт PayHot → ссылка оплаты.
+async def wata_order(request: web.Request) -> web.Response:
+    """Пакет → заказ у нас → одноразовая ссылка WATA → адрес оплаты.
 
-    Сумма — только из пакета на сервере; клиент присылает лишь «какой пакет» и
-    «каким способом». Оплату подтверждает `payhot_order_status` по API PayHot.
+    Сумма — только из пакета на сервере; клиент присылает лишь «какой пакет».
+    Оплату подтверждает фоновый опрос по транзакциям WATA (`wata_poll_once`).
     """
     cfg = request.app[CFG_KEY]
     user: WebAppUser = request[USER_KEY]
-    client = request.app.get(PAYHOT_KEY)
+    client = request.app.get(WATA_KEY)
     db_user = await _db_user(request)
-    request[LANG_KEY] = lang_of(db_user)
+    lang = lang_of(db_user)
+    request[LANG_KEY] = lang
     if db_user.is_blocked:
         return await _fail(request, 403, "api.blocked")
     try:
@@ -1875,47 +1872,37 @@ async def payhot_order(request: web.Request) -> web.Response:
     package = cfg.package(tokens)
     if package is None or not package.rub:
         return await _fail(request, 400, "api.unknown_package")
-    method = payhot_mod.method(cfg, str(body.get("method") or ""))
-    if method is None or client is None:
+    if client is None:
         return await _fail(request, 400, "api.unknown_method")
-    if not method.allows_rub(package.rub):
-        return await _fail(request, 400, "api.below_minimum", rub=method.min_amount_minor // 100)
-    try:
-        if method.currency == "EUR":
-            amount = await client.euro_for_rubles(package.rub * 100, method=method.payhot_method)
-            if method.min_amount_minor and amount < method.min_amount_minor:
-                return await _fail(request, 400, "api.method_not_for_package")
-        else:
-            amount = package.rub * 100
-        lock = request.app[PAYHOT_LOCKS_KEY].setdefault(user.id, asyncio.Lock())
-        async with lock:
-            since = datetime.now(timezone.utc) - PAYHOT_ORDER_WINDOW
-            if await repo.count_payhot_orders(user.id, since=since) >= PAYHOT_ORDERS_PER_WINDOW:
-                return await _fail(request, 429, "api.too_many_orders")
-            order = await repo.create_payhot_order(
-                user_id=user.id, tokens=package.tokens, rub=package.rub, method=method.key,
-                currency=method.currency, amount_minor=amount,
-            )
-        created = await client.create_payment(
-            order_ref=str(order.id), amount_minor=amount, currency=method.currency,
-            method=method.payhot_method, customer_id=f"tg-{user.id}",
-            success_url=await _payhot_return_url(request),
+    amount = package.rub * 100
+    lock = request.app[WATA_LOCKS_KEY].setdefault(user.id, asyncio.Lock())
+    async with lock:
+        since = datetime.now(timezone.utc) - WATA_ORDER_WINDOW
+        if await repo.count_wata_orders(user.id, since=since) >= WATA_ORDERS_PER_WINDOW:
+            return await _fail(request, 429, "api.too_many_orders")
+        order = await repo.create_wata_order(
+            user_id=user.id, tokens=package.tokens, rub=package.rub, amount_minor=amount,
         )
-    except payhot_mod.PayHotError as e:
-        log.warning("payhot: счёт для %s не создан (%s, %s): %s", user.id, method.key, tokens, e)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=cfg.wata_link_minutes)
+    try:
+        link = await client.create_link(
+            order_id=str(order.id), amount_minor=amount,
+            description=f"{cfg.brand_name}: {tokens_text(package.tokens, lang)}",
+            return_url=await _wata_return_url(request), expires_at=expires_at,
+        )
+    except wata_mod.WataError as e:
+        log.warning("wata: ссылка для %s не создана (%s токенов): %s", user.id, tokens, e)
         # 503, а не 502: на 502 Cloudflare отдаёт свою страницу, и человек видел
-        # «HTTP 502» вместо нашего текста. Нет маршрута — способ у кассы сейчас
-        # выключен, повтор не поможет: так и сказать.
-        key = "api.payhot_no_route" if e.code == "payment_route_unavailable" else "api.payhot_failed"
-        return await _fail(request, 503, key)
-    await repo.set_payhot_payment(order.id, created.payment_id)
-    log.info("payhot: заказ %s — %s, %d токенов, %d %s", order.id, method.key, package.tokens,
-             amount, method.currency)
-    return web.json_response({"order_id": str(order.id), "url": created.checkout_url})
+        # бы «HTTP 502» вместо нашего текста.
+        return await _fail(request, 503, "api.pay_failed")
+    await repo.set_wata_link(order.id, link.link_id, expires_at)
+    log.info("wata: заказ %s — %d токенов, %d ₽", order.id, package.tokens, package.rub)
+    return web.json_response({"order_id": str(order.id), "url": link.url})
 
 
-async def payhot_order_status(request: web.Request) -> web.Response:
-    """Статус заказа из PayHot; оплачен — токены зачисляются здесь же (один раз)."""
+async def wata_order_status(request: web.Request) -> web.Response:
+    """Статус заказа из нашей базы. WATA здесь не спрашивается: её GET — раз в
+    45 секунд на адрес, и опрос за всех ведёт фон (`wata_poll_once`)."""
     from src.payments import orders
 
     user: WebAppUser = request[USER_KEY]
@@ -1924,19 +1911,15 @@ async def payhot_order_status(request: web.Request) -> web.Response:
         uuid.UUID(raw)
     except ValueError:
         return await _fail(request, 404, "api.order_not_found")
-    order = await repo.get_payhot_order(raw)
+    order = await repo.get_wata_order(raw)
     if order is None or order.user_id != user.id:
         return await _fail(request, 404, "api.order_not_found")
-    client = request.app.get(PAYHOT_KEY)
-    if client is None:
-        return web.json_response({"status": order.status, "final": True, "credited": False})
-    got = await orders.settle(order.id, client)
-    if got.credited:
-        await _notify_payhot_credit(request.app[BOT_KEY], got)
-    return web.json_response({"status": got.status, "final": got.final, "credited": got.credited})
+    return web.json_response({
+        "status": order.status, "final": orders.is_final(order), "credited": order.credited,
+    })
 
 
-async def _notify_payhot_credit(bot: Any, got: Any) -> None:
+async def _notify_credit(bot: Any, got: Any) -> None:
     """Сообщение в чат о зачислении. Деньги уже на месте — это только весть."""
     try:
         db_user = await repo.get_user(got.user_id)
@@ -1946,55 +1929,65 @@ async def _notify_payhot_credit(bot: Any, got: Any) -> None:
             balance=tokens_text(db_user.balance if db_user else got.tokens, lang),
         ))
     except Exception as e:  # noqa: BLE001
-        log.info("payhot: весть о зачислении %s не ушла: %s", got.user_id, e)
+        log.info("wata: весть о зачислении %s не ушла: %s", got.user_id, e)
 
 
-async def payhot_poll_once(app: web.Application, *, pass_no: int = 0) -> int:
-    """Один проход фонового опроса. → сколько зачислено.
+async def wata_poll_once(app: web.Application, *, pass_no: int = 0) -> int:
+    """Один проход фонового опроса: один список транзакций WATA на все открытые
+    заказы. → сколько зачислено.
 
-    Свежие заказы (до часа) — каждый проход; старше — раз в `PAYHOT_SLOW_EVERY`
-    проходов, до `payhot_order_hours`: поздняя оплата должна дойти, но неделя
-    брошенных счетов не должна растягивать каждый проход.
+    Заказы с живой ссылкой — каждый проход; с истёкшей — раз в
+    `WATA_SLOW_EVERY` проходов, до `wata_order_hours`. Нет открытых заказов —
+    нет и запроса к WATA.
     """
     from src.payments import orders
 
     cfg = app[CFG_KEY]
-    client = app.get(PAYHOT_KEY)
+    client = app.get(WATA_KEY)
     if client is None:
         return 0
     now = datetime.now(timezone.utc)
-    since = now - timedelta(hours=cfg.payhot_order_hours)
-    slow_turn = pass_no % PAYHOT_SLOW_EVERY == 0
+    if pass_no % WATA_SLOW_EVERY == 0:
+        since = now - timedelta(hours=cfg.wata_order_hours)
+    else:
+        since = now - timedelta(minutes=cfg.wata_link_minutes) - orders.EXPIRY_GRACE
+    open_orders = await repo.wata_orders_to_check(since=since)
+    if not open_orders:
+        return 0
+    try:
+        transactions = await client.transactions(
+            since=min(o.created_at for o in open_orders) - WATA_CLOCK_SLACK)
+    except wata_mod.WataError as e:
+        log.warning("wata: транзакции не получены: %s", e)
+        return 0
     credited = 0
-    for order in await repo.payhot_orders_to_check(since=since):
-        if now - order.created_at > timedelta(hours=1) and not slow_turn:
-            continue
+    for order in open_orders:
         try:
-            got = await orders.settle(order.id, client)
+            got = await orders.settle(order, transactions, now=now)
         except Exception:  # noqa: BLE001 — один битый заказ не должен стопорить остальные
-            log.exception("payhot: опрос заказа %s упал", order.id)
+            log.exception("wata: разбор заказа %s упал", order.id)
             continue
         if got.credited:
             credited += 1
-            await _notify_payhot_credit(app[BOT_KEY], got)
+            await _notify_credit(app[BOT_KEY], got)
     return credited
 
 
-async def _payhot_lifecycle(app: web.Application):
-    """Клиент PayHot и фоновый опрос живут столько же, сколько приложение."""
+async def _wata_lifecycle(app: web.Application):
+    """Клиент WATA и фоновый опрос живут столько же, сколько приложение."""
     cfg = app[CFG_KEY]
     task = None
-    if PAYHOT_KEY not in app and cfg.payhot_api_key.strip():
-        app[PAYHOT_KEY] = payhot_mod.PayHotClient.from_settings(cfg)
-    if PAYHOT_KEY in app and cfg.payhot_poll_s > 0:
+    if WATA_KEY not in app and wata_mod.enabled(cfg):
+        app[WATA_KEY] = wata_mod.WataClient.from_settings(cfg)
+    if WATA_KEY in app and cfg.wata_poll_s > 0:
         async def loop() -> None:
             pass_no = 0
             while True:
-                await asyncio.sleep(cfg.payhot_poll_s)
+                await asyncio.sleep(cfg.wata_poll_s)
                 try:
-                    await payhot_poll_once(app, pass_no=pass_no)
+                    await wata_poll_once(app, pass_no=pass_no)
                 except Exception:  # noqa: BLE001
-                    log.exception("payhot: проход опроса упал")
+                    log.exception("wata: проход опроса упал")
                 pass_no += 1
 
         task = asyncio.create_task(loop())
@@ -2003,7 +1996,7 @@ async def _payhot_lifecycle(app: web.Application):
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
-    client = app.get(PAYHOT_KEY)
+    client = app.get(WATA_KEY)
     if client is not None and hasattr(client, "aclose"):
         await client.aclose()
 
@@ -2466,10 +2459,10 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_post("/api/covers", cover_create)
     app.router.add_get("/cover/{job_id}.jpg", cover_image)
     app.router.add_post("/api/invoice", invoice)
-    app[PAYHOT_LOCKS_KEY] = {}
-    app.router.add_post("/api/payhot/orders", payhot_order)
-    app.router.add_get("/api/payhot/orders/{order_id}", payhot_order_status)
-    app.cleanup_ctx.append(_payhot_lifecycle)
+    app[WATA_LOCKS_KEY] = {}
+    app.router.add_post("/api/wata/orders", wata_order)
+    app.router.add_get("/api/wata/orders/{order_id}", wata_order_status)
+    app.cleanup_ctx.append(_wata_lifecycle)
     app.router.add_post("/api/language", set_language)
     app.router.add_post("/api/settings", save_settings)
     app.router.add_get("/api/referrals", referrals)

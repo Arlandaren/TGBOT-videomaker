@@ -720,50 +720,44 @@ class Settings(BaseSettings):
     # Ноль выключает программу целиком: и бонусы, и раздел в приложении.
     referral_percent: int = Field(default=10, ge=0, le=100)
 
-    # ------------------------------------------------------------------ PayHot
-    # Оплата пакетов деньгами через PayHot (`src/payments/payhot.py`) — рядом со
-    # звёздами. Без ключа способов PayHot нет вовсе. Ключ — серверный секрет: в
-    # приложение и в журналы он не уходит.
-    payhot_base_url: str = "https://app.pay.hot"
-    payhot_api_key: str = ""
-    # Код кассы в кабинете. API берёт кассу из самого ключа, здесь — для сверки
-    # человеком и журналов.
-    payhot_terminal_ref: str = "main"
-    # Переключатели способов. Проверено на кассе 15–16 ноября 2026 пробными
-    # счетами: карта в RUB маршрута не имеет, поэтому «карта» — Visa/Mastercard
-    # в EUR; Apple Pay и Google Pay — тоже EUR; СБП и криптовалюта — в RUB.
-    # PAYMENT_ENABLED включает СБП (имя — из настроек владельца).
-    payhot_applepay_enabled: bool = True
-    payhot_payment_enabled: bool = True
-    payhot_card_enabled: bool = True
-    payhot_googlepay_enabled: bool = True
-    payhot_crypto_enabled: bool = True
-    # Нижние пороги в копейках/центах валюты способа: карта — в EUR (500 = €5),
-    # крипта — в RUB (100000 = 1000 ₽). Пакет дешевле порога этим способом не
-    # продаётся.
-    payhot_card_min_amount_minor: int = 500
-    payhot_crypto_min_amount_minor: int = 100000
-    # Куда PayHot вернёт человека после оплаты. Пусто — в чат с ботом.
-    payhot_return_url: str = ""
-    # Как часто бот сам спрашивает PayHot о неоплаченных заказах, секунд; 0 —
-    # не спрашивать (только приложение, пока открыто). Сколько часов заказ
-    # считается живым — счёт PayHot живёт меньше часа, три часа с запасом.
-    payhot_poll_s: int = 30
-    # Неделя, а не часы: оплата, подтверждённая поздно (manual_reconciliation,
-    # крипта после истечения счёта) или пока бот лежал, обязана дойти. Заказы
-    # старше часа опрашиваются реже (`server.PAYHOT_SLOW_EVERY`).
-    payhot_order_hours: int = 168
+    # ------------------------------------------------------------------ WATA
+    # Оплата пакетов рублями через WATA (`src/payments/wata.py`) — рядом со
+    # звёздами. Без токена способа WATA нет вовсе. Токен — Access Token
+    # терминала из кабинета merchant.wata.pro (живёт от 1 до 12 месяцев, потом
+    # API отвечает 401 и нужен новый); серверный секрет: в приложение и в
+    # журналы он не уходит.
+    wata_base_url: str = "https://api.wata.pro/api/h2h"
+    wata_token: str = ""
+    # Сколько живёт ссылка на оплату, минут. WATA принимает от 10 минут до 30 дней.
+    wata_link_minutes: int = Field(default=60, ge=10, le=30 * 24 * 60)
+    # Куда WATA вернёт человека после оплаты. Пусто — в чат с ботом.
+    wata_return_url: str = ""
+    # Как часто бот спрашивает WATA о неоплаченных заказах, секунд; 0 — не
+    # спрашивать вовсе. Не чаще раза в 46 секунд: GET у WATA — раз в 45 секунд
+    # на адрес, лишний запрос получает 429.
+    wata_poll_s: int = 50
+    # Неделя, а не время жизни ссылки: оплата, которую банк подтвердил поздно
+    # или пока бот лежал, обязана дойти. Заказы, чья ссылка уже истекла,
+    # опрашиваются реже (`server.WATA_SLOW_EVERY`).
+    wata_order_hours: int = 168
 
     # ------------------------------------------------------------------ прочее
     debug: bool = False
     log_level: str = "INFO"
 
-    @field_validator("payhot_return_url")
+    @field_validator("wata_return_url")
     @classmethod
     def _https_return_url(cls, v: str) -> str:
-        # PayHot принимает только непустой HTTPS-адрес; иначе каждый счёт падал бы с 502.
+        # Человек возвращается из браузера телефона: только HTTPS-адрес.
         if v.strip() and not v.strip().startswith("https://"):
-            raise ValueError("PAYHOT_RETURN_URL: нужен https://-адрес")
+            raise ValueError("WATA_RETURN_URL: нужен https://-адрес")
+        return v
+
+    @field_validator("wata_poll_s")
+    @classmethod
+    def _poll_within_wata_limit(cls, v: int) -> int:
+        if v and v < 46:
+            raise ValueError("WATA_POLL_S: 0 или не меньше 46 — лимит WATA раз в 45 секунд")
         return v
 
     @field_validator("token_packages", mode="before")

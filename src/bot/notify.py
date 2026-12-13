@@ -7,7 +7,7 @@
 Бот сам раз в несколько секунд берёт из базы новых
 пользователей и новые оплаты. Опрос, а не вызов из мест регистрации и оплаты:
 пользователя заводят полдюжины обработчиков и Mini App, оплата приходит звёздами
-и через PayHot, а таблицы `users` и `payments` видят всё это сразу.
+и через WATA, а таблицы `users` и `payments` видят всё это сразу.
 
 Куда слать и до какого места уже отослано — в файле `data/notify.json`: он
 переживает перезапуск и выкладку (`update.sh` папку `data/` не трогает).
@@ -130,9 +130,9 @@ def registration_text(user: User, total: int) -> str:
 
 def payment_text(payment: Payment, user: User | None, count: int) -> str:
     if payment.rub:
-        # payload рублёвой оплаты: `payhot:<способ>:tokens:<N>`.
+        # payload рублёвой оплаты: `wata:<способ>:tokens:<N>` (до 13.12.2026 — `payhot:…`).
         parts = payment.payload.split(":")
-        way = f" ({html.escape(parts[1])})" if len(parts) > 1 and parts[0] == "payhot" else ""
+        way = f" ({html.escape(parts[1])})" if len(parts) > 1 and parts[0] in ("wata", "payhot") else ""
         amount = f"{payment.rub} ₽{way}"
     else:
         amount = f"{payment.stars} ⭐"

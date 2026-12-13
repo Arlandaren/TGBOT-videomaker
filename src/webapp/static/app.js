@@ -168,7 +168,7 @@ const I18N = {
     "method.applepay": "Apple Pay", "method.googlepay": "Google Pay",
     "method.card": "Visa / Mastercard (Европа) 🌍", "method.sbp": "СБП 💳", "method.crypto": "Криптовалюта 🪙",
     "method.stars": "Telegram Stars ⭐", "method.from": "от {n} ₽",
-    "pay.opening": "Открываю оплату…", "pay.waiting": "Ждём оплату — после оплаты вернитесь в приложение",
+    "pay.opening": "Открываю оплату…", "pay.waiting": "Ждём оплату — после оплаты вернитесь в приложение: токены придут в течение минуты",
     "pay.not_paid": "Оплата не прошла. Деньги не списаны — попробуйте ещё раз или другим способом.",
     "pay.title": "Оплата", "pay.update": "Обновите Telegram — эта версия не умеет оплату звёздами.",
     "pay.failed": "Оплата не прошла", "pay.failed_text": "Звёзды не списаны. Попробуйте ещё раз.",
@@ -365,7 +365,7 @@ const I18N = {
     "method.applepay": "Apple Pay", "method.googlepay": "Google Pay",
     "method.card": "Visa / Mastercard (Europe) 🌍", "method.sbp": "SBP 💳", "method.crypto": "Crypto 🪙",
     "method.stars": "Telegram Stars ⭐", "method.from": "from {n} ₽",
-    "pay.opening": "Opening the payment page…", "pay.waiting": "Waiting for the payment — come back to the app after paying",
+    "pay.opening": "Opening the payment page…", "pay.waiting": "Waiting for the payment — come back to the app after paying: tokens arrive within a minute",
     "pay.not_paid": "The payment didn't go through. Nothing was charged — try again or another method.",
     "pay.title": "Payment", "pay.update": "Please update Telegram — this version can't pay with Stars.",
     "pay.failed": "Payment failed", "pay.failed_text": "No Stars were charged. Please try again.",
@@ -2754,7 +2754,7 @@ function renderTariffs() {
   $("#pay").hidden = !chosen || !method;
 }
 
-// Способы оплаты как их прислал сервер: PayHot (карта, СБП, крипта) и звёзды.
+// Способы оплаты как их прислал сервер: СБП через WATA и звёзды.
 // Способ с порогом выше цены пакета виден, но выбрать его нельзя — подпись
 // «от N ₽» объясняет почему. → выбранный способ или null.
 function renderPayMethods(pkg) {
@@ -2782,17 +2782,17 @@ function renderPayMethods(pkg) {
   return list.find((m) => m.key === state.payMethod) || null;
 }
 
-// Оплата через PayHot: счёт на сервере → страница оплаты в браузере → статус
-// спрашиваем у сервера, а тот — у PayHot. Возврат из браузера сам по себе
-// ничего не подтверждает; зачисляет сервер (и фоновый опрос в боте, если
-// приложение закроют).
-let payhotWatch = null;
-async function buyPayhot(tokens, method) {
+// Оплата через WATA: заказ на сервере → страница оплаты в браузере → статус
+// спрашиваем у сервера. Сам сервер узнаёт об оплате фоновым опросом WATA (её
+// лимит — запрос раз в 45 секунд), поэтому токены приходят в пределах минуты
+// после оплаты. Возврат из браузера сам по себе ничего не подтверждает.
+let wataWatch = null;
+async function buyWata(tokens) {
   haptic();
   toast(tr("pay.opening"));
   let order;
   try {
-    order = await api("/api/payhot/orders", { method: "POST", body: { tokens, method } });
+    order = await api("/api/wata/orders", { method: "POST", body: { tokens } });
   } catch (e) {
     hideToast();
     popup(tr("err.title"), e.message);
@@ -2800,11 +2800,11 @@ async function buyPayhot(tokens, method) {
   }
   if (tg && tg.openLink) tg.openLink(order.url);
   else window.open(order.url, "_blank");
-  watchPayhot(order.order_id, tokens);
+  watchWata(order.order_id, tokens);
 }
 
-function watchPayhot(orderId, tokens) {
-  if (payhotWatch) payhotWatch.stop();
+function watchWata(orderId, tokens) {
+  if (wataWatch) wataWatch.stop();
   const started = Date.now();
   let timer = null;
   let stopped = false;
@@ -2812,8 +2812,8 @@ function watchPayhot(orderId, tokens) {
   const check = async () => {
     if (stopped) return;
     try {
-      const st = await api(`/api/payhot/orders/${orderId}`);
-      if (st.status === "succeeded") {
+      const st = await api(`/api/wata/orders/${orderId}`);
+      if (st.credited || st.status === "paid") {
         stop();
         haptic("success");
         await refreshBoot();
@@ -2826,13 +2826,13 @@ function watchPayhot(orderId, tokens) {
         return;
       }
     } catch (_) { /* сеть мигнула — спросим ещё раз */ }
-    // Счёт PayHot живёт до часа; дальше доспросит фоновый опрос в боте.
-    if (Date.now() - started < 60 * 60 * 1000) timer = setTimeout(check, 4000);
+    // Ссылка WATA живёт час; дальше доспросит фоновый опрос в боте.
+    if (Date.now() - started < 75 * 60 * 1000) timer = setTimeout(check, 4000);
   };
   // Вернулись из браузера — спрашиваем сразу, не дожидаясь таймера.
   const now = () => { if (document.visibilityState === "visible") { clearTimeout(timer); check(); } };
   document.addEventListener("visibilitychange", now);
-  payhotWatch = { stop };
+  wataWatch = { stop };
   toast(tr("pay.waiting"));
   timer = setTimeout(check, 4000);
 }
@@ -4604,7 +4604,7 @@ async function main() {
     btn.disabled = true;
     try {
       if (state.payMethod === "stars") await buy(state.pkg);
-      else await buyPayhot(state.pkg, state.payMethod);
+      else await buyWata(state.pkg);
     } finally {
       btn.disabled = false;
     }

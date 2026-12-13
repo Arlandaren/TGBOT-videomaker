@@ -452,7 +452,7 @@ async def booted(tmp_path, monkeypatch):
     async def upsert(user_id, **fields):
         return SimpleNamespace(
             id=user_id, balance=3, videos_done=1, preset="pulse", settings={}, lang=None, ref_credit=0,
-            username=fields.get("username"), first_name=fields.get("first_name"),
+            is_blocked=False, username=fields.get("username"), first_name=fields.get("first_name"),
             language_code=fields.get("language_code"), is_admin=fields.get("is_admin", False),
         )
 
@@ -964,33 +964,29 @@ async def test_an_invoice_is_for_tokens_at_the_current_price(booted):
     assert r.status == 400
 
 
-# ------------------------------------------------------------------ PayHot
+# ------------------------------------------------------------------ WATA
 
 
-class FakePayHotClient:
+class FakeWataClient:
     def __init__(self):
         self.created = []
-        self.euro_asked = []
+        self.since = []
+        self.transactions_result = []
 
-    async def create_payment(self, **k):
-        from src.payments.payhot import Created
+    async def create_link(self, **k):
+        from src.payments.wata import Link
 
         self.created.append(k)
-        return Created(payment_id="pay-9", checkout_url="https://go.pay.hot/pay/x#t=s")
+        return Link(link_id=f"link-{len(self.created)}", url="https://payment.wata.pro/pay-form/x")
 
-    async def euro_for_rubles(self, rub_minor, method="card"):
-        self.euro_asked.append((rub_minor, method))
-        return 1309 if method == "card" else 1434
-
-    async def get_payment(self, payment_id):
-        from src.payments.payhot import Status
-
-        return Status(status="succeeded", amount_minor=109900, currency="RUB", order_ref="")
+    async def transactions(self, *, since):
+        self.since.append(since)
+        return self.transactions_result
 
 
 @pytest.fixture
 async def paying(tmp_path, monkeypatch):
-    """Приложение с ключом PayHot, двойником его API и базы."""
+    """Приложение с токеном WATA, двойником её API и базы."""
     import uuid
     from types import SimpleNamespace
 
@@ -998,7 +994,7 @@ async def paying(tmp_path, monkeypatch):
     from src.webapp import server as mod
     from src.webapp.server import create_app
 
-    store: dict = {"orders": {}, "settled": []}
+    store: dict = {"orders": {}}
 
     async def upsert(user_id, **f):
         return SimpleNamespace(id=user_id, balance=0, videos_done=0, preset="pulse", settings={},
@@ -1010,12 +1006,14 @@ async def paying(tmp_path, monkeypatch):
         return None
 
     async def create_order(**k):
-        order = SimpleNamespace(id=uuid.uuid4(), payment_id=None, status="created", credited=False, **k)
+        order = SimpleNamespace(id=uuid.uuid4(), link_id=None, expires_at=None, status="created",
+                                credited=False, **k)
         store["orders"][order.id] = order
         return order
 
-    async def set_payment(order_id, payment_id):
-        store["orders"][uuid.UUID(str(order_id))].payment_id = payment_id
+    async def set_link(order_id, link_id, expires_at):
+        order = store["orders"][uuid.UUID(str(order_id))]
+        order.link_id, order.expires_at = link_id, expires_at
 
     async def get_order(order_id):
         return store["orders"].get(uuid.UUID(str(order_id)))
@@ -1025,29 +1023,27 @@ async def paying(tmp_path, monkeypatch):
 
     monkeypatch.setattr(repo, "upsert_user", upsert)
     monkeypatch.setattr(repo, "get_user", no_user)
-    monkeypatch.setattr(repo, "create_payhot_order", create_order)
-    monkeypatch.setattr(repo, "set_payhot_payment", set_payment)
-    monkeypatch.setattr(repo, "get_payhot_order", get_order)
+    monkeypatch.setattr(repo, "create_wata_order", create_order)
+    monkeypatch.setattr(repo, "set_wata_link", set_link)
+    monkeypatch.setattr(repo, "get_wata_order", get_order)
 
     async def no_recent_orders(user_id, *, since):
         return 0
 
-    monkeypatch.setattr(repo, "count_payhot_orders", no_recent_orders)
-    fake = FakePayHotClient()
-    cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path, payhot_api_key="phk_test",
-                   payhot_poll_s=0)
+    monkeypatch.setattr(repo, "count_wata_orders", no_recent_orders)
+    fake = FakeWataClient()
+    cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path, wata_token="eyJ.test",
+                   wata_poll_s=0, brand_name="ClipLy")
     app = create_app(bot=SimpleNamespace(me=me), cfg=cfg)  # type: ignore[arg-type]
-    app[mod.PAYHOT_KEY] = fake
+    app[mod.WATA_KEY] = fake
     async with TestClient(TestServer(app)) as c:
         yield c, fake, store
 
 
-async def test_bootstrap_lists_the_payhot_methods_and_stars(paying):
+async def test_bootstrap_lists_sbp_then_stars(paying):
     c, _, _ = paying
     body = await (await c.get("/api/bootstrap", headers=auth())).json()
-    # Кошельки — в самом конце, после звёзд (просьба владельца 16.11.2026).
-    assert [m["key"] for m in body["pay_methods"]] == [
-        "sbp", "card", "crypto", "stars", "applepay", "googlepay"]
+    assert [(m["key"], m["kind"]) for m in body["pay_methods"]] == [("sbp", "wata"), ("stars", "stars")]
 
 
 async def test_bootstrap_tells_the_app_how_big_a_file_the_chat_takes(booted):
@@ -1056,115 +1052,92 @@ async def test_bootstrap_tells_the_app_how_big_a_file_the_chat_takes(booted):
     assert body["limits"]["chat_mb"] == 20
 
 
-async def test_bootstrap_without_a_key_offers_only_stars(booted):
+async def test_bootstrap_without_a_token_offers_only_stars(booted):
     body = await (await booted.get("/api/bootstrap", headers=auth())).json()
     assert [m["key"] for m in body["pay_methods"]] == ["stars"]
 
 
-async def test_a_crypto_order_is_billed_in_the_package_rubles(paying):
+async def test_an_order_is_billed_in_the_package_rubles(paying):
+    from datetime import datetime, timedelta, timezone
+
     c, fake, store = paying
-    r = await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"}, headers=auth())
+    r = await c.post("/api/wata/orders", json={"tokens": 240}, headers=auth())
     assert r.status == 200
     body = await r.json()
-    assert body["url"] == "https://go.pay.hot/pay/x#t=s"
+    assert body["url"] == "https://payment.wata.pro/pay-form/x"
     [order] = store["orders"].values()
     assert str(order.id) == body["order_id"]
-    assert (order.user_id, order.tokens, order.rub, order.method, order.currency, order.amount_minor) == (
-        42, 240, 1099, "crypto", "RUB", 109900)
-    assert order.payment_id == "pay-9"
+    assert (order.user_id, order.tokens, order.rub, order.amount_minor) == (42, 240, 1099, 109900)
+    assert order.link_id == "link-1"
     [k] = fake.created
-    assert k["order_ref"] == str(order.id) and k["amount_minor"] == 109900 and k["currency"] == "RUB"
-    assert k["method"] == "crypto" and k["customer_id"] == "tg-42"
-    assert k["success_url"] == "https://t.me/ClipLy_app"
-
-
-async def test_a_card_order_is_billed_in_euros_from_payhots_estimate(paying):
-    c, fake, store = paying
-    r = await c.post("/api/payhot/orders", json={"tokens": 590, "method": "card"}, headers=auth())
-    assert r.status == 200
-    [order] = store["orders"].values()
-    assert fake.euro_asked == [(279900, "card")]
-    assert (order.currency, order.amount_minor, order.rub) == ("EUR", 1309, 2799)
-
-
-@pytest.mark.parametrize("method", ["applepay", "googlepay"])
-async def test_a_wallet_order_is_its_own_method_in_euros(paying, method):
-    c, fake, store = paying
-    r = await c.post("/api/payhot/orders", json={"tokens": 240, "method": method}, headers=auth())
-    assert r.status == 200
-    [order] = store["orders"].values()
-    assert fake.euro_asked == [(109900, method)]
-    assert (order.method, order.currency, order.amount_minor) == (method, "EUR", 1434)
-    assert fake.created[0]["method"] == method
+    assert k["order_id"] == str(order.id) and k["amount_minor"] == 109900
+    assert k["description"] == "ClipLy: 240 токенов"
+    assert k["return_url"] == "https://t.me/ClipLy_app"
+    # Ссылка живёт час (настройка по умолчанию), и тот же срок записан в заказ.
+    left = k["expires_at"] - datetime.now(timezone.utc)
+    assert timedelta(minutes=59) < left <= timedelta(minutes=60)
+    assert order.expires_at == k["expires_at"]
 
 
 @pytest.mark.parametrize("body", [
-    {"tokens": 300, "method": "crypto"},     # нет такого пакета
-    {"tokens": 240, "method": "bank"},       # такого способа нет
-    {"tokens": 240, "method": "stars"},      # звёзды — другой путь
-    {"tokens": "x", "method": "crypto"},
+    {"tokens": 300},     # нет такого пакета
+    {"tokens": "x"},
+    {},
 ])
-async def test_a_wrong_order_is_refused_before_payhot(paying, body):
+async def test_a_wrong_order_is_refused_before_wata(paying, body):
     c, fake, store = paying
-    r = await c.post("/api/payhot/orders", json=body, headers=auth())
+    r = await c.post("/api/wata/orders", json=body, headers=auth())
     assert r.status == 400
     assert fake.created == [] and store["orders"] == {}
 
 
-async def test_crypto_below_its_minimum_is_refused(paying, monkeypatch):
-    from src.webapp import server as mod
+async def test_without_a_token_there_is_no_ruble_order(booted):
+    r = await booted.post("/api/wata/orders", json={"tokens": 240}, headers=auth())
+    assert r.status == 400
 
+
+async def test_the_order_status_comes_from_our_base(paying):
+    """WATA тут не спрашивается: её GET — раз в 45 секунд, опрос ведёт фон."""
     c, fake, store = paying
-    cfg = c.server.app[mod.CFG_KEY]
-    monkeypatch.setattr(cfg, "payhot_crypto_min_amount_minor", 200000)
-    r = await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"}, headers=auth())
-    assert r.status == 400 and fake.created == []
-
-
-async def test_the_order_status_settles_the_payment(paying, monkeypatch):
-    from src.payments import orders
-    from src.payments.orders import Settled
-
-    c, fake, store = paying
-    order_id = (await (await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"},
+    order_id = (await (await c.post("/api/wata/orders", json={"tokens": 240},
                                     headers=auth())).json())["order_id"]
-    seen = []
-
-    async def settle(oid, client):
-        seen.append((str(oid), client))
-        return Settled("succeeded", True, True, 240, 42)
-
-    monkeypatch.setattr(orders, "settle", settle)
-    r = await c.get(f"/api/payhot/orders/{order_id}", headers=auth())
-    assert r.status == 200
-    assert (await r.json())["status"] == "succeeded"
-    assert seen == [(order_id, fake)]
+    body = await (await c.get(f"/api/wata/orders/{order_id}", headers=auth())).json()
+    assert body == {"status": "created", "final": False, "credited": False}
+    order = next(iter(store["orders"].values()))
+    order.status, order.credited = "paid", True
+    body = await (await c.get(f"/api/wata/orders/{order_id}", headers=auth())).json()
+    assert body == {"status": "paid", "final": True, "credited": True}
+    order.status, order.credited = "expired", False
+    assert (await (await c.get(f"/api/wata/orders/{order_id}", headers=auth())).json())["final"] is True
+    assert fake.since == []
 
 
 async def test_someone_elses_order_is_not_found(paying):
     c, _, _ = paying
-    order_id = (await (await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"},
+    order_id = (await (await c.post("/api/wata/orders", json={"tokens": 240},
                                     headers=auth())).json())["order_id"]
-    assert (await c.get(f"/api/payhot/orders/{order_id}", headers=auth(43))).status == 404
-    assert (await c.get("/api/payhot/orders/not-a-uuid", headers=auth())).status == 404
+    assert (await c.get(f"/api/wata/orders/{order_id}", headers=auth(43))).status == 404
+    assert (await c.get("/api/wata/orders/not-a-uuid", headers=auth())).status == 404
 
 
-async def test_a_payhot_refusal_is_a_clear_error(paying):
-    from src.payments.payhot import PayHotError
+async def test_a_wata_refusal_is_a_clear_error(paying):
+    from src.payments.wata import WataError
 
     c, fake, store = paying
 
     async def refuse(**k):
-        raise PayHotError("payment_route_unavailable", "no route")
+        raise WataError("http_401")
 
-    fake.create_payment = refuse
-    r = await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"}, headers=auth())
+    fake.create_link = refuse
+    r = await c.post("/api/wata/orders", json={"tokens": 240}, headers=auth())
     assert r.status == 503, "502 Cloudflare подменяет своей страницей"
-    assert "недоступен" in (await r.json())["error"]
+    assert "не ответила" in (await r.json())["error"]
 
 
 async def test_the_background_poll_credits_and_tells_the_user(paying, monkeypatch):
-    """Человек оплатил и закрыл приложение — токены всё равно придут, и бот скажет."""
+    """Человек оплатил и закрыл приложение — токены всё равно придут, и бот скажет.
+    И весь проход — один запрос к WATA, сколько бы заказов ни ждало."""
+    from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
 
     from src.db import repo
@@ -1180,28 +1153,96 @@ async def test_the_background_poll_credits_and_tells_the_user(paying, monkeypatc
         sent.append((chat_id, text))
 
     app[mod.BOT_KEY].send_message = send_message
-    from datetime import datetime, timezone
-
-    o1, o2, o3 = (SimpleNamespace(id=f"o{i}", created_at=datetime.now(timezone.utc)) for i in range(3))
+    now = datetime.now(timezone.utc)
+    o1, o2, o3 = (SimpleNamespace(id=f"o{i}", created_at=now - timedelta(minutes=i)) for i in range(3))
 
     async def to_check(*, since):
         return [o1, o2, o3]
 
-    async def settle(oid, client):
-        if oid == "o2":
-            raise RuntimeError("битый заказ")
-        if oid == "o1":
-            return Settled("succeeded", True, True, 240, 42)
-        return Settled("processing", False, False, 240, 42)
+    seen = []
 
-    monkeypatch.setattr(repo, "payhot_orders_to_check", to_check)
+    async def settle(order, transactions, *, now=None):
+        seen.append((order.id, transactions))
+        if order.id == "o1":
+            raise RuntimeError("битый заказ")
+        if order.id == "o0":
+            return Settled("paid", True, True, 240, 42)
+        return Settled("pending", False, False, 240, 42)
+
+    fake.transactions_result = ["tx"]
+    monkeypatch.setattr(repo, "wata_orders_to_check", to_check)
     monkeypatch.setattr(orders, "settle", settle)
-    assert await mod.payhot_poll_once(app) == 1
+    assert await mod.wata_poll_once(app) == 1
     assert len(sent) == 1 and sent[0][0] == 42 and "240" in sent[0][1]
+    assert [oid for oid, _ in seen] == ["o0", "o1", "o2"]
+    assert all(t == ["tx"] for _, t in seen)
+    # Один запрос — с самого старого заказа, с запасом на расхождение часов.
+    assert fake.since == [o3.created_at - mod.WATA_CLOCK_SLACK]
+
+
+async def test_no_open_orders_no_request_to_wata(paying, monkeypatch):
+    from src.db import repo
+    from src.webapp import server as mod
+
+    c, fake, store = paying
+
+    async def to_check(*, since):
+        return []
+
+    monkeypatch.setattr(repo, "wata_orders_to_check", to_check)
+    assert await mod.wata_poll_once(c.server.app) == 0
+    assert fake.since == []
+
+
+async def test_wata_not_answering_credits_nothing_and_breaks_nothing(paying, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from src.db import repo
+    from src.payments.wata import WataError
+    from src.webapp import server as mod
+
+    c, fake, store = paying
+
+    async def to_check(*, since):
+        return [SimpleNamespace(id="o", created_at=datetime.now(timezone.utc))]
+
+    async def limited(*, since):
+        raise WataError("http_429", retry_after=45)
+
+    monkeypatch.setattr(repo, "wata_orders_to_check", to_check)
+    fake.transactions = limited
+    assert await mod.wata_poll_once(c.server.app) == 0
+
+
+async def test_expired_links_are_polled_rarely_not_never(paying, monkeypatch):
+    """Живые ссылки — каждый проход; истёкшие — раз в несколько проходов, но до
+    недели: оплата, подтверждённая поздно или пока бот лежал, всё равно дойдёт."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.db import repo
+    from src.webapp import server as mod
+
+    c, fake, store = paying
+    now = datetime.now(timezone.utc)
+    windows = []
+
+    async def to_check(*, since):
+        windows.append(now - since)
+        return []
+
+    monkeypatch.setattr(repo, "wata_orders_to_check", to_check)
+    for n in range(mod.WATA_SLOW_EVERY):
+        await mod.wata_poll_once(c.server.app, pass_no=n)
+    wide = [w for w in windows if w >= timedelta(days=6)]
+    assert len(wide) == 1, "истёкшие заказы — раз в WATA_SLOW_EVERY проходов"
+    narrow = [w for w in windows if w < timedelta(days=6)]
+    # Живая ссылка (час) плюс запас на попытку последних секунд.
+    assert all(timedelta(minutes=60) < w < timedelta(minutes=80) for w in narrow)
 
 
 async def test_too_many_orders_in_a_row_are_refused(paying, monkeypatch):
-    """Каждый заказ — настоящий счёт в PayHot и работа для фонового опроса."""
+    """Каждый заказ — настоящая ссылка в WATA и работа для фонового опроса."""
     from src.db import repo
 
     c, fake, store = paying
@@ -1209,58 +1250,15 @@ async def test_too_many_orders_in_a_row_are_refused(paying, monkeypatch):
     async def count(user_id, *, since):
         return len(store["orders"])
 
-    monkeypatch.setattr(repo, "count_payhot_orders", count)
+    monkeypatch.setattr(repo, "count_wata_orders", count)
     for _ in range(5):
-        assert (await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"},
-                             headers=auth())).status == 200
-    assert (await c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"},
-                         headers=auth())).status == 429
+        assert (await c.post("/api/wata/orders", json={"tokens": 240}, headers=auth())).status == 200
+    assert (await c.post("/api/wata/orders", json={"tokens": 240}, headers=auth())).status == 429
     assert len(fake.created) == 5
 
 
-def test_an_http_return_url_is_a_config_error():
-    with pytest.raises(ValueError):
-        Settings(_env_file=None, payhot_return_url="http://example.com")
-
-
-async def test_old_orders_are_polled_rarely_not_never(paying, monkeypatch):
-    """Свежие — каждый проход; старше часа — раз в несколько проходов, но до
-    недели: оплата, подтверждённая поздно или пока бот лежал, всё равно дойдёт."""
-    from datetime import datetime, timedelta, timezone
-    from types import SimpleNamespace
-
-    from src.db import repo
-    from src.payments import orders
-    from src.payments.orders import Settled
-    from src.webapp import server as mod
-
-    c, fake, store = paying
-    now = datetime.now(timezone.utc)
-    fresh = SimpleNamespace(id="fresh", created_at=now - timedelta(minutes=5))
-    old = SimpleNamespace(id="old", created_at=now - timedelta(days=2))
-    seen_since = []
-
-    async def to_check(*, since):
-        seen_since.append(since)
-        return [fresh, old]
-
-    asked = []
-
-    async def settle(oid, client):
-        asked.append(oid)
-        return Settled("processing", False, False, 240, 42)
-
-    monkeypatch.setattr(repo, "payhot_orders_to_check", to_check)
-    monkeypatch.setattr(orders, "settle", settle)
-    for n in range(mod.PAYHOT_SLOW_EVERY):
-        await mod.payhot_poll_once(c.server.app, pass_no=n)
-    assert asked.count("fresh") == mod.PAYHOT_SLOW_EVERY
-    assert asked.count("old") == 1
-    assert now - seen_since[0] >= timedelta(days=6), "окно опроса короче недели"
-
-
 async def test_orders_sent_all_at_once_still_respect_the_limit(paying, monkeypatch):
-    """Проверка лимита и создание счёта разделены походом в PayHot. Десять
+    """Проверка лимита и запись заказа разделены походом в базу. Десять
     запросов разом не должны все пройти проверку до первой записи."""
     import asyncio
 
@@ -1273,17 +1271,16 @@ async def test_orders_sent_all_at_once_still_respect_the_limit(paying, monkeypat
         await asyncio.sleep(0.01)  # как настоящая база: пока считаем, приходят соседние запросы
         return n
 
-    real_create = fake.create_payment
+    real_create = fake.create_link
 
     async def slow_create(**k):
         await asyncio.sleep(0.05)
         return await real_create(**k)
 
-    monkeypatch.setattr(repo, "count_payhot_orders", count)
-    fake.create_payment = slow_create
+    monkeypatch.setattr(repo, "count_wata_orders", count)
+    fake.create_link = slow_create
     got = await asyncio.gather(*(
-        c.post("/api/payhot/orders", json={"tokens": 240, "method": "crypto"}, headers=auth())
-        for _ in range(10)
+        c.post("/api/wata/orders", json={"tokens": 240}, headers=auth()) for _ in range(10)
     ))
     assert sorted(r.status for r in got) == [200] * 5 + [429] * 5
     assert len(fake.created) == 5

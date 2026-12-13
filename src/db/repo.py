@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.core.config import Settings, settings as default_settings
-from src.db.models import Base, Job, JobStatus, LLMCall, Payment, PayhotOrder, User
+from src.db.models import Base, Job, JobStatus, LLMCall, Payment, User, WataOrder
 from src.llm.client import Usage
 
 log = logging.getLogger(__name__)
@@ -862,78 +862,80 @@ async def cost_report(days: int = 7) -> list[dict[str, Any]]:
         return [dict(row._mapping) for row in (await s.execute(q)).all()]
 
 
-# ------------------------------------------------------------------ PayHot
+# ------------------------------------------------------------------ WATA
 
 
-async def create_payhot_order(
-    *, user_id: int, tokens: int, rub: int, method: str, currency: str, amount_minor: int
-) -> PayhotOrder:
+async def create_wata_order(*, user_id: int, tokens: int, rub: int, amount_minor: int) -> WataOrder:
     async with session() as s:
-        order = PayhotOrder(user_id=user_id, tokens=tokens, rub=rub, method=method,
-                            currency=currency, amount_minor=amount_minor)
+        order = WataOrder(user_id=user_id, tokens=tokens, rub=rub, amount_minor=amount_minor)
         s.add(order)
         await s.flush()
         await s.refresh(order)
         return order
 
 
-async def set_payhot_payment(order_id: uuid.UUID | str, payment_id: str) -> None:
+async def set_wata_link(order_id: uuid.UUID | str, link_id: str, expires_at: datetime) -> None:
     async with session() as s:
         await s.execute(
-            update(PayhotOrder).where(PayhotOrder.id == uuid.UUID(str(order_id)))
-            .values(payment_id=payment_id)
+            update(WataOrder).where(WataOrder.id == uuid.UUID(str(order_id)))
+            .values(link_id=link_id, expires_at=expires_at)
         )
 
 
-async def get_payhot_order(order_id: uuid.UUID | str) -> PayhotOrder | None:
+async def get_wata_order(order_id: uuid.UUID | str) -> WataOrder | None:
     async with session() as s:
-        return await s.get(PayhotOrder, uuid.UUID(str(order_id)))
+        return await s.get(WataOrder, uuid.UUID(str(order_id)))
 
 
-async def set_payhot_status(order_id: uuid.UUID | str, status: str, *, credited: bool | None = None) -> None:
+async def set_wata_status(
+    order_id: uuid.UUID | str, status: str, *, credited: bool | None = None,
+    transaction_id: str | None = None,
+) -> None:
     """Статус заказа — только пока он не зачислен.
 
-    Без этого условия запоздалая запись опроса («processing», прочитанное до
+    Без этого условия запоздалая запись прохода («pending», прочитанное до
     оплаты) превращала зачисленный заказ обратно в незавершённый, и приложение
-    говорило оплатившему «оплата не прошла».
+    говорило оплатившему, что оплаты нет.
     """
     values: dict[str, Any] = {"status": status[:32]}
     if credited is not None:
         values["credited"] = credited
+    if transaction_id is not None:
+        values["transaction_id"] = transaction_id[:64]
     async with session() as s:
         await s.execute(
-            update(PayhotOrder)
-            .where(PayhotOrder.id == uuid.UUID(str(order_id)), PayhotOrder.credited.is_(False))
+            update(WataOrder)
+            .where(WataOrder.id == uuid.UUID(str(order_id)), WataOrder.credited.is_(False))
             .values(**values)
         )
 
 
-# Статусы, после которых заказ больше не спрашивают: наш mismatch (оплачено не
-# то — разбирает человек) и возврат. `cancelled` и `failed` сюда НЕ входят:
-# PayHot пишет, что после позднего подтверждения они уточняются до succeeded
-# (крипта пришла после истечения счёта), и такой заказ обязан дождаться токенов.
-PAYHOT_CLOSED = ("mismatch", "refunded")
+# Статус, после которого заказ больше не спрашивают: наш mismatch (оплачено не
+# то — разбирает человек). `expired` и `declined` сюда НЕ входят: банк может
+# подтвердить оплату позже, чем истекла ссылка, и такой заказ обязан дождаться
+# своих токенов.
+WATA_CLOSED = ("mismatch",)
 
 
-async def payhot_orders_to_check(*, since: datetime) -> list[PayhotOrder]:
-    """Незачисленные заказы со счётом, созданные после `since`, — для фонового опроса."""
+async def wata_orders_to_check(*, since: datetime) -> list[WataOrder]:
+    """Незачисленные заказы со ссылкой, созданные после `since`, — для фонового опроса."""
     async with session() as s:
         q = (
-            select(PayhotOrder)
+            select(WataOrder)
             .where(
-                PayhotOrder.created_at >= since,
-                PayhotOrder.payment_id.is_not(None),
-                PayhotOrder.credited.is_(False),
-                PayhotOrder.status.not_in(PAYHOT_CLOSED),
+                WataOrder.created_at >= since,
+                WataOrder.link_id.is_not(None),
+                WataOrder.credited.is_(False),
+                WataOrder.status.not_in(WATA_CLOSED),
             )
-            .order_by(PayhotOrder.created_at)
+            .order_by(WataOrder.created_at)
         )
         return list((await s.execute(q)).scalars())
 
 
-async def count_payhot_orders(user_id: int, *, since: datetime) -> int:
+async def count_wata_orders(user_id: int, *, since: datetime) -> int:
     async with session() as s:
-        q = select(func.count()).select_from(PayhotOrder).where(
-            PayhotOrder.user_id == user_id, PayhotOrder.created_at >= since
+        q = select(func.count()).select_from(WataOrder).where(
+            WataOrder.user_id == user_id, WataOrder.created_at >= since
         )
         return int((await s.execute(q)).scalar_one())

@@ -1793,6 +1793,7 @@ async def test_bootstrap_carries_the_profile_links_and_the_referral_share(booted
     assert body["links"]["offer"] == "/legal/offer" and body["links"]["privacy"] == "/legal/privacy"
     # 30 % — и токенами, и партнёру деньгами (просьба владельца 14.12.2026).
     assert body["referral"]["percent"] == 30 and body["referral"]["partner"] is False
+    assert body["referral"]["second"] == 10, "процент с друзей друзей (просьба владельца 15.12.2026)"
     assert "partner_percent" not in body
 
 
@@ -1821,6 +1822,26 @@ async def test_become_partner_switches_at_once_and_referrals_show_money(booted, 
     body = await (await booted.get("/api/referrals?days=0", headers=auth(42))).json()
     assert body["stats"]["earned_kopecks"] == 32970
     assert body["friends"][0]["earned_kopecks"] == 32970
+
+
+async def test_the_history_tells_a_friend_of_a_friend_bonus_apart(booted, monkeypatch):
+    """В «Истории» бонус со второго круга подписан по-своему: он не за своего друга."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.db import repo
+
+    now = datetime.now(timezone.utc)
+
+    async def payments(user_id, limit=50):
+        return []
+
+    async def bonuses(user_id, limit=50):
+        return [(now, 200, 2), (now - timedelta(minutes=1), 600, 1)]
+
+    monkeypatch.setattr(repo, "user_payments", payments)
+    monkeypatch.setattr(repo, "referral_bonuses", bonuses)
+    items = (await (await booted.get("/api/payments", headers=auth(42))).json())["items"]
+    assert [(i["kind"], i["share"], i["second"]) for i in items] == [("bonus", 200, True), ("bonus", 600, False)]
 
 
 def test_a_support_contact_becomes_a_telegram_link():

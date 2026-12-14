@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 
-from sqlalchemy import and_, cast, func, or_, select, text, update
+from sqlalchemy import and_, cast, func, literal, or_, select, text, union_all, update
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import aliased
@@ -511,6 +511,7 @@ async def credit_payment(
     payload: str,
     referral_percent: int | None = None,
     rub: int = 0,
+    referral_second_percent: int | None = None,
 ) -> bool:
     """Зачисляет оплату. False — этот платёж уже зачислен (повторный апдейт).
 
@@ -523,24 +524,49 @@ async def credit_payment(
     Пригласившему-партнёру вместо токенов записываются деньги: процент от цены
     пакета в копейках (`payments.ref_kopecks`). На баланс они не идут —
     выплачивает их владелец.
+
+    Второй круг: тому, кто пригласил пригласившего, — `referral_second_percent`
+    по тем же правилам (токены или, партнёру, деньги). Третьему кругу — ничего.
     """
     from src.core.referral import share_of
 
     percent = default_settings.referral_percent if referral_percent is None else referral_percent
+    second = (
+        default_settings.referral_second_percent if referral_second_percent is None else referral_second_percent
+    )
+    if percent <= 0:
+        second = 0  # программа выключена целиком — и второй круг с ней
     inviter = aliased(User)
+    grand = aliased(User)
     async with session() as s:
         row = (
             await s.execute(
-                select(User.referrer_id, inviter.partner_since)
+                select(User.referrer_id, inviter.partner_since, inviter.referrer_id, grand.partner_since)
                 .outerjoin(inviter, inviter.id == User.referrer_id)
+                .outerjoin(grand, grand.id == inviter.referrer_id)
                 .where(User.id == user_id)
             )
         ).one_or_none()
-        referrer, partner_since = row if row is not None else (None, None)
-        partner = referrer is not None and partner_since is not None
-        bonus = share_of(tokens, percent) if referrer is not None and not partner else 0
+        referrer, partner_since, grandparent, grand_since = row if row is not None else (None,) * 4
+        # Кольцо из двух аккаунтов `attach_referrer` не пускает, но со своей же
+        # оплаты бонус не положен ни при каком раскладе.
+        if referrer == user_id:
+            referrer = None
+        if referrer is None or grandparent in (user_id, referrer):
+            grandparent = None
         # Звёздная оплата рублей не знает — база дохода партнёра тогда цена пакета.
-        kopecks = share_of(rub or package_rub(tokens), percent) if partner else 0
+        base_rub = rub or package_rub(tokens)
+
+        def share(who: int | None, since: datetime | None, pct: int) -> tuple[int, int]:
+            """(сотые токена, копейки) одному получателю: партнёру — деньги, иначе токены."""
+            if who is None:
+                return 0, 0
+            if since is not None:
+                return 0, share_of(base_rub, pct)
+            return share_of(tokens, pct), 0
+
+        bonus, kopecks = share(referrer, partner_since, percent)
+        bonus2, kopecks2 = share(grandparent, grand_since, second)
         inserted = (
             await s.execute(
                 pg_insert(Payment)
@@ -553,6 +579,8 @@ async def credit_payment(
                     payload=payload[:128],
                     ref_bonus=bonus,
                     ref_kopecks=kopecks,
+                    ref2_bonus=bonus2,
+                    ref2_kopecks=kopecks2,
                     created_at=datetime.now(timezone.utc),
                 )
                 .on_conflict_do_nothing(index_elements=[Payment.telegram_charge_id])
@@ -561,14 +589,18 @@ async def credit_payment(
         ).scalar_one_or_none()
         if inserted is None:
             return False
-        await s.execute(update(User).where(User.id == user_id).values(balance=User.balance + tokens))
-        if bonus:
-            pot = User.ref_credit + bonus
-            await s.execute(
-                update(User)
-                .where(User.id == referrer)
-                .values(balance=User.balance + pot // 100, ref_credit=pot % 100)
-            )
+        pots = {who: got for who, got in ((referrer, bonus), (grandparent, bonus2)) if got}
+        # Строки людей меняются по возрастанию id: оплаты в одной цепочке
+        # трогают одних и тех же людей, и общий порядок блокировок не даёт двум
+        # транзакциям ждать друг друга по кругу.
+        for uid in sorted({user_id, *pots}):
+            gain = tokens if uid == user_id else 0
+            if uid in pots:
+                pot = User.ref_credit + pots[uid]
+                values = {"balance": User.balance + gain + pot // 100, "ref_credit": pot % 100}
+            else:
+                values = {"balance": User.balance + gain}
+            await s.execute(update(User).where(User.id == uid).values(**values))
         return True
 
 
@@ -653,9 +685,14 @@ async def referral_stats(user_id: int, *, since: datetime) -> dict[str, int]:
     `paid` — сколько приглашённых купили хоть раз; `earned` — сколько сотых
     токена пришло пригласившему, `earned_kopecks` — сколько копеек (партнёру).
     «Сегодня» у оплат — по дате оплаты, а не по дате прихода друга.
+
+    `earned*` — заработок с обоих кругов вместе: это то, что человек получил.
+    Второй круг (те, кого привели его приглашённые) — ещё и отдельно, в
+    `second_*`: пришли, оплатили и сколько принесли.
     """
     async with session() as s:
-        friends = select(User.id).where(User.referrer_id == user_id).scalar_subquery()
+        friends = select(User.id).where(User.referrer_id == user_id)
+        second = select(User.id).where(User.referrer_id.in_(friends))
         joined = (
             await s.execute(
                 select(
@@ -676,15 +713,31 @@ async def referral_stats(user_id: int, *, since: datetime) -> dict[str, int]:
                 ).where(Payment.user_id.in_(friends))
             )
         ).one()
+        joined2 = (await s.execute(select(func.count(User.id)).where(User.referrer_id.in_(friends)))).scalar_one()
+        paid2 = (
+            await s.execute(
+                select(
+                    func.count(func.distinct(Payment.user_id)),
+                    func.coalesce(func.sum(Payment.ref2_bonus), 0),
+                    func.coalesce(func.sum(Payment.ref2_bonus).filter(Payment.created_at >= since), 0),
+                    func.coalesce(func.sum(Payment.ref2_kopecks), 0),
+                    func.coalesce(func.sum(Payment.ref2_kopecks).filter(Payment.created_at >= since), 0),
+                ).where(Payment.user_id.in_(second))
+            )
+        ).one()
     return {
         "invited": int(joined[0]),
         "invited_today": int(joined[1]),
         "paid": int(paid[0]),
         "paid_today": int(paid[1]),
-        "earned": int(paid[2]),
-        "earned_today": int(paid[3]),
-        "earned_kopecks": int(paid[4]),
-        "earned_kopecks_today": int(paid[5]),
+        "earned": int(paid[2]) + int(paid2[1]),
+        "earned_today": int(paid[3]) + int(paid2[2]),
+        "earned_kopecks": int(paid[4]) + int(paid2[3]),
+        "earned_kopecks_today": int(paid[5]) + int(paid2[4]),
+        "second_invited": int(joined2),
+        "second_paid": int(paid2[0]),
+        "second_earned": int(paid2[1]),
+        "second_earned_kopecks": int(paid2[3]),
     }
 
 
@@ -735,32 +788,46 @@ async def user_payments(user_id: int, limit: int = 50) -> list[Payment]:
         return list((await s.execute(q)).scalars())
 
 
-async def referral_bonuses(user_id: int, limit: int = 50) -> list[tuple[datetime, int]]:
-    """Бонусы, пришедшие пользователю с оплат приглашённых: когда и сколько сотых."""
+async def referral_bonuses(user_id: int, limit: int = 50) -> list[tuple[datetime, int, int]]:
+    """Бонусы токенами с оплат приглашённых: когда, сколько сотых и с какого круга
+    (1 — сам приглашённый, 2 — тот, кого он привёл)."""
     async with session() as s:
-        friends = select(User.id).where(User.referrer_id == user_id).scalar_subquery()
-        q = (
-            select(Payment.created_at, Payment.ref_bonus)
-            .where(Payment.user_id.in_(friends), Payment.ref_bonus > 0)
-            .order_by(Payment.created_at.desc())
-            .limit(limit)
+        friends = select(User.id).where(User.referrer_id == user_id)
+        second = select(User.id).where(User.referrer_id.in_(friends))
+        first_q = select(Payment.created_at, Payment.ref_bonus.label("share"), literal(1).label("circle")).where(
+            Payment.user_id.in_(friends), Payment.ref_bonus > 0
         )
-        return [(r[0], int(r[1])) for r in (await s.execute(q)).all()]
+        second_q = select(Payment.created_at, Payment.ref2_bonus, literal(2)).where(
+            Payment.user_id.in_(second), Payment.ref2_bonus > 0
+        )
+        both = union_all(first_q, second_q).subquery()
+        q = select(both.c.created_at, both.c.share, both.c.circle).order_by(both.c.created_at.desc()).limit(limit)
+        return [(r[0], int(r[1]), int(r[2])) for r in (await s.execute(q)).all()]
 
 
-async def payment_bonus(charge_id: str) -> tuple[int, int, int] | None:
-    """(пригласивший, сотые токена, копейки) по оплате — чтобы бот сказал ему спасибо."""
+async def payment_bonuses(charge_id: str) -> list[tuple[int, int, int, int]]:
+    """Кому что пришло с оплаты — чтобы бот сказал спасибо: (кто, сотые токена,
+    копейки, круг). Первым — пригласивший, за ним тот, кто пригласил его."""
+    inviter = aliased(User)
     async with session() as s:
         row = (
             await s.execute(
-                select(User.referrer_id, Payment.ref_bonus, Payment.ref_kopecks)
+                select(
+                    User.referrer_id, Payment.ref_bonus, Payment.ref_kopecks,
+                    inviter.referrer_id, Payment.ref2_bonus, Payment.ref2_kopecks,
+                )
                 .join(User, User.id == Payment.user_id)
+                .outerjoin(inviter, inviter.id == User.referrer_id)
                 .where(Payment.telegram_charge_id == charge_id)
             )
         ).one_or_none()
-    if row is None or row[0] is None or not (row[1] or row[2]):
-        return None
-    return int(row[0]), int(row[1]), int(row[2])
+    if row is None:
+        return []
+    out = []
+    for who, share, kopecks, circle in ((row[0], row[1], row[2], 1), (row[3], row[4], row[5], 2)):
+        if who is not None and (share or kopecks):
+            out.append((int(who), int(share), int(kopecks), circle))
+    return out
 
 
 async def jobs_with_expired_files(cutoff: datetime, limit: int = 500) -> list[Job]:

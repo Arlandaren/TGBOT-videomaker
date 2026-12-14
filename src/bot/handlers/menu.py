@@ -203,13 +203,15 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
             return
         log.info("партнёр: %s", user.id)
         await message.answer(t("menu.partner", lang, percent=settings.referral_percent,
-                               contact=await _payout_contact(lang)))
+                               second=_second_rule(lang), contact=await _payout_contact(lang)))
     elif action == "ref_terms":
         if db_user.partner_since is not None:
             await message.answer(t("menu.ref_terms_partner", lang, percent=settings.referral_percent,
+                                   second=_second_rule(lang, "menu.ref_terms_second"),
                                    contact=await _payout_contact(lang)))
         else:
-            await message.answer(t("menu.ref_terms", lang, percent=settings.referral_percent))
+            await message.answer(t("menu.ref_terms", lang, percent=settings.referral_percent,
+                                   second=_second_rule(lang, "menu.ref_terms_second")))
 
 
 async def _referral_screen(bot: Bot, user_id: int, lang: str, *, partner: bool):
@@ -218,20 +220,33 @@ async def _referral_screen(bot: Bot, user_id: int, lang: str, *, partner: bool):
     link = f"https://t.me/{me.username}?start={code_of(user_id)}"
     # Счётчики — справка, а не суть сообщения: без базы ссылка всё равно
     # должна прийти, пусть и с нулями.
-    invited = earned = kopecks = 0
+    invited = invited2 = earned = kopecks = 0
     try:
         stats = await repo.referral_stats(user_id, since=datetime.now(timezone.utc))
-        invited, earned, kopecks = stats["invited"], stats["earned"], stats["earned_kopecks"]
+        invited, invited2 = stats["invited"], stats["second_invited"]
+        earned, kopecks = stats["earned"], stats["earned_kopecks"]
     except Exception as e:  # noqa: BLE001
         log.warning("сводка приглашений для %s не собралась: %s", user_id, e)
+    second = settings.referral_second_percent > 0
     text = t(
         "menu.referral_partner" if partner else "menu.referral", lang,
         percent=settings.referral_percent,
+        second=_second_rule(lang),
         link=link,
         invited=f"{invited} {people_word(invited, lang)}",
+        second_invited=(
+            t("menu.referral_second_invited", lang, invited=f"{invited2} {people_word(invited2, lang)}")
+            if second else ""
+        ),
         earned=money_text(kopecks, lang) if partner else share_text(earned, lang),
     )
     return text, share_keyboard(link, lang, partner=partner)
+
+
+def _second_rule(lang: str, key: str = "menu.referral_second") -> str:
+    """Фраза о втором круге (друзья друзей) для вставки в текст; пусто, если он выключен."""
+    percent = settings.referral_second_percent
+    return t(key, lang, percent=percent) if percent > 0 else ""
 
 
 async def _payout_contact(lang: str) -> str:

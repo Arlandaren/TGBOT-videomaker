@@ -81,7 +81,8 @@ def test_balance_screen():
 
 
 def test_referral_screen():
-    text = t("menu.referral", "ru", percent=30, link="L", invited="0 человек", earned="0 токенов")
+    text = t("menu.referral", "ru", percent=30, second="", link="L", invited="0 человек",
+             second_invited="", earned="0 токенов")
     assert text.endswith(
         "Приглашено: 0 человек\nЗаработано: 0 токенов\n\n"
         "Партнёрам — деньгами, а не токенами: нажмите «Стать партнёром»."
@@ -95,8 +96,8 @@ def test_a_partner_sees_money_and_no_partner_button():
     """Просьба владельца 14.12.2026: без «самозанятых и ИП», партнёру — деньги."""
     from src.core.i18n import TEXTS, money_text
 
-    text = t("menu.referral_partner", "ru", percent=30, link="L", invited="1 человек",
-             earned=money_text(32970, "ru"))
+    text = t("menu.referral_partner", "ru", percent=30, second="", link="L", invited="1 человек",
+             second_invited="", earned=money_text(32970, "ru"))
     assert "30% от суммы покупки" in text and text.endswith("Заработано: 329,70\u00a0₽")
     assert _rows(keyboards.share_keyboard("https://t.me/x?start=1", "ru", partner=True)) == [
         [("Поделиться", "primary")], [("Условия программы", None)],
@@ -166,7 +167,7 @@ async def test_every_inline_button_answers(monkeypatch, action):
         return db_user
 
     async def stats(*a, **k):
-        return {"invited": 0, "earned": 0, "earned_kopecks": 0}
+        return {"invited": 0, "second_invited": 0, "earned": 0, "earned_kopecks": 0}
 
     async def get_user(_uid):
         return None
@@ -212,7 +213,7 @@ async def test_become_partner_in_the_chat_switches_the_message_in_place(monkeypa
                                username=None, partner_since=state["since"])
 
     async def stats(*a, **k):
-        return {"invited": 1, "earned": 0, "earned_kopecks": 32970}
+        return {"invited": 1, "second_invited": 0, "earned": 0, "earned_kopecks": 32970}
 
     async def become_partner(_uid):
         state["since"] = state["since"] or datetime.now(timezone.utc)
@@ -267,5 +268,118 @@ def test_the_english_partner_reply_names_the_real_button():
     labels = [b.text for row in main_keyboard("en").keyboard for b in row]
     referral = t("kb.referral", "en")
     assert referral in labels
-    assert f"“{referral}”" in t("menu.partner", "en", percent=30, contact="support")
-    assert f"“{referral}”" in t("menu.ref_terms_partner", "en", percent=30, contact="support")
+    assert f"“{referral}”" in t("menu.partner", "en", percent=30, second="", contact="support")
+    assert f"“{referral}”" in t("menu.ref_terms_partner", "en", percent=30, second="", contact="support")
+
+
+async def _press_referral(monkeypatch, action, *, partner=False, second=10):
+    """Нажать кнопку «Реф. программы» на двойниках базы; вернуть сообщение."""
+    from src.db import repo
+
+    async def upsert(*a, **k):
+        return SimpleNamespace(id=5, lang="ru", language_code="ru", balance=0, videos_done=0, username=None,
+                               partner_since=datetime.now(timezone.utc) if partner else None)
+
+    async def stats(*a, **k):
+        return {"invited": 2, "second_invited": 5, "earned": 650, "earned_kopecks": 43960}
+
+    async def become_partner(_uid):
+        return datetime.now(timezone.utc)
+
+    monkeypatch.setattr(repo, "upsert_user", upsert)
+    monkeypatch.setattr(repo, "referral_stats", stats)
+    monkeypatch.setattr(repo, "become_partner", become_partner)
+    monkeypatch.setattr(menu.settings, "support_contact", "@infoowner")
+    monkeypatch.setattr(menu.settings, "referral_second_percent", second)
+    monkeypatch.setattr(menu, "Message", _Msg)
+
+    class _Bot:
+        async def me(self):
+            return SimpleNamespace(username="ClipLy_app")
+
+    async def cb_answer(*a, **k):
+        return None
+
+    msg = _Msg()
+    callback = SimpleNamespace(
+        data=f"menu:{action}", message=msg, answer=cb_answer,
+        from_user=SimpleNamespace(id=5, username=None, first_name="Т", language_code="ru"),
+    )
+    await menu.on_inline(callback, bot=_Bot())
+    return msg
+
+
+async def test_the_referral_screen_tells_about_friends_of_friends(monkeypatch):
+    """Просьба владельца 15.12.2026: с оплат друзей ваших друзей — ещё 10 %;
+    заработок с них входит в «Заработано», а сколько их — отдельной строкой."""
+    (text, _), = (await _press_referral(monkeypatch, "referral")).sent
+    assert "30% от купленных им токенов на баланс. С оплат тех, кого пригласят ваши друзья, — ещё 10%." in text
+    assert "Приглашено: 2 человека\nДрузья друзей: 5 человек\nЗаработано: 6,5 токена" in text
+
+    (text, _), = (await _press_referral(monkeypatch, "referral", partner=True)).sent
+    assert "30% от суммы покупки. С оплат тех, кого пригласят ваши друзья, — ещё 10%." in text
+    assert text.endswith("Друзья друзей: 5 человек\nЗаработано: 439,60 ₽")
+
+    (text, _), = (await _press_referral(monkeypatch, "ref_terms")).sent
+    assert "С оплат тех, кого пригласит он, — ещё 10%; дальше по цепочке бонус не идёт." in text
+    (text, _), = (await _press_referral(monkeypatch, "ref_terms", partner=True)).sent
+    assert text.startswith("Условия для партнёров") and "ещё 10%; дальше по цепочке" in text
+
+    done, _ = (await _press_referral(monkeypatch, "partner")).sent[0]
+    assert "деньгами, а не токенами. С оплат тех, кого пригласят ваши друзья, — ещё 10%." in done
+
+
+async def test_without_the_second_circle_no_text_mentions_it(monkeypatch):
+    for action, partner in (("referral", False), ("referral", True), ("ref_terms", False),
+                            ("ref_terms", True), ("partner", False)):
+        msg = await _press_referral(monkeypatch, action, partner=partner, second=0)
+        for text, _ in msg.sent + msg.edited:
+            assert "друзья друзей" not in text.lower() and "кого пригласи" not in text, (action, text)
+            assert "{" not in text and "  " not in text, (action, text)
+
+
+async def test_both_circles_hear_about_the_bonus_each_in_their_own_words(monkeypatch):
+    """Оплатил друг друга: пригласившему — обычная весть, второму кругу — своя;
+    заблокировавший бота первый не мешает второму узнать."""
+    from src.bot.handlers import payments
+    from src.db import repo
+
+    async def bonuses(charge_id):
+        return [(2, 0, 32970, 1), (1, 200, 0, 2)]
+
+    async def get_user(uid):
+        return SimpleNamespace(id=uid, lang="ru", language_code="ru", interface_lang="ru", balance=12)
+
+    async def stats(*a, **k):
+        return {"earned_kopecks": 32970}
+
+    sent = []
+
+    class _Bot:
+        async def send_message(self, chat_id, text):
+            if chat_id == 2:
+                raise RuntimeError("bot was blocked by the user")
+            sent.append((chat_id, text))
+
+    monkeypatch.setattr(repo, "payment_bonuses", bonuses)
+    monkeypatch.setattr(repo, "get_user", get_user)
+    monkeypatch.setattr(repo, "referral_stats", stats)
+    await payments.thank_referrer(_Bot(), "c1")
+    assert sent == [(1, "🎁 Друг, которого пригласил ваш друг, оплатил пакет. Ваш бонус: +2 токена. "
+                        "На балансе: 12 токенов.")]
+
+    class _Open:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, chat_id, text):
+            self.sent.append((chat_id, text))
+
+    async def money_bonuses(charge_id):
+        return [(1, 0, 10990, 2)]
+
+    monkeypatch.setattr(repo, "payment_bonuses", money_bonuses)
+    bot = _Open()
+    await payments.thank_referrer(bot, "w1")
+    assert bot.sent == [(1, "🎁 Друг, которого пригласил ваш друг, оплатил пакет. Вам начислено: +109,90 ₽. "
+                           "Всего заработано: 329,70 ₽.")]

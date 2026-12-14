@@ -127,23 +127,27 @@ def share_text(hundredths: int, lang: str) -> str:
 
 
 async def thank_referrer(bot, charge_id: str) -> None:
-    """Сказать пригласившему, что пришёл бонус. Зачислен он уже — это только весть."""
+    """Сказать пригласившим, что пришёл бонус: пригласившему и тому, кто
+    пригласил его (второй круг). Зачислено уже — это только весть."""
     try:
-        got = await repo.payment_bonus(charge_id)
-        if got is None:
-            return
-        referrer_id, share, kopecks = got
-        ref_user = await repo.get_user(referrer_id)
-        if ref_user is None:
-            return
-        lang = lang_of(ref_user)
-        if kopecks:
-            stats = await repo.referral_stats(referrer_id, since=datetime.now(timezone.utc))
-            text = t("ref.bonus_money", lang, money=money_text(kopecks, lang),
-                     total=money_text(stats["earned_kopecks"], lang))
-        else:
-            text = t("ref.bonus", lang, share=share_text(share, lang),
-                     balance=tokens_text(ref_user.balance, lang))
-        await bot.send_message(referrer_id, text)
-    except Exception as e:  # noqa: BLE001 — человек мог заблокировать бота; деньги уже на месте
+        got = await repo.payment_bonuses(charge_id)
+    except Exception as e:  # noqa: BLE001 — весть не повод ронять оплату
         log.info("весть о бонусе по оплате %s не ушла: %s", charge_id, e)
+        return
+    for referrer_id, share, kopecks, circle in got:
+        # Каждому своя весть: заблокировавший бота один не отменяет другому.
+        try:
+            ref_user = await repo.get_user(referrer_id)
+            if ref_user is None:
+                continue
+            lang = lang_of(ref_user)
+            if kopecks:
+                stats = await repo.referral_stats(referrer_id, since=datetime.now(timezone.utc))
+                text = t("ref.bonus2_money" if circle == 2 else "ref.bonus_money", lang,
+                         money=money_text(kopecks, lang), total=money_text(stats["earned_kopecks"], lang))
+            else:
+                text = t("ref.bonus2" if circle == 2 else "ref.bonus", lang, share=share_text(share, lang),
+                         balance=tokens_text(ref_user.balance, lang))
+            await bot.send_message(referrer_id, text)
+        except Exception as e:  # noqa: BLE001 — человек мог заблокировать бота; деньги уже на месте
+            log.info("весть о бонусе по оплате %s для %s не ушла: %s", charge_id, referrer_id, e)

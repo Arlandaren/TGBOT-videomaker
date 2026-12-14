@@ -527,6 +527,8 @@ html.is-sub .topbar__logo { display: none; }
 .stats3 span { font-size: 12px; color: var(--muted); }
 .stats3 > div > span { display: flex; flex-direction: column; gap: 2px; }
 .stats3 em { font-style: normal; opacity: 0.75; }
+/* Друзья друзей — строка под сводкой: их заработок уже внутри «Заработано». */
+.ref-second { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
 
 /* ---------------------------------------------------------------- монтаж: шаг 1 */
 .step { display: flex; flex-direction: column; gap: 14px; }

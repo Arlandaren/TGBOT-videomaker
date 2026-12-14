@@ -654,10 +654,11 @@ async def bootstrap(request: web.Request) -> web.Response:
             "links": await _links(cfg),
             # Приглашения. Ссылку собирает приложение из имени бота и кода: так
             # она одна и та же в чате, в «Поделиться» и в поле для копирования.
-            # Процент один: обычному — токенами, партнёру — деньгами.
+            # Процент один: обычному — токенами, партнёру — деньгами. `second` —
+            # процент с друзей друзей (второй круг), ноль — второго круга нет.
             "referral": (
                 {"code": code_of(user.id), "percent": cfg.referral_percent, "credit": user.ref_credit,
-                 "partner": user.partner_since is not None}
+                 "partner": user.partner_since is not None, "second": cfg.referral_second_percent}
                 if cfg.referral_percent > 0
                 else None
             ),
@@ -865,7 +866,7 @@ async def become_partner(request: web.Request) -> web.Response:
 
 
 async def payments_history(request: web.Request) -> web.Response:
-    """История в «Тарифах»: покупки и бонусы за приглашённых, свежие сверху."""
+    """История в «Тарифах»: покупки и бонусы за приглашённых (и за друзей друзей), свежие сверху."""
     user: WebAppUser = request[USER_KEY]
     paid = await repo.user_payments(user.id)
     bonuses = await repo.referral_bonuses(user.id)
@@ -873,7 +874,10 @@ async def payments_history(request: web.Request) -> web.Response:
         {"kind": "payment", "at": p.created_at.isoformat(), "tokens": p.tokens, "stars": p.stars,
          "rub": p.rub}
         for p in paid
-    ] + [{"kind": "bonus", "at": at.isoformat(), "share": share} for at, share in bonuses]
+    ] + [
+        {"kind": "bonus", "at": at.isoformat(), "share": share, "second": circle == 2}
+        for at, share, circle in bonuses
+    ]
     items.sort(key=lambda x: x["at"], reverse=True)
     return web.json_response({"items": items[:50]})
 

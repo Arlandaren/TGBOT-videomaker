@@ -249,6 +249,11 @@ class Payment(Base):
     # пакета. Выплачивает их владелец вручную, автовывода нет. У одной оплаты
     # бонус либо в токенах, либо в деньгах, не оба сразу.
     ref_kopecks: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # Второй круг: доля того, кто пригласил пригласившего (`users.referrer_id`
+    # у пригласившего) — так же в сотых токена или, партнёру, в копейках.
+    # Дальше второго круга цепочка не идёт.
+    ref2_bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    ref2_kopecks: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     # Оплата рублями (через PayHot, с 13.12.2026 — через WATA): сколько рублей
     # стоил пакет (у звёзд — 0, у рублёвых оплат `stars` — 0). Для истории в «Тарифах».
     rub: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)

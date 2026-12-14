@@ -202,18 +202,20 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": (
             "Приглашайте друзей — получайте токены.\n"
             "За каждую успешную оплату приглашённого друга получаете {percent}% "
-            "от купленных им токенов на баланс.\n\n"
+            "от купленных им токенов на баланс.{second}\n\n"
             "Ваша ссылка:\n{link}\n\n"
             "Приглашено: {invited}\n"
+            "{second_invited}"
             "Заработано: {earned}\n\n"
             "Партнёрам — деньгами, а не токенами: нажмите «Стать партнёром»."
         ),
         "en": (
             "Invite friends — earn tokens.\n"
             "For every successful payment by a friend you invited, you get {percent}% "
-            "of the tokens they bought on your balance.\n\n"
+            "of the tokens they bought on your balance.{second}\n\n"
             "Your link:\n{link}\n\n"
             "Invited: {invited}\n"
+            "{second_invited}"
             "Earned: {earned}\n\n"
             "Partners get paid in money, not tokens: tap “Become a partner”."
         ),
@@ -223,19 +225,31 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": (
             "Вы партнёр — за приглашённых получаете деньги.\n"
             "За каждую успешную оплату приглашённого друга вам начисляется {percent}% "
-            "от суммы покупки.\n\n"
+            "от суммы покупки.{second}\n\n"
             "Ваша ссылка:\n{link}\n\n"
             "Приглашено: {invited}\n"
+            "{second_invited}"
             "Заработано: {earned}"
         ),
         "en": (
             "You're a partner — you earn money for the friends you invite.\n"
             "For every successful payment by a friend you invited, you get {percent}% "
-            "of the amount paid.\n\n"
+            "of the amount paid.{second}\n\n"
             "Your link:\n{link}\n\n"
             "Invited: {invited}\n"
+            "{second_invited}"
             "Earned: {earned}"
         ),
+    },
+    # Второй круг (просьба владельца 15.12.2026) — вставка в тексты выше; при
+    # выключенном втором круге её нет вовсе. Заработок с него входит в «Заработано».
+    "menu.referral_second": {
+        "ru": " С оплат тех, кого пригласят ваши друзья, — ещё {percent}%.",
+        "en": " Payments by people your friends invite bring you another {percent}%.",
+    },
+    "menu.referral_second_invited": {
+        "ru": "Друзья друзей: {invited}\n",
+        "en": "Friends of friends: {invited}\n",
     },
     "btn.partner": {"ru": "💼 Стать партнёром", "en": "💼 Become a partner"},
     "btn.ref_terms": {"ru": "Условия программы", "en": "Programme terms"},
@@ -244,13 +258,13 @@ TEXTS: dict[str, dict[str, str]] = {
     "menu.partner": {
         "ru": (
             "Готово, вы партнёр! Теперь за каждую оплату приглашённых вам начисляется "
-            "{percent}% от суммы — деньгами, а не токенами.\n\n"
+            "{percent}% от суммы — деньгами, а не токенами.{second}\n\n"
             "Заработок — в «Реф. программе» и в приложении на вкладке «Пригласить». "
             "Для выплаты напишите {contact}."
         ),
         "en": (
             "Done, you're a partner! From now on every payment by the friends you invited "
-            "earns you {percent}% of the amount — in money, not tokens.\n\n"
+            "earns you {percent}% of the amount — in money, not tokens.{second}\n\n"
             "See your earnings under “Referrals” and in the app's “Invite” tab. "
             "To get paid, write to {contact}."
         ),
@@ -263,7 +277,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Условия программы приглашений\n\n"
             "1. Друг открывает бота по вашей ссылке.\n"
             "2. С каждой его успешной оплаты вам на баланс приходит {percent}% "
-            "купленных им токенов, а партнёру — {percent}% от суммы оплаты деньгами.\n"
+            "купленных им токенов, а партнёру — {percent}% от суммы оплаты деньгами.{second}\n"
             "3. Друг засчитывается, только если впервые открыл бота по вашей ссылке "
             "и ещё не приглашён кем-то другим.\n"
             "4. Пригласить самого себя нельзя.\n\n"
@@ -274,7 +288,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "1. Your friend opens the bot through your link.\n"
             "2. From each of their successful payments you get {percent}% "
             "of the tokens they bought on your balance, or, as a partner, "
-            "{percent}% of the amount in money.\n"
+            "{percent}% of the amount in money.{second}\n"
             "3. A friend counts only if they first opened the bot through your link "
             "and weren't invited by someone else.\n"
             "4. You can't invite yourself.\n\n"
@@ -287,7 +301,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Условия для партнёров\n\n"
             "1. Друг открывает бота по вашей ссылке.\n"
             "2. С каждой его успешной оплаты вам начисляется {percent}% от суммы покупки — "
-            "деньгами, а не токенами.\n"
+            "деньгами, а не токенами.{second}\n"
             "3. Друг засчитывается, только если впервые открыл бота по вашей ссылке "
             "и ещё не приглашён кем-то другим.\n"
             "4. Пригласить самого себя нельзя.\n\n"
@@ -297,12 +311,17 @@ TEXTS: dict[str, dict[str, str]] = {
             "Partner terms\n\n"
             "1. Your friend opens the bot through your link.\n"
             "2. From each of their successful payments you earn {percent}% of the amount — "
-            "in money, not tokens.\n"
+            "in money, not tokens.{second}\n"
             "3. A friend counts only if they first opened the bot through your link "
             "and weren't invited by someone else.\n"
             "4. You can't invite yourself.\n\n"
             "Your earnings are under “Referrals”. To get paid, write to {contact}."
         ),
+    },
+    # Второй круг в «Условиях» — вставка в пункт 2; при выключенном его нет.
+    "menu.ref_terms_second": {
+        "ru": " С оплат тех, кого пригласит он, — ещё {percent}%; дальше по цепочке бонус не идёт.",
+        "en": " Payments by people they invite bring you another {percent}%; it goes no further down the chain.",
     },
     "menu.referral_off": {
         "ru": "Программа приглашений сейчас выключена.",
@@ -419,6 +438,17 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "🎁 Друг, которого вы пригласили, оплатил пакет. Вам начислено: +{money}. "
               "Всего заработано: {total}.",
         "en": "🎁 A friend you invited bought a package. You earned: +{money}. Total earned: {total}.",
+    },
+    # Второй круг: заплатил тот, кого привёл приглашённый. Имени нет и тут —
+    # чужого человека пригласившему знать незачем.
+    "ref.bonus2": {
+        "ru": "🎁 Друг, которого пригласил ваш друг, оплатил пакет. Ваш бонус: +{share}. На балансе: {balance}.",
+        "en": "🎁 Someone your friend invited bought a package. Your bonus: +{share}. Balance: {balance}.",
+    },
+    "ref.bonus2_money": {
+        "ru": "🎁 Друг, которого пригласил ваш друг, оплатил пакет. Вам начислено: +{money}. "
+              "Всего заработано: {total}.",
+        "en": "🎁 Someone your friend invited bought a package. You earned: +{money}. Total earned: {total}.",
     },
     "stats.empty": {"ru": "Пока ничего не смонтировано. Пришлите видео.", "en": "Nothing edited yet. Send me a video."},
     "stats.done": {"ru": "Готовых роликов: {n}", "en": "Reels done: {n}"},

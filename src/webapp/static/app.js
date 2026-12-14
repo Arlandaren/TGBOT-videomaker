@@ -174,8 +174,8 @@ const I18N = {
     "pay.failed": "Оплата не прошла", "pay.failed_text": "Звёзды не списаны. Попробуйте ещё раз.",
     "pay.crediting": "Оплачено. Зачисляю…", "pay.credited": "Зачислено: {n} {w}.", "pay.later": "Оплата прошла, баланс обновится через минуту.",
     "history.title": "История", "history.empty": "Оплат пока не было",
-    "history.payment": "Покупка пакета", "history.bonus": "Бонус за друга",
-    "invite.lead": "За каждую оплату друга вам возвращается {p}% от купленных им токенов — прямо на баланс.",
+    "history.payment": "Покупка пакета", "history.bonus": "Бонус за друга", "history.bonus2": "Бонус за друга друга",
+    "invite.lead": "За каждую оплату друга вам возвращается {p}% от купленных им токенов — прямо на баланс.{s}",
     "invite.your_link": "Ваша ссылка", "invite.copy": "Скопировать", "invite.share": "Поделиться",
     "invite.copied": "Ссылка скопирована",
     "invite.all_time": "За всё время", "invite.came": "Пришли", "invite.paid": "Оплатили", "invite.earned": "Токенов",
@@ -189,12 +189,14 @@ const I18N = {
     "partner.title": "Деньги вместо токенов", "partner.terms": "Условия", "partner.become": "Стать партнёром",
     "partner.sub": "{p}% с оплат приглашённых — деньгами, а не токенами.",
     "partner.payout": "Выплата", "partner.payout_foot": "{p}% · на карту",
-    "partner.terms_text": "Партнёрам платим за приглашённых деньгами, а не токенами: {p}% с каждой их оплаты. Нажмите «Стать партнёром» — статус включится сразу.",
+    "partner.terms_text": "Партнёрам платим за приглашённых деньгами, а не токенами: {p}% с каждой их оплаты.{s} Нажмите «Стать партнёром» — статус включится сразу.",
     "partner.you": "Вы партнёр", "partner.you_sub": "{p}% с оплат приглашённых — деньгами.",
     "partner.earned": "Заработано", "partner.earned_foot": "{p}% · от друзей",
-    "partner.you_terms": "Вы партнёр: с каждой оплаты приглашённых вам начисляется {p}% от суммы — деньгами, а не токенами. Заработок виден на этой странице. Для выплаты напишите в поддержку.",
+    "partner.you_terms": "Вы партнёр: с каждой оплаты приглашённых вам начисляется {p}% от суммы — деньгами, а не токенами.{s} Заработок виден на этой странице. Для выплаты напишите в поддержку.",
     "partner.done": "Готово, вы партнёр — теперь заработок идёт деньгами",
-    "invite.lead_partner": "За каждую оплату друга вам начисляется {p}% от суммы — деньгами.",
+    "invite.lead_partner": "За каждую оплату друга вам начисляется {p}% от суммы — деньгами.{s}",
+    "invite.second": " С оплат тех, кого пригласят ваши друзья, — ещё {p}%.",
+    "invite.second_title": "Друзья друзей · {p}%:",
     "home.invite_sub_partner": "Получайте деньги с каждой его покупки",
     "home.invite_bonus_partner": "+{p}% деньгами",
     "profile.invite_sub_partner": "{p}% с каждой оплаты — деньгами",
@@ -377,8 +379,8 @@ const I18N = {
     "pay.failed": "Payment failed", "pay.failed_text": "No Stars were charged. Please try again.",
     "pay.crediting": "Paid. Adding to your balance…", "pay.credited": "Added: {n} {w}.", "pay.later": "Payment received; your balance will update in a minute.",
     "history.title": "History", "history.empty": "No payments yet",
-    "history.payment": "Package purchase", "history.bonus": "Friend bonus",
-    "invite.lead": "Every time a friend pays, {p}% of the tokens they bought comes back to you — straight to your balance.",
+    "history.payment": "Package purchase", "history.bonus": "Friend bonus", "history.bonus2": "Friend-of-a-friend bonus",
+    "invite.lead": "Every time a friend pays, {p}% of the tokens they bought comes back to you — straight to your balance.{s}",
     "invite.your_link": "Your link", "invite.copy": "Copy", "invite.share": "Share",
     "invite.copied": "Link copied",
     "invite.all_time": "All time", "invite.came": "Joined", "invite.paid": "Paid", "invite.earned": "Tokens",
@@ -392,12 +394,14 @@ const I18N = {
     "partner.title": "Money instead of tokens", "partner.terms": "Terms", "partner.become": "Become a partner",
     "partner.sub": "{p}% of what your invited friends pay — in money, not tokens.",
     "partner.payout": "Payout", "partner.payout_foot": "{p}% · to your card",
-    "partner.terms_text": "Partners get paid for the friends they invite in money, not tokens: {p}% of every payment. Tap “Become a partner” — it switches on right away.",
+    "partner.terms_text": "Partners get paid for the friends they invite in money, not tokens: {p}% of every payment.{s} Tap “Become a partner” — it switches on right away.",
     "partner.you": "You're a partner", "partner.you_sub": "{p}% of what your invited friends pay — in money.",
     "partner.earned": "Earned", "partner.earned_foot": "{p}% · from friends",
-    "partner.you_terms": "You're a partner: every payment by the friends you invited earns you {p}% of the amount — in money, not tokens. Your earnings are shown on this page. To get paid, write to support.",
+    "partner.you_terms": "You're a partner: every payment by the friends you invited earns you {p}% of the amount — in money, not tokens.{s} Your earnings are shown on this page. To get paid, write to support.",
     "partner.done": "Done, you're a partner — your earnings now come in money",
-    "invite.lead_partner": "Every time a friend pays, you earn {p}% of the amount — in money.",
+    "invite.lead_partner": "Every time a friend pays, you earn {p}% of the amount — in money.{s}",
+    "invite.second": " Payments by people your friends invite bring you another {p}%.",
+    "invite.second_title": "Friends of friends · {p}%:",
     "home.invite_sub_partner": "Earn money from every purchase they make",
     "home.invite_bonus_partner": "+{p}% in money",
     "profile.invite_sub_partner": "{p}% of every payment — in money",
@@ -4150,7 +4154,7 @@ async function openHistory() {
     return el("div", { class: "history-row" }, [
       el("span", { class: "tile" }, [icon(bonus ? "invite" : "star", 18, bonus ? null : "star")]),
       el("span", { class: "list-row__text" }, [
-        el("b", { text: tr(bonus ? "history.bonus" : "history.payment") }),
+        el("b", { text: tr(bonus ? (it.second ? "history.bonus2" : "history.bonus") : "history.payment") }),
         el("span", { class: "muted", text: fmtWhen(it.at) }),
       ]),
       el("span", { class: "list-row__end" }, [
@@ -4195,13 +4199,17 @@ function shareInvite() {
 // Партнёр получает за приглашённых деньги, а не токены: страница та же,
 // суммы на ней — в рублях.
 const isPartner = () => !!(state.boot.referral && state.boot.referral.partner);
+// Второй круг: с оплат тех, кого привели ваши приглашённые, — ещё `second` %.
+// Фраза для вставки в тексты; ноль — второго круга нет, и фразы тоже.
+const secondPercent = () => (state.boot.referral && state.boot.referral.second) || 0;
+const secondRule = () => (secondPercent() > 0 ? tr("invite.second", { p: secondPercent() }) : "");
 
 function renderInviteStatic() {
   const r = state.boot.referral;
   if (!r) return;
   const p = r.percent;
   const partner = isPartner();
-  $("#invite-lead").textContent = tr(partner ? "invite.lead_partner" : "invite.lead", { p });
+  $("#invite-lead").textContent = tr(partner ? "invite.lead_partner" : "invite.lead", { p, s: secondRule() });
   $("#invite-link").textContent = referralLink();
   const credit = $("#ref-credit");
   credit.hidden = partner || !(r.credit > 0);
@@ -4262,7 +4270,8 @@ async function becomePartner() {
 function partnerTerms() {
   haptic();
   const p = state.boot.referral ? state.boot.referral.percent : 0;
-  popup(tr(isPartner() ? "partner.you" : "partner.title"), tr(isPartner() ? "partner.you_terms" : "partner.terms_text", { p }));
+  popup(tr(isPartner() ? "partner.you" : "partner.title"),
+    tr(isPartner() ? "partner.you_terms" : "partner.terms_text", { p, s: secondRule() }));
 }
 
 function renderReferrals() {
@@ -4283,6 +4292,19 @@ function renderReferrals() {
   $("#ref-earned-today").textContent = tr("invite.today", { n: amount(partner ? s.earned_kopecks_today : s.earned_today) });
   if (partner) $("#payout-sum").textContent = `+${fmtMoney(s.earned_kopecks)}`;
   fitInvite();
+  // Друзья друзей — отдельной строкой: их заработок уже входит в «Заработано».
+  const second = $("#ref-second");
+  second.hidden = !(secondPercent() > 0 && s.second_invited > 0);
+  if (!second.hidden) {
+    const tokens = `+${fmtShare(s.second_earned)} ${tr("invite.sum_tokens")}`;
+    second.replaceChildren(
+      `${tr("invite.second_title", { p: secondPercent() })} `,
+      el("b", { text: String(s.second_invited) }), ` ${tr("invite.sum_came")} · `,
+      el("b", { text: String(s.second_paid) }), ` ${tr("invite.sum_paid")} · `,
+      el("b", { class: "pos", text: partner && (s.second_earned_kopecks || !s.second_earned)
+        ? `+${fmtMoney(s.second_earned_kopecks)}` : tokens }),
+    );
+  }
 
   const friends = data.friends;
   const paid = friends.filter((f) => f.paid).length;

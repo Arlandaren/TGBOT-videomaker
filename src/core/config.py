@@ -118,8 +118,8 @@ GATEWAY_PROVIDERS = frozenset({"fal"})
 class TokenPackage(BaseModel):
     """Пакет токенов в «Тарифах»: сколько токенов, цена в звёздах и в рублях.
 
-    Рубли — для ориентира: платят звёздами (XTR), курс 1099 ₽ ≈ 749 ⭐ задан
-    владельцем ценами пакетов, а не формулой.
+    Рубли — цена пакета (оплата через WATA и база дохода партнёра), звёзды —
+    цена в Telegram (XTR). Курс ≈ 1,47 ₽ за ⭐ задан ценами пакетов, а не формулой.
     """
 
     tokens: int = Field(gt=0)
@@ -130,11 +130,12 @@ class TokenPackage(BaseModel):
 
 def _default_packages() -> list[TokenPackage]:
     # Как у Brandly: 240 / 590 / 1170 токенов, «до 10 / 25 / 50 роликов».
-    # Цены владельца: 1099 / 2799 / 5299 ₽, в звёздах по ~1,47 ₽ за ⭐.
+    # Цены владельца: 1290 / 2990 / 5490 ₽ (с 15.12.2026, были 1099 / 2799 /
+    # 5299), в звёздах — тем же курсом, что и прежние, ~1,47 ₽ за ⭐.
     return [
-        TokenPackage(tokens=240, stars=749, rub=1099),
-        TokenPackage(tokens=590, stars=1899, rub=2799, popular=True),
-        TokenPackage(tokens=1170, stars=3599, rub=5299),
+        TokenPackage(tokens=240, stars=879, rub=1290),
+        TokenPackage(tokens=590, stars=2029, rub=2990, popular=True),
+        TokenPackage(tokens=1170, stars=3729, rub=5490),
     ]
 
 
@@ -714,7 +715,7 @@ class Settings(BaseSettings):
     tokens_per_cover: int = Field(default=5, ge=0)
     # Пакеты токенов. Своё имя, а не прежнее STAR_PACKAGES: старое значение на
     # сервере («1 → 50 ⭐») продавало бы теперь ОДИН ТОКЕН за 50 звёзд.
-    # В .env — JSON-список: [{"tokens":240,"stars":749,"rub":1099}, …].
+    # В .env — JSON-список: [{"tokens":240,"stars":879,"rub":1290}, …].
     token_packages: list[TokenPackage] = Field(default_factory=_default_packages)
     # Сколько процентов с оплат приглашённого уходит пригласившему: обычному —
     # токенами от купленных, партнёру — деньгами от цены пакета. Процент один

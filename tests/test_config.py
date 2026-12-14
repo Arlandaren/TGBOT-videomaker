@@ -284,8 +284,8 @@ def test_the_terms_are_in_the_faq(monkeypatch):
     assert "Reelmaker" in text and "{brand}" not in text
     assert "23 токена" not in text
     faq = menu.faq_text("ru")
-    # Ролик — 23 токена; пакеты от 240 токенов за 1099 ₽ (749 ⭐).
-    assert "Первый ролик — бесплатно" in faq and "23 токена" in faq and "1099 ₽" in faq
+    # Ролик — 23 токена; пакеты от 240 токенов за 1290 ₽ (879 ⭐).
+    assert "Первый ролик — бесплатно" in faq and "23 токена" in faq and "1290 ₽" in faq
 
     monkeypatch.setattr(common.settings, "trial_videos", 0)
     assert "бесплатно" not in common.offer_text("ru") and "23 токена" in common.offer_text("ru")

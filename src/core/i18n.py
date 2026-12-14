@@ -166,7 +166,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "💳 Ролик — {cost}, пакеты от {pack}.",
         "en": "💳 A reel is {cost}, packs from {pack}.",
     },
-    # «240 токенов за 1099 ₽ (749 ⭐)»: рубли — ориентир, платят звёздами.
+    # «240 токенов за 1290 ₽ (879 ⭐)»: рубли — ориентир, платят звёздами.
     "start.pack": {"ru": "{tokens} за {rub} ₽ ({stars} ⭐)", "en": "{tokens} for {rub} ₽ ({stars} ⭐)"},
     "start.pack_stars": {"ru": "{tokens} за {stars} ⭐", "en": "{tokens} for {stars} ⭐"},
     "btn.open_app": {"ru": "Открыть приложение", "en": "Open the app"},

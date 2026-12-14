@@ -55,7 +55,7 @@ def offer_text(lang: str) -> str:
 
 
 def offer_pack(lang: str) -> str:
-    """Самый маленький пакет словами: «240 токенов за 1099 ₽ (749 ⭐)». Пусто — пакетов нет."""
+    """Самый маленький пакет словами: «240 токенов за 1290 ₽ (879 ⭐)». Пусто — пакетов нет."""
     packages = settings.token_packages
     if not packages:
         return ""

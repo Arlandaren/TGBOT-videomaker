@@ -937,12 +937,12 @@ async def test_bootstrap_sells_token_packages(booted):
     assert body["video_cost"] == 23
     packs = body["packages"]
     assert [(p["tokens"], p["stars"], p["rub"], p["videos"]) for p in packs] == [
-        (240, 749, 1099, 10), (590, 1899, 2799, 25), (1170, 3599, 5299, 50),
+        (240, 879, 1290, 10), (590, 2029, 2990, 25), (1170, 3729, 5490, 50),
     ]
     assert [p["popular"] for p in packs] == [False, True, False]
-    # Выгода — от цены токена в самом маленьком пакете и только если она есть:
-    # 590 за 2799 ₽ токен ДОРОЖЕ, чем 240 за 1099 ₽, — «выгоды» там нет.
-    assert [p["save"] for p in packs] == [0, 0, 1]
+    # Выгода — от цены токена в самом маленьком пакете: 5,375 ₽ за токен в
+    # 240 за 1290 ₽, 5,07 ₽ в 590 за 2990 ₽ (−6 %), 4,69 ₽ в 1170 за 5490 ₽ (−13 %).
+    assert [p["save"] for p in packs] == [0, 6, 13]
 
 
 async def test_an_invoice_is_for_tokens_at_the_current_price(booted):
@@ -958,7 +958,7 @@ async def test_an_invoice_is_for_tokens_at_the_current_price(booted):
     r = await booted.post("/api/invoice", json={"tokens": 590}, headers=auth())
     assert r.status == 200 and (await r.json())["link"] == "https://t.me/$inv"
     assert seen["payload"] == "tokens:590" and seen["currency"] == "XTR"
-    assert seen["prices"][0].amount == 1899
+    assert seen["prices"][0].amount == 2029
     assert "590 токенов" in seen["title"]
 
     r = await booted.post("/api/invoice", json={"tokens": 300}, headers=auth())
@@ -1068,10 +1068,10 @@ async def test_an_order_is_billed_in_the_package_rubles(paying):
     assert body["url"] == "https://payment.wata.pro/pay-form/x"
     [order] = store["orders"].values()
     assert str(order.id) == body["order_id"]
-    assert (order.user_id, order.tokens, order.rub, order.amount_minor) == (42, 240, 1099, 109900)
+    assert (order.user_id, order.tokens, order.rub, order.amount_minor) == (42, 240, 1290, 129000)
     assert order.link_id == "link-1"
     [k] = fake.created
-    assert k["order_id"] == str(order.id) and k["amount_minor"] == 109900
+    assert k["order_id"] == str(order.id) and k["amount_minor"] == 129000
     assert k["description"] == "ClipLy: 240 токенов"
     assert k["return_url"] == "https://t.me/ClipLy_app"
     # Ссылка живёт час (настройка по умолчанию), и тот же срок записан в заказ.

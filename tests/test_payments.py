@@ -57,7 +57,7 @@ def test_the_default_packages_are_the_owners():
 
     cfg = Settings(_env_file=None)
     assert [(p.tokens, p.stars, p.rub) for p in cfg.token_packages] == [
-        (240, 749, 1099), (590, 1899, 2799), (1170, 3599, 5299),
+        (240, 879, 1290), (590, 2029, 2990), (1170, 3729, 5490),
     ]
     assert [p.popular for p in cfg.token_packages] == [False, True, False]
     # 23 токена за ролик — при нём сходятся подписи «до 10 / 25 / 50 роликов».

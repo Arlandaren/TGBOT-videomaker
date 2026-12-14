@@ -199,7 +199,7 @@ async def test_a_stars_payment_earns_the_partner_a_share_of_the_package_price(pe
     await repo.become_partner(1)
     await repo.credit_payment(2, charge_id="s1", stars=749, tokens=240, payload="tokens:240",
                               referral_percent=30)
-    assert await repo.payment_bonuses("s1") == [(1, 0, 32970, 1)]
+    assert await repo.payment_bonuses("s1") == [(1, 0, 38700, 1)]  # 30 % от 1290 ₽
     assert await balance(1) == (0, 0)
 
 
@@ -263,13 +263,13 @@ async def test_a_partner_in_the_second_circle_earns_ten_percent_in_money(chain):
 
 async def test_each_circle_is_paid_in_its_own_currency(chain):
     await repo.become_partner(2)
-    await pay30(3, 240, "s1")  # звёзды: база партнёра — цена пакета, 1099 ₽
-    assert await repo.payment_bonuses("s1") == [(2, 0, 32970, 1), (1, 2400, 0, 2)]
+    await pay30(3, 240, "s1")  # звёзды: база партнёра — цена пакета, 1290 ₽
+    assert await repo.payment_bonuses("s1") == [(2, 0, 38700, 1), (1, 2400, 0, 2)]
     assert await balance(2) == (0, 0)
     assert await balance(1) == (24, 0)
     await repo.become_partner(1)
     await pay30(3, 240, "s2")
-    assert await repo.payment_bonuses("s2") == [(2, 0, 32970, 1), (1, 0, 10990, 2)]
+    assert await repo.payment_bonuses("s2") == [(2, 0, 38700, 1), (1, 0, 12900, 2)]
     assert await balance(1) == (24, 0), "токены второго круга до партнёрства остались"
 
 

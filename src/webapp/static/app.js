@@ -15,7 +15,7 @@ const I18N = {
     "home.new": "Новый ролик", "home.new_sub": "Загрузите видео, а мы смонтируем его в трендовом формате",
     "hero.badge": "Создай видео за", "hero.badge_em": "2 минуты", "hero.title2": "за пару минут", "hero.cta": "Создать ролик",
     "home.recent": "Последнее", "home.all": "Все", "home.invite": "Пригласите друга",
-    "home.invite_sub": "Получайте токены с каждой его покупки", "home.invite_bonus": "+10% токенов",
+    "home.invite_sub": "Получайте токены с каждой его покупки", "home.invite_bonus": "+{p}% токенов",
     "studio.new_sub": "Из видео — готовый Reels",
     "notif.title": "Уведомления", "notif.empty": "Пока нет уведомлений",
     "notif.done": "Ролик готов", "notif.failed": "Ролик не получился", "notif.failed_sub": "Токены вернулись на баланс",
@@ -187,11 +187,17 @@ const I18N = {
     "invite.friend_paid": "оплатил", "invite.friend_waiting": "ещё не покупал", "invite.noname": "Без имени",
     "period.7": "7 дней", "period.30": "30 дней", "period.0": "Всё время", "period.title": "Период",
     "partner.title": "Деньги вместо токенов", "partner.terms": "Условия", "partner.become": "Стать партнёром",
-    "partner.sub": "{p}% с оплат приглашённых — рублями на реквизиты, для самозанятых и ИП.",
+    "partner.sub": "{p}% с оплат приглашённых — деньгами, а не токенами.",
     "partner.payout": "Выплата", "partner.payout_foot": "{p}% · на карту",
-    "partner.row_sub": "{p}% рублями — для самозанятых и ИП",
-    "partner.terms_text": "Партнёрам — самозанятым и ИП — платим за приглашённых деньгами, а не токенами: {p}% с каждой их оплаты, рублями на реквизиты. Нажмите «Стать партнёром» и напишите нам — расскажем условия и оформим партнёрство.",
-    "partner.soon": "Партнёрская программа для самозанятых и ИП скоро откроется — следите за новостями.",
+    "partner.terms_text": "Партнёрам платим за приглашённых деньгами, а не токенами: {p}% с каждой их оплаты. Нажмите «Стать партнёром» — статус включится сразу.",
+    "partner.you": "Вы партнёр", "partner.you_sub": "{p}% с оплат приглашённых — деньгами.",
+    "partner.earned": "Заработано", "partner.earned_foot": "{p}% · с оплат друзей",
+    "partner.you_terms": "Вы партнёр: с каждой оплаты приглашённых вам начисляется {p}% от суммы — деньгами, а не токенами. Заработок виден на этой странице. Для выплаты напишите в поддержку.",
+    "partner.done": "Готово, вы партнёр — теперь заработок идёт деньгами",
+    "invite.lead_partner": "За каждую оплату друга вам начисляется {p}% от суммы — деньгами.",
+    "home.invite_sub_partner": "Получайте деньги с каждой его покупки",
+    "home.invite_bonus_partner": "+{p}% деньгами",
+    "profile.invite_sub_partner": "{p}% с каждой оплаты — деньгами",
     "invite.text": "Монтирую вертикальные ролики за пару минут: субтитры, паузы, кадр 9:16.",
     "profile.noname": "Без имени",
     "profile.language": "Язык", "profile.theme": "Тема",
@@ -212,7 +218,7 @@ const I18N = {
     "home.new": "New reel", "home.new_sub": "Upload a video and we'll edit it in a trending format",
     "hero.badge": "Create a video in", "hero.badge_em": "2 minutes", "hero.title2": "in minutes", "hero.cta": "Create reel",
     "home.recent": "Recent", "home.all": "All", "home.invite": "Invite a friend",
-    "home.invite_sub": "Earn tokens from every purchase they make", "home.invite_bonus": "+10% tokens",
+    "home.invite_sub": "Earn tokens from every purchase they make", "home.invite_bonus": "+{p}% tokens",
     "studio.new_sub": "From a video to a finished Reel",
     "notif.title": "Notifications", "notif.empty": "No notifications yet",
     "notif.done": "Your reel is ready", "notif.failed": "The reel failed", "notif.failed_sub": "The tokens went back to your balance",
@@ -384,11 +390,17 @@ const I18N = {
     "invite.friend_paid": "paid", "invite.friend_waiting": "hasn't bought yet", "invite.noname": "No name",
     "period.7": "7 days", "period.30": "30 days", "period.0": "All time", "period.title": "Period",
     "partner.title": "Money instead of tokens", "partner.terms": "Terms", "partner.become": "Become a partner",
-    "partner.sub": "{p}% of what your invited friends pay — in roubles to your bank details, for the self-employed and sole traders.",
+    "partner.sub": "{p}% of what your invited friends pay — in money, not tokens.",
     "partner.payout": "Payout", "partner.payout_foot": "{p}% · to your card",
-    "partner.row_sub": "{p}% in roubles — for the self-employed and sole traders",
-    "partner.terms_text": "Self-employed partners and sole traders get paid in money, not tokens: {p}% of every payment their invited friends make, in roubles. Tap “Become a partner” and write to us — we'll set it up.",
-    "partner.soon": "The partner programme for the self-employed and sole traders is opening soon.",
+    "partner.terms_text": "Partners get paid for the friends they invite in money, not tokens: {p}% of every payment. Tap “Become a partner” — it switches on right away.",
+    "partner.you": "You're a partner", "partner.you_sub": "{p}% of what your invited friends pay — in money.",
+    "partner.earned": "Earned", "partner.earned_foot": "{p}% · from friends' payments",
+    "partner.you_terms": "You're a partner: every payment by the friends you invited earns you {p}% of the amount — in money, not tokens. Your earnings are shown on this page. To get paid, write to support.",
+    "partner.done": "Done, you're a partner — your earnings now come in money",
+    "invite.lead_partner": "Every time a friend pays, you earn {p}% of the amount — in money.",
+    "home.invite_sub_partner": "Earn money from every purchase they make",
+    "home.invite_bonus_partner": "+{p}% in money",
+    "profile.invite_sub_partner": "{p}% of every payment — in money",
     "invite.text": "I turn talking-head videos into vertical reels in a couple of minutes: captions, pauses cut, 9:16 frame.",
     "profile.noname": "No name",
     "profile.language": "Language", "profile.theme": "Theme",
@@ -510,6 +522,15 @@ function fmtShare(hundredths) {
   const n = (hundredths || 0) / 100;
   const text = Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, "");
   return currentLang() === "ru" ? text.replace(".", ",") : text;
+}
+
+// Копейки → «329,70 ₽», «1 099 ₽»: заработок партнёра. Копейки — только когда есть.
+function fmtMoney(kopecks) {
+  const k = Math.max(0, kopecks || 0);
+  const cents = k % 100;
+  const whole = fmtRub(Math.floor(k / 100));
+  if (!cents) return `${whole}\u00a0₽`;
+  return `${whole}${currentLang() === "ru" ? "," : "."}${String(cents).padStart(2, "0")}\u00a0₽`;
 }
 
 function locale() { return currentLang() === "en" ? "en-GB" : "ru-RU"; }
@@ -4171,18 +4192,30 @@ function shareInvite() {
   openTelegram(share);
 }
 
+// Партнёр получает за приглашённых деньги, а не токены: страница та же,
+// суммы на ней — в рублях.
+const isPartner = () => !!(state.boot.referral && state.boot.referral.partner);
+
 function renderInviteStatic() {
   const r = state.boot.referral;
   if (!r) return;
-  $("#invite-lead").textContent = tr("invite.lead", { p: r.percent });
+  const p = r.percent;
+  const partner = isPartner();
+  $("#invite-lead").textContent = tr(partner ? "invite.lead_partner" : "invite.lead", { p });
   $("#invite-link").textContent = referralLink();
   const credit = $("#ref-credit");
-  credit.hidden = !(r.credit > 0);
+  credit.hidden = partner || !(r.credit > 0);
   credit.textContent = tr("invite.credit", { n: fmtShare(r.credit) });
+  $("#ref-earned-label").textContent = tr(partner ? "partner.earned" : "invite.earned");
   $("#ref-period-text").textContent = tr(`period.${state.refDays}`);
-  const p = state.boot.partner_percent || 0;
-  $("#partner-sub").textContent = tr("partner.sub", { p });
-  $("#payout-foot").textContent = tr("partner.payout_foot", { p });
+  $("#partner-title").textContent = tr(partner ? "partner.you" : "partner.title");
+  $("#partner-sub").textContent = tr(partner ? "partner.you_sub" : "partner.sub", { p });
+  $("#partner-go").hidden = partner;
+  $("#payout-badge").textContent = tr(partner ? "partner.earned" : "partner.payout");
+  $("#payout-foot").textContent = tr(partner ? "partner.earned_foot" : "partner.payout_foot", { p });
+  // До статуса — пример выплаты, после — настоящий заработок за всё время.
+  const earned = state.refs ? state.refs.stats.earned_kopecks : 0;
+  $("#payout-sum").textContent = partner ? `+${fmtMoney(earned)}` : `+${fmtRub(4500)}\u00a0₽`;
 }
 
 // Период списка приглашённых — выбор из трёх в листе снизу.
@@ -4202,16 +4235,32 @@ function openPeriod() {
     }, [el("span", { text: tr(`period.${d}`) }), d === state.refDays ? icon("check", 18) : null])));
 }
 
-// «Стать партнёром»: выплаты деньгами оформляет живой человек — ведём к нему.
-function becomePartner() {
+// «Стать партнёром»: статус включается сразу, и страница тут же переходит на
+// деньги (просьба владельца 14.12.2026). Автовывода нет — только показ.
+let partnerBusy = false;
+async function becomePartner() {
+  if (partnerBusy || isPartner()) return;
+  partnerBusy = true;
   haptic();
-  const link = state.boot.links && state.boot.links.support;
-  if (link) openLink(link);
-  else popup(tr("partner.become"), tr("partner.soon"));
+  try {
+    await api("/api/partner", { method: "POST" });
+    state.boot.referral.partner = true;
+    haptic("success");
+    toast(tr("partner.done"));
+    renderUser();
+    renderInviteStatic();
+    renderReferrals();
+  } catch (e) {
+    haptic("error");
+    toast(e.message);
+  } finally {
+    partnerBusy = false;
+  }
 }
 function partnerTerms() {
   haptic();
-  popup(tr("partner.title"), tr("partner.terms_text", { p: state.boot.partner_percent || 0 }));
+  const p = state.boot.referral ? state.boot.referral.percent : 0;
+  popup(tr(isPartner() ? "partner.you" : "partner.title"), tr(isPartner() ? "partner.you_terms" : "partner.terms_text", { p }));
 }
 
 function renderReferrals() {
@@ -4221,20 +4270,26 @@ function renderReferrals() {
     return;
   }
   const s = data.stats;
+  const partner = isPartner();
+  // Партнёру — деньги; токены, набежавшие до статуса, уже на балансе.
+  const amount = partner ? fmtMoney : fmtShare;
   $("#ref-invited").textContent = s.invited;
   $("#ref-paid").textContent = s.paid;
-  $("#ref-earned").textContent = `+${fmtShare(s.earned)}`;
+  $("#ref-earned").textContent = `+${amount(partner ? s.earned_kopecks : s.earned)}`;
   $("#ref-invited-today").textContent = tr("invite.today", { n: s.invited_today });
   $("#ref-paid-today").textContent = tr("invite.today", { n: s.paid_today });
-  $("#ref-earned-today").textContent = tr("invite.today", { n: fmtShare(s.earned_today) });
+  $("#ref-earned-today").textContent = tr("invite.today", { n: amount(partner ? s.earned_kopecks_today : s.earned_today) });
+  if (partner) $("#payout-sum").textContent = `+${fmtMoney(s.earned_kopecks)}`;
+  fitStat($("#ref-earned"));
 
   const friends = data.friends;
   const paid = friends.filter((f) => f.paid).length;
-  const earned = friends.reduce((sum, f) => sum + f.earned, 0);
+  const earnedOf = (f) => (partner ? f.earned_kopecks : f.earned);
+  const earned = friends.reduce((sum, f) => sum + earnedOf(f), 0);
   $("#ref-summary").replaceChildren(
     el("b", { text: String(friends.length) }), ` ${tr("invite.sum_came")} · `,
     el("b", { text: String(paid) }), ` ${tr("invite.sum_paid")} · `,
-    el("b", { class: "pos", text: `+${fmtShare(earned)} ${tr("invite.sum_tokens")}` }),
+    el("b", { class: "pos", text: partner ? `+${fmtMoney(earned)}` : `+${fmtShare(earned)} ${tr("invite.sum_tokens")}` }),
   );
   if (!friends.length) {
     $("#ref-friends").replaceChildren(el("p", {
@@ -4248,10 +4303,21 @@ function renderReferrals() {
       el("span", { class: "avatar", text: name.slice(0, 1).toUpperCase() }),
       el("span", { class: "list-row__text" }, [el("b", { text: name }), el("span", { class: "muted", text: fmtDate(f.joined_at) })]),
       el("span", { class: "list-row__end" }, f.paid
-        ? [el("b", { class: "pos", text: `+${fmtShare(f.earned)}` }), el("span", { class: "muted", text: tr("invite.friend_paid") })]
+        ? [el("b", { class: "pos", text: `+${amount(earnedOf(f))}` }), el("span", { class: "muted", text: tr("invite.friend_paid") })]
         : [el("span", { class: "muted", text: tr("invite.friend_waiting") })]),
     ]);
   }));
+}
+
+// Сумма партнёра («+12 345,60 ₽») шире числа токенов: шрифт уменьшается, пока
+// она не влезет в свою колонку.
+function fitStat(node) {
+  node.style.fontSize = "";
+  let size = parseFloat(getComputedStyle(node).fontSize);
+  while (node.scrollWidth > node.clientWidth && size > 14) {
+    size -= 1;
+    node.style.fontSize = `${size}px`;
+  }
 }
 
 async function loadReferrals() {
@@ -4287,7 +4353,10 @@ function renderUser() {
   }
   for (const n of $$("[data-needs='referral']")) n.hidden = !state.boot.referral;
   const p = state.boot.referral ? state.boot.referral.percent : 0;
-  $("#profile-invite-sub").textContent = tr("profile.invite_sub", { p });
+  const partner = isPartner();
+  $("#profile-invite-sub").textContent = tr(partner ? "profile.invite_sub_partner" : "profile.invite_sub", { p });
+  $("#home-invite-sub").textContent = tr(partner ? "home.invite_sub_partner" : "home.invite_sub");
+  $("#home-invite-bonus").textContent = tr(partner ? "home.invite_bonus_partner" : "home.invite_bonus", { p });
 }
 
 function renderProfile() {
@@ -4297,7 +4366,6 @@ function renderProfile() {
   const hint = $("#profile-hint");
   hint.hidden = !u.is_admin;
   hint.textContent = u.is_admin ? tr("profile.hint_admin") : "";
-  $("#profile-partner-sub").textContent = tr("partner.row_sub", { p: state.boot.partner_percent || 0 });
   // Канал и оферта — только с адресом: строка в никуда хуже отсутствующей.
   $("#open-channel").hidden = !links.channel;
   $("#open-offer").hidden = !links.offer;
@@ -4617,7 +4685,6 @@ async function main() {
   $("#invite-share").addEventListener("click", shareInvite);
   $("#ref-period").addEventListener("click", openPeriod);
   $("#partner-go").addEventListener("click", becomePartner);
-  $("#profile-partner").addEventListener("click", becomePartner);
   $("#partner-terms").addEventListener("click", partnerTerms);
   $("#bell").addEventListener("click", openNotifications);
   const botChat = () => `https://t.me/${state.boot.bot_username}`;

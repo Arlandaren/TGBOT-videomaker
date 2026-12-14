@@ -520,7 +520,7 @@ html.is-sub .topbar__logo { display: none; }
 .stats3 > div { display: flex; flex-direction: column; gap: 4px; padding: 0 12px; min-width: 0; }
 .stats3 > div:first-child { padding-left: 0; }
 .stats3 > div + div { border-left: 1px solid var(--line); }
-.stats3 b { font-family: var(--display); font-size: 26px; }
+.stats3 b { font-family: var(--display); font-size: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stats3 span { font-size: 12px; color: var(--muted); }
 .stats3 > div > span { display: flex; flex-direction: column; gap: 2px; }
 .stats3 em { font-style: normal; opacity: 0.75; }

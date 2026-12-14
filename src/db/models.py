@@ -87,9 +87,13 @@ class User(Base):
         BigInteger, ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
     referred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Набежавшая доля токена от покупок приглашённых, в СОТЫХ токена. 10 % от
+    # Набежавшая доля токена от покупок приглашённых, в СОТЫХ токена. Процент от
     # пакета бывает дробью: копится здесь, а на баланс уходит целыми токенами.
     ref_credit: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # Когда человек стал партнёром (кнопка «Стать партнёром»). С этой минуты
+    # оплаты приглашённых приносят ему деньги (`Payment.ref_kopecks`), а не
+    # токены. Пусто — обычный участник программы приглашений.
+    partner_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -241,6 +245,10 @@ class Payment(Base):
     # оплаты, а не пересчитывается по текущему проценту: смена процента не
     # должна переписывать прошлое на экране «Приглашения».
     ref_bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # То же для пригласившего-партнёра — деньгами, в копейках: процент от цены
+    # пакета. Выплачивает их владелец вручную, автовывода нет. У одной оплаты
+    # бонус либо в токенах, либо в деньгах, не оба сразу.
+    ref_kopecks: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     # Оплата рублями (через PayHot, с 13.12.2026 — через WATA): сколько рублей
     # стоил пакет (у звёзд — 0, у рублёвых оплат `stars` — 0). Для истории в «Тарифах».
     rub: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)

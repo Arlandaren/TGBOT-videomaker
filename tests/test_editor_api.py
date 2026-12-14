@@ -60,7 +60,7 @@ async def stand(tmp_path, monkeypatch):
 
     async def upsert(user_id, **fields):
         return SimpleNamespace(id=user_id, balance=log.balance, videos_done=1, preset="glass", settings={},
-                               lang="ru", ref_credit=0, username=None, first_name="Т", language_code="ru",
+                               lang="ru", ref_credit=0, partner_since=None, username=None, first_name="Т", language_code="ru",
                                is_admin=log.admin, is_blocked=log.blocked)
 
     async def active_jobs_count(user_id=None):

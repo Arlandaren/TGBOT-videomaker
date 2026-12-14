@@ -8,12 +8,13 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from aiogram import F, Router
 from aiogram.types import Message, PreCheckoutQuery
 
 from src.core.config import settings
-from src.core.i18n import lang_of, t, tokens_text
+from src.core.i18n import lang_of, money_text, t, tokens_text
 from src.db import repo
 
 log = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ async def on_paid(message: Message) -> None:
         t("pay.credited", lang, tokens=tokens_text(tokens, lang),
           balance=tokens_text(fresh.balance if fresh else tokens, lang))
     )
-    await _thank_referrer(message.bot, paid.telegram_payment_charge_id)
+    await thank_referrer(message.bot, paid.telegram_payment_charge_id)
 
 
 def share_text(hundredths: int, lang: str) -> str:
@@ -125,21 +126,24 @@ def share_text(hundredths: int, lang: str) -> str:
     return f"{number} {'of a token' if whole == 0 else 'tokens'}"
 
 
-async def _thank_referrer(bot, charge_id: str) -> None:
+async def thank_referrer(bot, charge_id: str) -> None:
     """Сказать пригласившему, что пришёл бонус. Зачислен он уже — это только весть."""
     try:
         got = await repo.payment_bonus(charge_id)
         if got is None:
             return
-        referrer_id, share = got
+        referrer_id, share, kopecks = got
         ref_user = await repo.get_user(referrer_id)
         if ref_user is None:
             return
         lang = lang_of(ref_user)
-        await bot.send_message(
-            referrer_id,
-            t("ref.bonus", lang, share=share_text(share, lang),
-              balance=tokens_text(ref_user.balance, lang)),
-        )
+        if kopecks:
+            stats = await repo.referral_stats(referrer_id, since=datetime.now(timezone.utc))
+            text = t("ref.bonus_money", lang, money=money_text(kopecks, lang),
+                     total=money_text(stats["earned_kopecks"], lang))
+        else:
+            text = t("ref.bonus", lang, share=share_text(share, lang),
+                     balance=tokens_text(ref_user.balance, lang))
+        await bot.send_message(referrer_id, text)
     except Exception as e:  # noqa: BLE001 — человек мог заблокировать бота; деньги уже на месте
         log.info("весть о бонусе по оплате %s не ушла: %s", charge_id, e)

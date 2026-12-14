@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -80,14 +81,32 @@ def test_balance_screen():
 
 
 def test_referral_screen():
-    text = t("menu.referral", "ru", percent=10, link="L", invited="0 человек", earned="0 токенов")
+    text = t("menu.referral", "ru", percent=30, link="L", invited="0 человек", earned="0 токенов")
     assert text.endswith(
         "Приглашено: 0 человек\nЗаработано: 0 токенов\n\n"
-        "Самозанятым и ИП — деньгами, а не токенами: нажмите «Стать партнёром»."
+        "Партнёрам — деньгами, а не токенами: нажмите «Стать партнёром»."
     )
     assert _rows(keyboards.share_keyboard("https://t.me/x?start=1", "ru")) == [
         [("Поделиться", "primary")], [("💼 Стать партнёром", None)], [("Условия программы", None)],
     ]
+
+
+def test_a_partner_sees_money_and_no_partner_button():
+    """Просьба владельца 14.12.2026: без «самозанятых и ИП», партнёру — деньги."""
+    from src.core.i18n import TEXTS, money_text
+
+    text = t("menu.referral_partner", "ru", percent=30, link="L", invited="1 человек",
+             earned=money_text(32970, "ru"))
+    assert "30% от суммы покупки" in text and text.endswith("Заработано: 329,70\u00a0₽")
+    assert _rows(keyboards.share_keyboard("https://t.me/x?start=1", "ru", partner=True)) == [
+        [("Поделиться", "primary")], [("Условия программы", None)],
+    ]
+    for key, langs in TEXTS.items():
+        for lang, value in langs.items():
+            assert "самозанят" not in str(value).lower() and "self-employed" not in str(value), key
+    assert money_text(0, "ru") == "0\u00a0₽"
+    assert money_text(109900, "ru") == "1\u00a0099\u00a0₽"
+    assert money_text(32970, "en") == "329.70\u00a0₽"
 
 
 def test_support_screen():
@@ -137,20 +156,24 @@ async def test_every_inline_button_answers(monkeypatch, action):
     from src.db import repo
 
     db_user = SimpleNamespace(id=5, lang="ru", language_code="ru", interface_lang="ru",
-                              balance=0, videos_done=0, username=None)
+                              balance=0, videos_done=0, username=None, partner_since=None)
 
     async def upsert(*a, **k):
         return db_user
 
     async def stats(*a, **k):
-        return {"invited": 0, "earned": 0}
+        return {"invited": 0, "earned": 0, "earned_kopecks": 0}
 
     async def get_user(_uid):
         return None
 
     monkeypatch.setattr(repo, "upsert_user", upsert)
+    async def become_partner(_uid):
+        return datetime.now(timezone.utc)
+
     monkeypatch.setattr(repo, "referral_stats", stats)
     monkeypatch.setattr(repo, "get_user", get_user)
+    monkeypatch.setattr(repo, "become_partner", become_partner)
     monkeypatch.setattr(menu, "Message", _Msg)
 
     class _Bot:

@@ -142,6 +142,7 @@ async def test_stats_split_today_from_before(people):
     stats = await repo.referral_stats(1, since=since)
     assert stats == {
         "invited": 2, "invited_today": 1, "paid": 1, "paid_today": 1, "earned": 50, "earned_today": 50,
+        "earned_kopecks": 0, "earned_kopecks_today": 0,
     }
     friends = await repo.referral_friends(1)
     assert [f["name"] for f in friends] == ["U2", "U3"]
@@ -154,5 +155,58 @@ async def test_the_inviter_sees_the_bonus_in_their_history(people):
     await repo.attach_referrer(2, 1)
     await pay(2, 5, "h")
     assert [b[1] for b in await repo.referral_bonuses(1)] == [50]
-    assert await repo.payment_bonus("h") == (1, 50)
+    assert await repo.payment_bonus("h") == (1, 50, 0)
     assert await repo.user_payments(1) == []
+
+
+# ------------------------------------------------------------------ партнёры
+
+
+async def pay_rub(uid: int, tokens: int, rub: int, charge: str, percent: int = 30) -> bool:
+    """Оплата рублями (WATA): звёзд нет, сумма в рублях — цена пакета."""
+    return await repo.credit_payment(
+        uid, charge_id=charge, stars=0, tokens=tokens, rub=rub,
+        payload=f"wata:sbp:tokens:{tokens}", referral_percent=percent,
+    )
+
+
+async def test_becoming_a_partner_is_immediate_and_keeps_its_date(people):
+    first = await repo.become_partner(1)
+    assert first is not None
+    assert await repo.become_partner(1) == first, "второе нажатие сдвинуло дату"
+    assert (await repo.get_user(1)).partner_since == first
+    assert await repo.become_partner(999) is None
+
+
+async def test_a_partner_earns_money_from_the_price_not_tokens(people):
+    """Просьба владельца 14.12.2026: партнёру — деньги вместо токенов, 30 %."""
+    await repo.attach_referrer(2, 1)
+    await repo.become_partner(1)
+    await pay_rub(2, 240, 1099, "w1")
+    assert await balance(1) == (0, 0), "партнёру пришли токены"
+    assert await balance(2) == (240, 0)
+    assert await repo.payment_bonus("w1") == (1, 0, 32970)  # 30 % от 1099 ₽ = 329,70 ₽
+    stats = await repo.referral_stats(1, since=datetime.now(timezone.utc) - timedelta(hours=1))
+    assert (stats["earned"], stats["earned_kopecks"], stats["earned_kopecks_today"]) == (0, 32970, 32970)
+    assert (await repo.referral_friends(1))[0]["earned_kopecks"] == 32970
+    assert await repo.referral_bonuses(1) == [], "деньги не попадают в историю токенов"
+
+
+async def test_a_stars_payment_earns_the_partner_a_share_of_the_package_price(people):
+    """У звёздной оплаты рублей нет — база та же, цена пакета из «Тарифов»."""
+    await repo.attach_referrer(2, 1)
+    await repo.become_partner(1)
+    await repo.credit_payment(2, charge_id="s1", stars=749, tokens=240, payload="tokens:240",
+                              referral_percent=30)
+    assert await repo.payment_bonus("s1") == (1, 0, 32970)
+    assert await balance(1) == (0, 0)
+
+
+async def test_tokens_earned_before_the_partner_status_stay(people):
+    await repo.attach_referrer(2, 1)
+    await pay(2, 20, "before", percent=30)  # 600 сотых — 6 токенов
+    await repo.become_partner(1)
+    await pay_rub(2, 590, 2799, "after")
+    assert await balance(1) == (6, 0)
+    stats = await repo.referral_stats(1, since=datetime.now(timezone.utc) - timedelta(hours=1))
+    assert (stats["earned"], stats["earned_kopecks"]) == (600, 83970)

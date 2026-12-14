@@ -23,7 +23,7 @@ from src.bot.keyboards import (
 )
 from src.core.config import settings
 from src.core.i18n import (
-    LANGS, lang_of, people_word, plural, t, tokens_text, videos_word,
+    LANGS, lang_of, money_text, people_word, plural, t, tokens_text, videos_word,
 )
 from src.core.referral import code_of
 from src.db import repo
@@ -168,23 +168,24 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
         link = f"https://t.me/{me.username}?start={code_of(user.id)}"
         # Счётчики — справка, а не суть сообщения: без базы ссылка всё равно
         # должна прийти, пусть и с нулями.
-        invited = earned = 0
+        invited = earned = kopecks = 0
         try:
             stats = await repo.referral_stats(user.id, since=datetime.now(timezone.utc))
-            invited, earned = stats["invited"], stats["earned"]
+            invited, earned, kopecks = stats["invited"], stats["earned"], stats["earned_kopecks"]
         except Exception as e:  # noqa: BLE001
             log.warning("сводка приглашений для %s не собралась: %s", user.id, e)
+        partner = db_user.partner_since is not None
         # Превью ссылки не выключаем: под текстом встаёт карточка бота, как у
         # Brandly, — видно, куда ведёт ссылка, которой делятся.
         await message.answer(
             t(
-                "menu.referral", lang,
+                "menu.referral_partner" if partner else "menu.referral", lang,
                 percent=settings.referral_percent,
                 link=link,
                 invited=f"{invited} {people_word(invited, lang)}",
-                earned=share_text(earned, lang),
+                earned=money_text(kopecks, lang) if partner else share_text(earned, lang),
             ),
-            reply_markup=share_keyboard(link, lang),
+            reply_markup=share_keyboard(link, lang, partner=partner),
         )
     elif action == "channel":
         # Ссылку на канал владелец пришлёт позже: до тех пор кнопка честно
@@ -206,10 +207,12 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
             t("menu.operator", lang, contact=contact) if contact else t("menu.support_unset", lang)
         )
     elif action == "partner":
-        contact = await _support_contact()
-        await message.answer(
-            t("menu.partner", lang, contact=contact) if contact else t("menu.partner_unset", lang)
-        )
+        if settings.referral_percent <= 0:
+            await message.answer(t("menu.referral_off", lang))
+            return
+        await repo.become_partner(user.id)
+        log.info("партнёр: %s", user.id)
+        await message.answer(t("menu.partner", lang, percent=settings.referral_percent))
     elif action == "ref_terms":
         await message.answer(t("menu.ref_terms", lang, percent=settings.referral_percent))
 

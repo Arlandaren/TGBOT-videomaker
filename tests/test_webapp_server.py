@@ -452,6 +452,7 @@ async def booted(tmp_path, monkeypatch):
     async def upsert(user_id, **fields):
         return SimpleNamespace(
             id=user_id, balance=3, videos_done=1, preset="pulse", settings={}, lang=None, ref_credit=0,
+            partner_since=None,
             is_blocked=False, username=fields.get("username"), first_name=fields.get("first_name"),
             language_code=fields.get("language_code"), is_admin=fields.get("is_admin", False),
         )
@@ -998,7 +999,7 @@ async def paying(tmp_path, monkeypatch):
 
     async def upsert(user_id, **f):
         return SimpleNamespace(id=user_id, balance=0, videos_done=0, preset="pulse", settings={},
-                               lang="ru", ref_credit=0, is_blocked=False,
+                               lang="ru", ref_credit=0, is_blocked=False, partner_since=None,
                                username=None, first_name="Т", language_code="ru",
                                is_admin=False)
 
@@ -1782,7 +1783,7 @@ async def test_the_thumbnail_is_a_frame_of_the_reel(client, monkeypatch, tmp_pat
     assert purged.status == 404
 
 
-async def test_bootstrap_carries_the_profile_links_and_the_partner_share(booted):
+async def test_bootstrap_carries_the_profile_links_and_the_referral_share(booted):
     """Строки профиля «Официальный канал», «Поддержка», «Публичная оферта» ведут
     по ссылкам с сервера; ненастроенная ссылка — пустая, и строки в приложении нет.
     Оферта и политика без своего адреса ведут на страницы самого приложения."""
@@ -1790,7 +1791,36 @@ async def test_bootstrap_carries_the_profile_links_and_the_partner_share(booted)
     assert set(body["links"]) == {"channel", "support", "offer", "privacy"}
     assert body["links"]["channel"] == ""
     assert body["links"]["offer"] == "/legal/offer" and body["links"]["privacy"] == "/legal/privacy"
-    assert body["partner_percent"] == 15
+    # 30 % — и токенами, и партнёру деньгами (просьба владельца 14.12.2026).
+    assert body["referral"]["percent"] == 30 and body["referral"]["partner"] is False
+    assert "partner_percent" not in body
+
+
+async def test_become_partner_switches_at_once_and_referrals_show_money(booted, monkeypatch):
+    """«Стать партнёром» в приложении — статус сразу, без заявки; заработок в копейках."""
+    from src.db import repo
+
+    made = []
+
+    async def become_partner(user_id):
+        made.append(user_id)
+
+    async def stats(user_id, *, since):
+        return {"invited": 1, "invited_today": 0, "paid": 1, "paid_today": 0, "earned": 0,
+                "earned_today": 0, "earned_kopecks": 32970, "earned_kopecks_today": 0}
+
+    async def friends(user_id, *, since=None):
+        return [{"name": "Друг", "joined_at": None, "earned": 0, "earned_kopecks": 32970, "paid": True}]
+
+    monkeypatch.setattr(repo, "become_partner", become_partner)
+    monkeypatch.setattr(repo, "referral_stats", stats)
+    monkeypatch.setattr(repo, "referral_friends", friends)
+    r = await booted.post("/api/partner", headers=auth(42))
+    assert r.status == 200 and (await r.json()) == {"partner": True}
+    assert made == [42]
+    body = await (await booted.get("/api/referrals?days=0", headers=auth(42))).json()
+    assert body["stats"]["earned_kopecks"] == 32970
+    assert body["friends"][0]["earned_kopecks"] == 32970
 
 
 def test_a_support_contact_becomes_a_telegram_link():

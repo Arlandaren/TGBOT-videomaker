@@ -112,9 +112,10 @@ def app_keyboard(
     return kb.as_markup()
 
 
-def share_keyboard(link: str, lang: str | None = None) -> InlineKeyboardMarkup:
+def share_keyboard(link: str, lang: str | None = None, *, partner: bool = False) -> InlineKeyboardMarkup:
     """Под ссылкой приглашения, как у Brandly: «Поделиться» (акцентная), затем
-    «Стать партнёром» и «Условия программы» — каждая в своей строке.
+    «Стать партнёром» и «Условия программы» — каждая в своей строке. Партнёру
+    «Стать партнёром» не показываем: он уже.
 
     Telegram сам предложит выбрать чат для «Поделиться».
     """
@@ -123,7 +124,8 @@ def share_keyboard(link: str, lang: str | None = None) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text=t("menu.referral_share", lang),
               url=f"https://t.me/share/url?url={quote(link, safe='')}", style="primary")
-    kb.button(text=t("btn.partner", lang), callback_data="menu:partner")
+    if not partner:
+        kb.button(text=t("btn.partner", lang), callback_data="menu:partner")
     kb.button(text=t("btn.ref_terms", lang), callback_data="menu:ref_terms")
     kb.adjust(1)
     return kb.as_markup()

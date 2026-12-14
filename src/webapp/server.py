@@ -652,23 +652,17 @@ async def bootstrap(request: web.Request) -> web.Response:
             # Куда ведут строки профиля: канал, поддержка, оферта. Пустая
             # ссылка — строки нет: кнопка в никуда хуже отсутствующей.
             "links": await _links(cfg),
-            # Доля партнёра в деньгах (карточка «Деньги вместо токенов» и строка
-            # профиля). Число одно на оба места.
-            "partner_percent": PARTNER_PERCENT,
             # Приглашения. Ссылку собирает приложение из имени бота и кода: так
             # она одна и та же в чате, в «Поделиться» и в поле для копирования.
+            # Процент один: обычному — токенами, партнёру — деньгами.
             "referral": (
-                {"code": code_of(user.id), "percent": cfg.referral_percent, "credit": user.ref_credit}
+                {"code": code_of(user.id), "percent": cfg.referral_percent, "credit": user.ref_credit,
+                 "partner": user.partner_since is not None}
                 if cfg.referral_percent > 0
                 else None
             ),
         }
     )
-
-
-# Сколько процентов с оплат приглашённых получает партнёр деньгами. Показывается
-# в приложении как обещание — менять вместе с условиями партнёрской программы.
-PARTNER_PERCENT = 15
 
 
 def _tg_link(contact: str | None) -> str:
@@ -846,12 +840,28 @@ async def referrals(request: web.Request) -> web.Response:
                     "name": f["name"] or "",
                     "joined_at": f["joined_at"].isoformat() if f["joined_at"] else None,
                     "earned": f["earned"],
+                    "earned_kopecks": f["earned_kopecks"],
                     "paid": f["paid"],
                 }
                 for f in friends
             ],
         }
     )
+
+
+async def become_partner(request: web.Request) -> web.Response:
+    """«Стать партнёром»: статус сразу, без заявки (просьба владельца 14.12.2026).
+
+    Дальше оплаты приглашённых приносят деньги, а не токены. Автовывода нет:
+    заработок только показывается, выплачивает его владелец.
+    """
+    cfg = request.app[CFG_KEY]
+    if cfg.referral_percent <= 0:
+        return _json_error(404, "referrals off")
+    user: WebAppUser = request[USER_KEY]
+    await repo.become_partner(user.id)
+    log.info("партнёр: %s", user.id)
+    return web.json_response({"partner": True})
 
 
 async def payments_history(request: web.Request) -> web.Response:
@@ -1970,6 +1980,9 @@ async def wata_poll_once(app: web.Application, *, pass_no: int = 0) -> int:
         if got.credited:
             credited += 1
             await _notify_credit(app[BOT_KEY], got)
+            from src.bot.handlers.payments import thank_referrer  # отложенно: хендлеры тянут весь бот
+
+            await thank_referrer(app[BOT_KEY], f"wata:{order.id}")
     return credited
 
 
@@ -2466,6 +2479,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_post("/api/language", set_language)
     app.router.add_post("/api/settings", save_settings)
     app.router.add_get("/api/referrals", referrals)
+    app.router.add_post("/api/partner", become_partner)
     app.router.add_get("/api/payments", payments_history)
     return app
 

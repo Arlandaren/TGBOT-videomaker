@@ -79,6 +79,16 @@ def tokens_text(n: int, lang: str | None) -> str:
     return f"{n} {tokens_word(n, lang)}"
 
 
+def money_text(kopecks: int, lang: str | None) -> str:
+    """Копейки → «329,70 ₽», «1 099 ₽», «0 ₽»; копейки — только когда они есть."""
+    rub, kop = divmod(max(0, kopecks), 100)
+    whole = f"{rub:,}".replace(",", "\u00a0")
+    if not kop:
+        return f"{whole}\u00a0₽"
+    sep = "." if normalize(lang) == "en" else ","
+    return f"{whole}{sep}{kop:02d}\u00a0₽"
+
+
 # Коды ошибок монтажа. Пайплайн знает только код, фразу подставляет интерфейс.
 ERROR_CODES = (
     "source_lost", "edl_missing", "too_short", "too_long", "no_audio",
@@ -196,7 +206,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Ваша ссылка:\n{link}\n\n"
             "Приглашено: {invited}\n"
             "Заработано: {earned}\n\n"
-            "Самозанятым и ИП — деньгами, а не токенами: нажмите «Стать партнёром»."
+            "Партнёрам — деньгами, а не токенами: нажмите «Стать партнёром»."
         ),
         "en": (
             "Invite friends — earn tokens.\n"
@@ -205,26 +215,43 @@ TEXTS: dict[str, dict[str, str]] = {
             "Your link:\n{link}\n\n"
             "Invited: {invited}\n"
             "Earned: {earned}\n\n"
-            "Self-employed or a company? Get paid in money, not tokens: tap “Become a partner”."
+            "Partners get paid in money, not tokens: tap “Become a partner”."
+        ),
+    },
+    # То же для партнёра: доход деньгами, кнопки «Стать партнёром» уже нет.
+    "menu.referral_partner": {
+        "ru": (
+            "Вы партнёр — за приглашённых получаете деньги.\n"
+            "За каждую успешную оплату приглашённого друга вам начисляется {percent}% "
+            "от суммы покупки.\n\n"
+            "Ваша ссылка:\n{link}\n\n"
+            "Приглашено: {invited}\n"
+            "Заработано: {earned}"
+        ),
+        "en": (
+            "You're a partner — you earn money for the friends you invite.\n"
+            "For every successful payment by a friend you invited, you get {percent}% "
+            "of the amount paid.\n\n"
+            "Your link:\n{link}\n\n"
+            "Invited: {invited}\n"
+            "Earned: {earned}"
         ),
     },
     "btn.partner": {"ru": "💼 Стать партнёром", "en": "💼 Become a partner"},
     "btn.ref_terms": {"ru": "Условия программы", "en": "Programme terms"},
-    # «Стать партнёром»: выплаты деньгами договариваются с владельцем лично —
-    # готового договора в боте нет, поэтому ведём к живому человеку.
+    # «Стать партнёром»: статус даётся сразу, по нажатию (просьба владельца
+    # 14.12.2026). Автовывода нет — заработок только показывается деньгами.
     "menu.partner": {
         "ru": (
-            "Партнёрам — самозанятым и ИП — платим за приглашённых деньгами, а не токенами.\n\n"
-            "Напишите {contact}: расскажем условия и оформим партнёрство."
+            "Готово, вы партнёр! Теперь за каждую оплату приглашённых вам начисляется "
+            "{percent}% от суммы — деньгами, а не токенами.\n\n"
+            "Заработок — в «Реф. программе» и в приложении на вкладке «Пригласить»."
         ),
         "en": (
-            "Partners who are self-employed or run a company get paid in money, not tokens.\n\n"
-            "Write to {contact}: we'll explain the terms and set up the partnership."
+            "Done, you're a partner! From now on every payment by the friends you invited "
+            "earns you {percent}% of the amount — in money, not tokens.\n\n"
+            "See your earnings under “Referral programme” and in the app's “Invite” tab."
         ),
-    },
-    "menu.partner_unset": {
-        "ru": "Партнёрская программа для самозанятых и ИП скоро откроется — следите за новостями.",
-        "en": "The partner programme for the self-employed and companies is opening soon.",
     },
     # Правила — те, что проверяет `repo.attach_referrer` и начисление бонуса.
     "menu.ref_terms": {
@@ -232,7 +259,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Условия программы приглашений\n\n"
             "1. Друг открывает бота по вашей ссылке.\n"
             "2. С каждой его успешной оплаты вам на баланс приходит {percent}% "
-            "купленных им токенов.\n"
+            "купленных им токенов, а партнёру — {percent}% от суммы оплаты деньгами.\n"
             "3. Друг засчитывается, только если впервые открыл бота по вашей ссылке "
             "и ещё не приглашён кем-то другим.\n"
             "4. Пригласить самого себя нельзя.\n\n"
@@ -242,7 +269,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "Referral programme terms\n\n"
             "1. Your friend opens the bot through your link.\n"
             "2. From each of their successful payments you get {percent}% "
-            "of the tokens they bought on your balance.\n"
+            "of the tokens they bought on your balance, or, as a partner, "
+            "{percent}% of the amount in money.\n"
             "3. A friend counts only if they first opened the bot through your link "
             "and weren't invited by someone else.\n"
             "4. You can't invite yourself.\n\n"
@@ -359,6 +387,11 @@ TEXTS: dict[str, dict[str, str]] = {
     "ref.bonus": {
         "ru": "🎁 Друг, которого вы пригласили, оплатил пакет. Ваш бонус: +{share}. На балансе: {balance}.",
         "en": "🎁 A friend you invited bought a package. Your bonus: +{share}. Balance: {balance}.",
+    },
+    "ref.bonus_money": {
+        "ru": "🎁 Друг, которого вы пригласили, оплатил пакет. Вам начислено: +{money}. "
+              "Всего заработано: {total}.",
+        "en": "🎁 A friend you invited bought a package. You earned: +{money}. Total earned: {total}.",
     },
     "stats.empty": {"ru": "Пока ничего не смонтировано. Пришлите видео.", "en": "Nothing edited yet. Send me a video."},
     "stats.done": {"ru": "Готовых роликов: {n}", "en": "Reels done: {n}"},

@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator
 from sqlalchemy import and_, cast, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import aliased
 
 from src.core.config import Settings, settings as default_settings
 from src.db.models import Base, Job, JobStatus, LLMCall, Payment, User, WataOrder
@@ -518,15 +519,28 @@ async def credit_payment(
     сотых токена (`users.ref_credit`), а на баланс переходят целые токены —
     оба поля считаются одним UPDATE из старого значения копилки, так что
     одновременные оплаты двух приглашённых не теряют долю друг друга.
+
+    Пригласившему-партнёру вместо токенов записываются деньги: процент от цены
+    пакета в копейках (`payments.ref_kopecks`). На баланс они не идут —
+    выплачивает их владелец.
     """
     from src.core.referral import share_of
 
     percent = default_settings.referral_percent if referral_percent is None else referral_percent
+    inviter = aliased(User)
     async with session() as s:
-        referrer = (
-            await s.execute(select(User.referrer_id).where(User.id == user_id))
-        ).scalar_one_or_none()
-        bonus = share_of(tokens, percent) if referrer is not None else 0
+        row = (
+            await s.execute(
+                select(User.referrer_id, inviter.partner_since)
+                .outerjoin(inviter, inviter.id == User.referrer_id)
+                .where(User.id == user_id)
+            )
+        ).one_or_none()
+        referrer, partner_since = row if row is not None else (None, None)
+        partner = referrer is not None and partner_since is not None
+        bonus = share_of(tokens, percent) if referrer is not None and not partner else 0
+        # Звёздная оплата рублей не знает — база дохода партнёра тогда цена пакета.
+        kopecks = share_of(rub or package_rub(tokens), percent) if partner else 0
         inserted = (
             await s.execute(
                 pg_insert(Payment)
@@ -538,6 +552,7 @@ async def credit_payment(
                     rub=rub,
                     payload=payload[:128],
                     ref_bonus=bonus,
+                    ref_kopecks=kopecks,
                     created_at=datetime.now(timezone.utc),
                 )
                 .on_conflict_do_nothing(index_elements=[Payment.telegram_charge_id])
@@ -555,6 +570,11 @@ async def credit_payment(
                 .values(balance=User.balance + pot // 100, ref_credit=pot % 100)
             )
         return True
+
+
+def package_rub(tokens: int) -> int:
+    """Цена пакета в рублях по числу токенов; 0 — такого пакета больше нет."""
+    return next((p.rub for p in default_settings.token_packages if p.tokens == tokens), 0)
 
 
 # ------------------------------------------------------------------ приглашения
@@ -611,12 +631,28 @@ async def attach_referrer(user_id: int, referrer_id: int) -> bool:
         return done is not None
 
 
+async def become_partner(user_id: int) -> datetime | None:
+    """Делает человека партнёром; повторное нажатие дату не сдвигает.
+
+    None — такого пользователя нет.
+    """
+    async with session() as s:
+        return (
+            await s.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(partner_since=func.coalesce(User.partner_since, func.now()))
+                .returning(User.partner_since)
+            )
+        ).scalar_one_or_none()
+
+
 async def referral_stats(user_id: int, *, since: datetime) -> dict[str, int]:
     """Сводка для экрана «Приглашения»: всего и с `since` (начало суток).
 
     `paid` — сколько приглашённых купили хоть раз; `earned` — сколько сотых
-    ролика пришло пригласившему. «Сегодня» у оплат — по дате оплаты, а не по
-    дате прихода друга.
+    токена пришло пригласившему, `earned_kopecks` — сколько копеек (партнёру).
+    «Сегодня» у оплат — по дате оплаты, а не по дате прихода друга.
     """
     async with session() as s:
         friends = select(User.id).where(User.referrer_id == user_id).scalar_subquery()
@@ -635,6 +671,8 @@ async def referral_stats(user_id: int, *, since: datetime) -> dict[str, int]:
                     func.count(func.distinct(Payment.user_id)).filter(Payment.created_at >= since),
                     func.coalesce(func.sum(Payment.ref_bonus), 0),
                     func.coalesce(func.sum(Payment.ref_bonus).filter(Payment.created_at >= since), 0),
+                    func.coalesce(func.sum(Payment.ref_kopecks), 0),
+                    func.coalesce(func.sum(Payment.ref_kopecks).filter(Payment.created_at >= since), 0),
                 ).where(Payment.user_id.in_(friends))
             )
         ).one()
@@ -645,6 +683,8 @@ async def referral_stats(user_id: int, *, since: datetime) -> dict[str, int]:
         "paid_today": int(paid[1]),
         "earned": int(paid[2]),
         "earned_today": int(paid[3]),
+        "earned_kopecks": int(paid[4]),
+        "earned_kopecks_today": int(paid[5]),
     }
 
 
@@ -652,12 +692,17 @@ async def referral_friends(user_id: int, *, since: datetime | None = None, limit
     """Приглашённые, свежие сверху: имя, когда пришёл, сколько принёс."""
     async with session() as s:
         bonus = (
-            select(Payment.user_id, func.sum(Payment.ref_bonus).label("earned"), func.count(Payment.id).label("payments"))
+            select(
+                Payment.user_id,
+                func.sum(Payment.ref_bonus).label("earned"),
+                func.sum(Payment.ref_kopecks).label("kopecks"),
+                func.count(Payment.id).label("payments"),
+            )
             .group_by(Payment.user_id)
             .subquery()
         )
         q = (
-            select(User.first_name, User.referred_at, bonus.c.earned, bonus.c.payments)
+            select(User.first_name, User.referred_at, bonus.c.earned, bonus.c.kopecks, bonus.c.payments)
             .outerjoin(bonus, bonus.c.user_id == User.id)
             .where(User.referrer_id == user_id)
             .order_by(User.referred_at.desc().nulls_last())
@@ -671,6 +716,7 @@ async def referral_friends(user_id: int, *, since: datetime | None = None, limit
             "name": r.first_name,
             "joined_at": r.referred_at,
             "earned": int(r.earned or 0),
+            "earned_kopecks": int(r.kopecks or 0),
             "paid": bool(r.payments),
         }
         for r in rows
@@ -702,19 +748,19 @@ async def referral_bonuses(user_id: int, limit: int = 50) -> list[tuple[datetime
         return [(r[0], int(r[1])) for r in (await s.execute(q)).all()]
 
 
-async def payment_bonus(charge_id: str) -> tuple[int, int] | None:
-    """(пригласивший, сотые токена) по оплате — чтобы бот сказал ему спасибо."""
+async def payment_bonus(charge_id: str) -> tuple[int, int, int] | None:
+    """(пригласивший, сотые токена, копейки) по оплате — чтобы бот сказал ему спасибо."""
     async with session() as s:
         row = (
             await s.execute(
-                select(User.referrer_id, Payment.ref_bonus)
+                select(User.referrer_id, Payment.ref_bonus, Payment.ref_kopecks)
                 .join(User, User.id == Payment.user_id)
                 .where(Payment.telegram_charge_id == charge_id)
             )
         ).one_or_none()
-    if row is None or row[0] is None or not row[1]:
+    if row is None or row[0] is None or not (row[1] or row[2]):
         return None
-    return int(row[0]), int(row[1])
+    return int(row[0]), int(row[1]), int(row[2])
 
 
 async def jobs_with_expired_files(cutoff: datetime, limit: int = 500) -> list[Job]:

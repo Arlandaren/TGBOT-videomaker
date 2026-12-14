@@ -156,11 +156,11 @@
           <button class="card invite-card" type="button" data-nav="invite" data-needs="referral">
             <span class="invite-card__top">
               <span class="invite-card__icon"><svg width="20" height="20"><use href="#i-invite"/></svg></span>
-              <span class="invite-card__text"><b data-i18n="home.invite">Пригласите друга</b><span class="muted" data-i18n="home.invite_sub">Получайте токены с каждой его покупки</span></span>
+              <span class="invite-card__text"><b data-i18n="home.invite">Пригласите друга</b><span class="muted" id="home-invite-sub">Получайте токены с каждой его покупки</span></span>
               <span class="invite-card__chev"><svg width="18" height="18"><use href="#i-chevron"/></svg></span>
             </span>
             <span class="invite-card__bottom">
-              <span class="invite-card__badge"><svg width="22" height="22"><use href="#i-coinstack"/></svg> <span data-i18n="home.invite_bonus">+10% токенов</span></span>
+              <span class="invite-card__badge"><svg width="22" height="22"><use href="#i-coinstack"/></svg> <span id="home-invite-bonus">+30% токенов</span></span>
               <img class="invite-card__coins" src="/static/img/invite-coins.png" alt="" width="460" height="307" decoding="async">
             </span>
           </button>
@@ -187,7 +187,7 @@
             <div class="stats3">
               <div><b id="ref-invited">0</b><span><span data-i18n="invite.came">Пришли</span><em id="ref-invited-today">+0</em></span></div>
               <div><b id="ref-paid">0</b><span><span data-i18n="invite.paid">Оплатили</span><em id="ref-paid-today">+0</em></span></div>
-              <div><b id="ref-earned">+0</b><span><span data-i18n="invite.earned">Токенов</span><em id="ref-earned-today">+0</em></span></div>
+              <div><b id="ref-earned">+0</b><span><span id="ref-earned-label">Токенов</span><em id="ref-earned-today">+0</em></span></div>
             </div>
             <p class="muted small" id="ref-credit" hidden></p>
           </div>
@@ -204,17 +204,18 @@
             <div class="list list--flush friends" id="ref-friends"></div>
           </div>
 
-          <!-- «Деньги вместо токенов»: партнёрам платят рублями. Выплата на
+          <!-- «Деньги вместо токенов»: кнопка сразу делает партнёром, и карточка
+               становится «Вы партнёр» с настоящим заработком. До этого сумма на
                картинке — пример, а не чья-то настоящая. -->
           <div class="promo">
             <div class="promo__text">
-              <b class="promo__title" data-i18n="partner.title">Деньги вместо токенов</b>
+              <b class="promo__title" id="partner-title">Деньги вместо токенов</b>
               <p class="promo__sub"><span id="partner-sub"></span> <button class="promo__link" type="button" id="partner-terms" data-i18n="partner.terms">Условия</button></p>
               <button class="grad-btn" type="button" id="partner-go"><span data-i18n="partner.become">Стать партнёром</span><i class="grad-btn__arrow"><svg width="16" height="16"><use href="#i-arrow"/></svg></i></button>
             </div>
             <div class="payout" aria-hidden="true">
-              <span class="payout__badge" data-i18n="partner.payout">Выплата</span>
-              <b class="payout__sum">+4&nbsp;500&nbsp;₽</b>
+              <span class="payout__badge" id="payout-badge">Выплата</span>
+              <b class="payout__sum" id="payout-sum">+4&nbsp;500&nbsp;₽</b>
               <i class="payout__line"></i><i class="payout__line payout__line--short"></i>
               <span class="payout__foot" id="payout-foot"></span>
             </div>
@@ -726,11 +727,6 @@
             <button class="list-row" type="button" data-nav="invite">
               <span class="tile tile--plain"><svg width="20" height="20"><use href="#i-invite"/></svg></span>
               <span class="list-row__text"><b data-i18n="profile.invite">Пригласить друга</b><span class="muted" id="profile-invite-sub"></span></span>
-              <svg width="18" height="18" class="chev"><use href="#i-chevron"/></svg>
-            </button>
-            <button class="list-row" type="button" id="profile-partner">
-              <span class="tile tile--plain"><svg width="20" height="20"><use href="#i-case"/></svg></span>
-              <span class="list-row__text"><b data-i18n="partner.become">Стать партнёром</b><span class="muted" id="profile-partner-sub"></span></span>
               <svg width="18" height="18" class="chev"><use href="#i-chevron"/></svg>
             </button>
           </div>

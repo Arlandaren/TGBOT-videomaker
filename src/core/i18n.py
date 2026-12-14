@@ -212,7 +212,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": (
             "Invite friends — earn tokens.\n"
             "For every successful payment by a friend you invited, you get {percent}% "
-            "of the tokens they bought on your balance.{second}\n\n"
+            "of the tokens they bought, added to your balance.{second}\n\n"
             "Your link:\n{link}\n\n"
             "Invited: {invited}\n"
             "{second_invited}"
@@ -287,7 +287,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Referral programme terms\n\n"
             "1. Your friend opens the bot through your link.\n"
             "2. From each of their successful payments you get {percent}% "
-            "of the tokens they bought on your balance, or, as a partner, "
+            "of the tokens they bought, added to your balance, or, as a partner, "
             "{percent}% of the amount in money.{second}\n"
             "3. A friend counts only if they first opened the bot through your link "
             "and weren't invited by someone else.\n"

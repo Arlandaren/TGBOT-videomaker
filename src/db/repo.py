@@ -780,6 +780,27 @@ async def referral_friends(user_id: int, *, since: datetime | None = None, limit
     ]
 
 
+async def referral_summary(user_id: int, *, since: datetime | None = None) -> dict[str, int]:
+    """Сводка над списком «Приглашённые» за тот же период, что и список, — по
+    всем приглашённым, а не по показанным: список ограничен последними
+    (`referral_friends`), и у блогера с сотней друзей его сумма врала бы."""
+    async with session() as s:
+        friends = select(User.id).where(User.referrer_id == user_id)
+        if since is not None:
+            friends = friends.where(User.referred_at >= since)
+        came = (await s.execute(select(func.count()).select_from(friends.subquery()))).scalar_one()
+        paid = (
+            await s.execute(
+                select(
+                    func.count(func.distinct(Payment.user_id)),
+                    func.coalesce(func.sum(Payment.ref_bonus), 0),
+                    func.coalesce(func.sum(Payment.ref_kopecks), 0),
+                ).where(Payment.user_id.in_(friends))
+            )
+        ).one()
+    return {"came": int(came), "paid": int(paid[0]), "earned": int(paid[1]), "earned_kopecks": int(paid[2])}
+
+
 async def user_payments(user_id: int, limit: int = 50) -> list[Payment]:
     """Оплаты пользователя, свежие сверху — для истории в «Тарифах»."""
     async with session() as s:

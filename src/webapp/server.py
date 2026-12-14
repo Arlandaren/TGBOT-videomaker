@@ -828,9 +828,12 @@ async def referrals(request: web.Request) -> web.Response:
         days = int(request.query.get("days", "0"))
     except ValueError:
         days = 0
+    # Приложение шлёт 7, 30 или 0 (всё время); остальное — не повод для 500.
+    days = days if 0 < days <= 3660 else 0
     window = since - timedelta(days=days - 1) if days > 0 else None
     stats = await repo.referral_stats(user.id, since=since)
     friends = await repo.referral_friends(user.id, since=window)
+    summary = await repo.referral_summary(user.id, since=window)
     return web.json_response(
         {
             "stats": stats,
@@ -846,6 +849,8 @@ async def referrals(request: web.Request) -> web.Response:
                 }
                 for f in friends
             ],
+            # Сводка над списком — по всем приглашённым за период; список — последние.
+            "summary": summary,
         }
     )
 

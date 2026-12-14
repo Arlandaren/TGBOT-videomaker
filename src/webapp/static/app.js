@@ -182,6 +182,8 @@ const I18N = {
     "invite.today": "+{n} сегодня",
     "invite.credit": "Накоплено {n} токена — на баланс уйдёт целым токеном, как только наберётся.",
     "invite.friends": "Приглашённые", "invite.sum_came": "пришли", "invite.sum_paid": "оплатили",
+    "invite.sum_came_one": "пришёл", "invite.sum_paid_one": "оплатил",
+    "invite.shown": "Показаны последние {n} из {total}",
     "invite.none_period": "За этот период по вашей ссылке никто не зарегистрировался.",
     "invite.none_all": "По вашей ссылке пока никто не зарегистрировался.",
     "invite.friend_paid": "оплатил", "invite.friend_waiting": "ещё не покупал", "invite.noname": "Без имени",
@@ -381,13 +383,15 @@ const I18N = {
     "pay.crediting": "Paid. Adding to your balance…", "pay.credited": "Added: {n} {w}.", "pay.later": "Payment received; your balance will update in a minute.",
     "history.title": "History", "history.empty": "No payments yet",
     "history.payment": "Package purchase", "history.bonus": "Friend bonus", "history.bonus2": "Friend-of-a-friend bonus",
-    "invite.lead": "Every time a friend pays, {p}% of the tokens they bought comes back to you — straight to your balance.{s}",
+    "invite.lead": "Every time a friend pays, you get {p}% of the tokens they bought — straight to your balance.{s}",
     "invite.your_link": "Your link", "invite.copy": "Copy", "invite.share": "Share",
     "invite.copied": "Link copied",
     "invite.all_time": "All time", "invite.came": "Joined", "invite.paid": "Paid", "invite.earned": "Tokens",
     "invite.today": "+{n} today",
     "invite.credit": "{n} of a token saved up — it moves to your balance as a whole token once it adds up.",
     "invite.friends": "Invited", "invite.sum_came": "joined", "invite.sum_paid": "paid",
+    "invite.sum_came_one": "joined", "invite.sum_paid_one": "paid",
+    "invite.shown": "Showing the latest {n} of {total}",
     "invite.none_period": "Nobody signed up with your link in this period.",
     "invite.none_all": "Nobody has signed up with your link yet.",
     "invite.friend_paid": "paid", "invite.friend_waiting": "hasn't bought yet", "invite.noname": "No name",
@@ -398,7 +402,7 @@ const I18N = {
     "partner.terms_text": "Partners get paid for the friends they invite in money, not tokens: {p}% of every payment.{s} Tap “Become a partner” — it switches on right away.",
     "partner.you": "You're a partner", "partner.you_sub": "{p}% of what your invited friends pay — in money.",
     "partner.earned": "Earned", "partner.earned_foot": "{p}% · from friends",
-    "partner.earned_foot2": "{p}% + {s}% · friends and theirs",
+    "partner.earned_foot2": "{p}% + {s}% · friends + their friends",
     "partner.you_terms": "You're a partner: every payment by the friends you invited earns you {p}% of the amount — in money, not tokens.{s} Your earnings are shown on this page. To get paid, write to support.",
     "partner.done": "Done, you're a partner — your earnings now come in money",
     "invite.lead_partner": "Every time a friend pays, you earn {p}% of the amount — in money.{s}",
@@ -531,7 +535,11 @@ function fmtShare(hundredths) {
 }
 
 // Сотые токена со словом: «24 токена», «177 токенов», «0,5 токена» (у дроби — «токена»).
-const shareText = (hundredths) => `${fmtShare(hundredths)} ${tokensWord(hundredths % 100 ? 2 : hundredths / 100)}`;
+// Пробел неразрывный: «+48» не уезжает от «токенов» на другую строку.
+const shareText = (hundredths) => `${fmtShare(hundredths)}\u00a0${tokensWord(hundredths % 100 ? 2 : hundredths / 100)}`;
+// Первая буква имени для кружка-аватарки — целым символом: у имени с эмодзи
+// `slice(0, 1)` отрезал половину суррогатной пары, и в кружке стоял «�».
+const initial = (name) => (Array.from(name)[0] || "").toUpperCase();
 
 // Копейки → «329,70 ₽», «1 099 ₽»: заработок партнёра. Копейки — только когда есть.
 function fmtMoney(kopecks) {
@@ -4306,10 +4314,8 @@ function renderReferrals() {
     const tokens = `+${shareText(s.second_earned)}`;
     second.replaceChildren(
       `${tr("invite.second_title", { p: secondPercent() })} `,
-      el("b", { text: String(s.second_invited) }), ` ${tr("invite.sum_came")} · `,
-      el("b", { text: String(s.second_paid) }), ` ${tr("invite.sum_paid")} · `,
-      el("b", { class: "pos", text: partner && (s.second_earned_kopecks || !s.second_earned)
-        ? `+${fmtMoney(s.second_earned_kopecks)}` : tokens }),
+      ...countLine(s.second_invited, s.second_paid, partner && (s.second_earned_kopecks || !s.second_earned)
+        ? `+${fmtMoney(s.second_earned_kopecks)}` : tokens),
     );
   }
 
@@ -4321,28 +4327,45 @@ function renderReferrals() {
   const friendEarned = (f) => (partner && !f.earned_kopecks && f.earned
     ? `+${shareText(f.earned)}`
     : `+${amount(earnedOf(f))}`);
-  const earned = friends.reduce((sum, f) => sum + earnedOf(f), 0);
-  $("#ref-summary").replaceChildren(
-    el("b", { text: String(friends.length) }), ` ${tr("invite.sum_came")} · `,
-    el("b", { text: String(paid) }), ` ${tr("invite.sum_paid")} · `,
-    el("b", { class: "pos", text: partner ? `+${fmtMoney(earned)}` : `+${shareText(earned)}` }),
-  );
+  // Сводка — по всем приглашённым за период, с сервера: список ограничен
+  // последними, и по нему одному у блогера выходило «50 пришли» при 60.
+  const sum = data.summary || {
+    came: friends.length, paid,
+    earned: friends.reduce((x, f) => x + f.earned, 0),
+    earned_kopecks: friends.reduce((x, f) => x + f.earned_kopecks, 0),
+  };
+  $("#ref-summary").replaceChildren(...countLine(sum.came, sum.paid,
+    partner ? `+${fmtMoney(sum.earned_kopecks)}` : `+${shareText(sum.earned)}`));
   if (!friends.length) {
     $("#ref-friends").replaceChildren(el("p", {
       class: "muted friends-empty", text: tr(state.refDays ? "invite.none_period" : "invite.none_all"),
     }));
     return;
   }
-  $("#ref-friends").replaceChildren(...friends.map((f) => {
+  const rows = friends.map((f) => {
     const name = f.name || tr("invite.noname");
     return el("div", { class: "list-row" }, [
-      el("span", { class: "avatar", text: name.slice(0, 1).toUpperCase() }),
+      el("span", { class: "avatar", text: initial(name) }),
       el("span", { class: "list-row__text" }, [el("b", { text: name }), el("span", { class: "muted", text: fmtDate(f.joined_at) })]),
       el("span", { class: "list-row__end" }, f.paid
         ? [el("b", { class: "pos", text: friendEarned(f) }), el("span", { class: "muted", text: tr("invite.friend_paid") })]
         : [el("span", { class: "muted", text: tr("invite.friend_waiting") })]),
     ]);
-  }));
+  });
+  if (friends.length < sum.came) {
+    rows.push(el("p", { class: "muted small friends-more", text: tr("invite.shown", { n: friends.length, total: sum.came }) }));
+  }
+  $("#ref-friends").replaceChildren(...rows);
+}
+
+// «3 пришли · 1 оплатил · +72 токена»: число не отрывается от слова, строка не
+// начинается с «·», глагол согласован с числом («1 пришёл», «2 пришли»).
+function countLine(came, paid, amount) {
+  const pair = (n, key) => el("span", { class: "nowrap" }, [
+    el("b", { text: String(n) }), `\u00a0${plural(n, tr(`${key}_one`), tr(key), tr(key))}`,
+  ]);
+  return [pair(came, "invite.sum_came"), "\u00a0· ", pair(paid, "invite.sum_paid"), "\u00a0· ",
+    el("b", { class: "pos nowrap", text: amount })];
 }
 
 // Сумма партнёра («+12 345,60 ₽») шире числа токенов: шрифт уменьшается, пока
@@ -4389,7 +4412,7 @@ function renderUser() {
   const me = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
   const photo = me && /^https:\/\//.test(me.photo_url || "") ? me.photo_url : "";
   for (const n of $$("[data-avatar]")) {
-    n.textContent = photo ? "" : name.slice(0, 1).toUpperCase();
+    n.textContent = photo ? "" : initial(name);
     n.classList.toggle("has-photo", !!photo);
     n.style.backgroundImage = photo ? `url("${encodeURI(photo)}")` : "";
   }

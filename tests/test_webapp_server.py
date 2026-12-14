@@ -1813,15 +1813,27 @@ async def test_become_partner_switches_at_once_and_referrals_show_money(booted, 
     async def friends(user_id, *, since=None):
         return [{"name": "Друг", "joined_at": None, "earned": 0, "earned_kopecks": 32970, "paid": True}]
 
+    windows = []
+
+    async def summary(user_id, *, since=None):
+        windows.append(since)
+        return {"came": 60, "paid": 45, "earned": 0, "earned_kopecks": 32970}
+
     monkeypatch.setattr(repo, "become_partner", become_partner)
     monkeypatch.setattr(repo, "referral_stats", stats)
     monkeypatch.setattr(repo, "referral_friends", friends)
+    monkeypatch.setattr(repo, "referral_summary", summary)
     r = await booted.post("/api/partner", headers=auth(42))
     assert r.status == 200 and (await r.json()) == {"partner": True}
     assert made == [42]
     body = await (await booted.get("/api/referrals?days=0", headers=auth(42))).json()
     assert body["stats"]["earned_kopecks"] == 32970
     assert body["friends"][0]["earned_kopecks"] == 32970
+    # Сводка над списком — с сервера, по всем приглашённым, а не по показанным 50.
+    assert body["summary"] == {"came": 60, "paid": 45, "earned": 0, "earned_kopecks": 32970}
+    r = await booted.get("/api/referrals?days=99999999", headers=auth(42))
+    assert r.status == 200, "несуразный период — это «всё время», а не 500"
+    assert windows == [None, None]
 
 
 async def test_the_history_tells_a_friend_of_a_friend_bonus_apart(booted, monkeypatch):

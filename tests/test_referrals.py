@@ -349,3 +349,20 @@ async def test_payments_that_brought_the_second_circle_nothing_do_not_count_as_p
     await pay30(3, 20, "after")
     stats = await repo.referral_stats(1, since=since)
     assert (stats["second_invited"], stats["second_paid"], stats["second_earned"]) == (1, 1, 200)
+
+
+async def test_the_summary_above_the_list_counts_every_friend_not_only_the_shown(db):
+    """Список «Приглашённые» — последние 50, а сводка над ним — по всем за период:
+    у блогера с 60 друзьями она не пишет «50 пришли»."""
+    await repo.upsert_user(1, first_name="Блогер", language_code="ru")
+    for uid in range(100, 160):
+        await repo.upsert_user(uid, first_name=f"F{uid}", language_code="ru")
+        assert await repo.attach_referrer(uid, 1)
+    for uid in range(100, 145):
+        await pay(uid, 10, f"p{uid}", percent=30)
+    async with repo.session() as s:
+        await s.execute(text("update users set referred_at = now() - interval '40 days' where id < 110"))
+    assert len(await repo.referral_friends(1)) == 50
+    assert await repo.referral_summary(1) == {"came": 60, "paid": 45, "earned": 45 * 300, "earned_kopecks": 0}
+    month = await repo.referral_summary(1, since=datetime.now(timezone.utc) - timedelta(days=30))
+    assert (month["came"], month["paid"]) == (50, 35)

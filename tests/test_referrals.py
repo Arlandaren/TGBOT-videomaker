@@ -337,3 +337,15 @@ async def test_payments_around_a_ring_at_once_neither_hang_nor_lose_a_share(chai
     # Каждый платит 10 × 8 и получает 3 токена (30 %) и 1 токен (10 %) с оплат двух других.
     for uid in (1, 2, 3):
         assert await balance(uid) == (10 * rounds + 3 * rounds + 1 * rounds, 0), uid
+
+
+async def test_payments_that_brought_the_second_circle_nothing_do_not_count_as_paid(chain):
+    """Оплаты до второго круга (или пока он выключен) ему ничего не дали и задним
+    числом не пересчитываются: строка «Друзья друзей» не пишет «1 оплатили · +0»."""
+    await pay30(3, 20, "before", second=0)
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    stats = await repo.referral_stats(1, since=since)
+    assert (stats["second_invited"], stats["second_paid"], stats["second_earned"]) == (1, 0, 0)
+    await pay30(3, 20, "after")
+    stats = await repo.referral_stats(1, since=since)
+    assert (stats["second_invited"], stats["second_paid"], stats["second_earned"]) == (1, 1, 200)

@@ -181,7 +181,7 @@ const I18N = {
     "invite.all_time": "За всё время", "invite.came": "Пришли", "invite.paid": "Оплатили", "invite.earned": "Токенов",
     "invite.today": "+{n} сегодня",
     "invite.credit": "Накоплено {n} токена — на баланс уйдёт целым токеном, как только наберётся.",
-    "invite.friends": "Приглашённые", "invite.sum_came": "пришли", "invite.sum_paid": "оплатили", "invite.sum_tokens": "токенов",
+    "invite.friends": "Приглашённые", "invite.sum_came": "пришли", "invite.sum_paid": "оплатили",
     "invite.none_period": "За этот период по вашей ссылке никто не зарегистрировался.",
     "invite.none_all": "По вашей ссылке пока никто не зарегистрировался.",
     "invite.friend_paid": "оплатил", "invite.friend_waiting": "ещё не покупал", "invite.noname": "Без имени",
@@ -192,6 +192,7 @@ const I18N = {
     "partner.terms_text": "Партнёрам платим за приглашённых деньгами, а не токенами: {p}% с каждой их оплаты.{s} Нажмите «Стать партнёром» — статус включится сразу.",
     "partner.you": "Вы партнёр", "partner.you_sub": "{p}% с оплат приглашённых — деньгами.",
     "partner.earned": "Заработано", "partner.earned_foot": "{p}% · от друзей",
+    "partner.earned_foot2": "{p}% + {s}% · друзья и их друзья",
     "partner.you_terms": "Вы партнёр: с каждой оплаты приглашённых вам начисляется {p}% от суммы — деньгами, а не токенами.{s} Заработок виден на этой странице. Для выплаты напишите в поддержку.",
     "partner.done": "Готово, вы партнёр — теперь заработок идёт деньгами",
     "invite.lead_partner": "За каждую оплату друга вам начисляется {p}% от суммы — деньгами.{s}",
@@ -386,7 +387,7 @@ const I18N = {
     "invite.all_time": "All time", "invite.came": "Joined", "invite.paid": "Paid", "invite.earned": "Tokens",
     "invite.today": "+{n} today",
     "invite.credit": "{n} of a token saved up — it moves to your balance as a whole token once it adds up.",
-    "invite.friends": "Invited", "invite.sum_came": "joined", "invite.sum_paid": "paid", "invite.sum_tokens": "tokens",
+    "invite.friends": "Invited", "invite.sum_came": "joined", "invite.sum_paid": "paid",
     "invite.none_period": "Nobody signed up with your link in this period.",
     "invite.none_all": "Nobody has signed up with your link yet.",
     "invite.friend_paid": "paid", "invite.friend_waiting": "hasn't bought yet", "invite.noname": "No name",
@@ -397,6 +398,7 @@ const I18N = {
     "partner.terms_text": "Partners get paid for the friends they invite in money, not tokens: {p}% of every payment.{s} Tap “Become a partner” — it switches on right away.",
     "partner.you": "You're a partner", "partner.you_sub": "{p}% of what your invited friends pay — in money.",
     "partner.earned": "Earned", "partner.earned_foot": "{p}% · from friends",
+    "partner.earned_foot2": "{p}% + {s}% · friends and theirs",
     "partner.you_terms": "You're a partner: every payment by the friends you invited earns you {p}% of the amount — in money, not tokens.{s} Your earnings are shown on this page. To get paid, write to support.",
     "partner.done": "Done, you're a partner — your earnings now come in money",
     "invite.lead_partner": "Every time a friend pays, you earn {p}% of the amount — in money.{s}",
@@ -527,6 +529,9 @@ function fmtShare(hundredths) {
   const text = Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, "");
   return currentLang() === "ru" ? text.replace(".", ",") : text;
 }
+
+// Сотые токена со словом: «24 токена», «177 токенов», «0,5 токена» (у дроби — «токена»).
+const shareText = (hundredths) => `${fmtShare(hundredths)} ${tokensWord(hundredths % 100 ? 2 : hundredths / 100)}`;
 
 // Копейки → «329,70 ₽», «1 099 ₽»: заработок партнёра. Копейки — только когда есть.
 function fmtMoney(kopecks) {
@@ -4159,7 +4164,7 @@ async function openHistory() {
       ]),
       el("span", { class: "list-row__end" }, [
         el("b", { class: "pos", text: bonus ? `+${fmtShare(it.share)}` : `+${it.tokens}` }),
-        el("span", { class: "muted", text: bonus ? tokensWord(2) : (it.stars ? `${it.stars} ⭐` : `${fmtRub(it.rub || 0)} ₽`) }),
+        el("span", { class: "muted", text: bonus ? tokensWord(it.share % 100 ? 2 : it.share / 100) : (it.stars ? `${it.stars} ⭐` : `${fmtRub(it.rub || 0)} ₽`) }),
       ]),
     ]);
   }));
@@ -4221,7 +4226,9 @@ function renderInviteStatic() {
   $("#partner-sub").textContent = tr(partner ? "partner.you_sub" : "partner.sub", { p });
   $("#partner-go").hidden = partner;
   $("#payout-badge").textContent = tr(partner ? "partner.earned" : "partner.payout");
-  $("#payout-foot").textContent = tr(partner ? "partner.earned_foot" : "partner.payout_foot", { p });
+  // У партнёра сумма — с обоих кругов, и подпись называет оба процента.
+  const foot = partner ? (secondPercent() > 0 ? "partner.earned_foot2" : "partner.earned_foot") : "partner.payout_foot";
+  $("#payout-foot").textContent = tr(foot, { p, s: secondPercent() });
   // До статуса — пример выплаты, после — настоящий заработок за всё время.
   const earned = state.refs ? state.refs.stats.earned_kopecks : 0;
   $("#payout-sum").textContent = partner ? `+${fmtMoney(earned)}` : `+${fmtRub(4500)}\u00a0₽`;
@@ -4296,7 +4303,7 @@ function renderReferrals() {
   const second = $("#ref-second");
   second.hidden = !(secondPercent() > 0 && s.second_invited > 0);
   if (!second.hidden) {
-    const tokens = `+${fmtShare(s.second_earned)} ${tr("invite.sum_tokens")}`;
+    const tokens = `+${shareText(s.second_earned)}`;
     second.replaceChildren(
       `${tr("invite.second_title", { p: secondPercent() })} `,
       el("b", { text: String(s.second_invited) }), ` ${tr("invite.sum_came")} · `,
@@ -4312,13 +4319,13 @@ function renderReferrals() {
   // Друг, оплативший до партнёрства, принёс токены, а не деньги: показываем их,
   // а не «+0 ₽», будто оплата ничего не дала.
   const friendEarned = (f) => (partner && !f.earned_kopecks && f.earned
-    ? `+${fmtShare(f.earned)} ${tokensWord(f.earned % 100 ? 2 : f.earned / 100)}`
+    ? `+${shareText(f.earned)}`
     : `+${amount(earnedOf(f))}`);
   const earned = friends.reduce((sum, f) => sum + earnedOf(f), 0);
   $("#ref-summary").replaceChildren(
     el("b", { text: String(friends.length) }), ` ${tr("invite.sum_came")} · `,
     el("b", { text: String(paid) }), ` ${tr("invite.sum_paid")} · `,
-    el("b", { class: "pos", text: partner ? `+${fmtMoney(earned)}` : `+${fmtShare(earned)} ${tr("invite.sum_tokens")}` }),
+    el("b", { class: "pos", text: partner ? `+${fmtMoney(earned)}` : `+${shareText(earned)}` }),
   );
   if (!friends.length) {
     $("#ref-friends").replaceChildren(el("p", {
@@ -4344,7 +4351,11 @@ function fitStat(node, min) {
   node.style.fontSize = "";
   if (!node.clientWidth) return;
   let size = parseFloat(getComputedStyle(node).fontSize);
-  while (node.scrollWidth > node.clientWidth && size > min) {
+  // Ширина текста — дробная: scrollWidth округляет её до clientWidth, и лишние
+  // полпикселя уходили в многоточие («+16 006,90…» без ₽).
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  while (range.getBoundingClientRect().width > node.clientWidth && size > min) {
     size -= 1;
     node.style.fontSize = `${size}px`;
   }

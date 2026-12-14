@@ -383,3 +383,13 @@ async def test_both_circles_hear_about_the_bonus_each_in_their_own_words(monkeyp
     await payments.thank_referrer(bot, "w1")
     assert bot.sent == [(1, "🎁 Друг, которого пригласил ваш друг, оплатил пакет. Вам начислено: +109,90 ₽. "
                            "Всего заработано: 329,70 ₽.")]
+
+
+async def test_terms_say_the_programme_is_off_when_it_is(monkeypatch):
+    """Программа выключена (REFERRAL_PERCENT=0): «Условия» под старым сообщением
+    не обещают ни 0 %, ни «ещё 10 %» с друзей друзей — платить их некому."""
+    monkeypatch.setattr(menu.settings, "referral_percent", 0)
+    for partner in (False, True):
+        (text, _), = (await _press_referral(monkeypatch, "ref_terms", partner=partner)).sent
+        assert text == t("menu.referral_off", "ru")
+    assert menu._second_rule("ru") == ""

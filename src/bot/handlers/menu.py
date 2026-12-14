@@ -205,6 +205,9 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
         await message.answer(t("menu.partner", lang, percent=settings.referral_percent,
                                second=_second_rule(lang), contact=await _payout_contact(lang)))
     elif action == "ref_terms":
+        if settings.referral_percent <= 0:
+            await message.answer(t("menu.referral_off", lang))
+            return
         if db_user.partner_since is not None:
             await message.answer(t("menu.ref_terms_partner", lang, percent=settings.referral_percent,
                                    second=_second_rule(lang, "menu.ref_terms_second"),
@@ -244,9 +247,10 @@ async def _referral_screen(bot: Bot, user_id: int, lang: str, *, partner: bool):
 
 
 def _second_rule(lang: str, key: str = "menu.referral_second") -> str:
-    """Фраза о втором круге (друзья друзей) для вставки в текст; пусто, если он выключен."""
+    """Фраза о втором круге (друзья друзей) для вставки в текст; пусто, если он
+    выключен — сам или вместе со всей программой (как в `repo.credit_payment`)."""
     percent = settings.referral_second_percent
-    return t(key, lang, percent=percent) if percent > 0 else ""
+    return t(key, lang, percent=percent) if percent > 0 and settings.referral_percent > 0 else ""
 
 
 async def _payout_contact(lang: str) -> str:

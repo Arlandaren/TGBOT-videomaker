@@ -688,7 +688,7 @@ async def referral_stats(user_id: int, *, since: datetime) -> dict[str, int]:
 
     `earned*` — заработок с обоих кругов вместе: это то, что человек получил.
     Второй круг (те, кого привели его приглашённые) — ещё и отдельно, в
-    `second_*`: пришли, оплатили и сколько принесли.
+    `second_*`: пришли, оплатили (с бонусом этому человеку) и сколько принесли.
     """
     async with session() as s:
         friends = select(User.id).where(User.referrer_id == user_id)
@@ -714,10 +714,14 @@ async def referral_stats(user_id: int, *, since: datetime) -> dict[str, int]:
             )
         ).one()
         joined2 = (await s.execute(select(func.count(User.id)).where(User.referrer_id.in_(friends)))).scalar_one()
+        # «Оплатили» второго круга — только те, чьи оплаты что-то принесли: оплаты
+        # до появления второго круга (15.12.2026) ему ничего не дали и задним
+        # числом не пересчитываются — иначе строка гласила бы «оплатили · +0».
+        brought = or_(Payment.ref2_bonus > 0, Payment.ref2_kopecks > 0)
         paid2 = (
             await s.execute(
                 select(
-                    func.count(func.distinct(Payment.user_id)),
+                    func.count(func.distinct(Payment.user_id)).filter(brought),
                     func.coalesce(func.sum(Payment.ref2_bonus), 0),
                     func.coalesce(func.sum(Payment.ref2_bonus).filter(Payment.created_at >= since), 0),
                     func.coalesce(func.sum(Payment.ref2_kopecks), 0),

@@ -10,6 +10,7 @@ Telegram хранит её, пока бот не пришлёт другую.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from datetime import datetime, timezone
 
@@ -164,29 +165,10 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
         if settings.referral_percent <= 0:
             await message.answer(t("menu.referral_off", lang))
             return
-        me = await bot.me()
-        link = f"https://t.me/{me.username}?start={code_of(user.id)}"
-        # Счётчики — справка, а не суть сообщения: без базы ссылка всё равно
-        # должна прийти, пусть и с нулями.
-        invited = earned = kopecks = 0
-        try:
-            stats = await repo.referral_stats(user.id, since=datetime.now(timezone.utc))
-            invited, earned, kopecks = stats["invited"], stats["earned"], stats["earned_kopecks"]
-        except Exception as e:  # noqa: BLE001
-            log.warning("сводка приглашений для %s не собралась: %s", user.id, e)
-        partner = db_user.partner_since is not None
+        text, markup = await _referral_screen(bot, user.id, lang, partner=db_user.partner_since is not None)
         # Превью ссылки не выключаем: под текстом встаёт карточка бота, как у
         # Brandly, — видно, куда ведёт ссылка, которой делятся.
-        await message.answer(
-            t(
-                "menu.referral_partner" if partner else "menu.referral", lang,
-                percent=settings.referral_percent,
-                link=link,
-                invited=f"{invited} {people_word(invited, lang)}",
-                earned=money_text(kopecks, lang) if partner else share_text(earned, lang),
-            ),
-            reply_markup=share_keyboard(link, lang, partner=partner),
-        )
+        await message.answer(text, reply_markup=markup)
     elif action == "channel":
         # Ссылку на канал владелец пришлёт позже: до тех пор кнопка честно
         # говорит, что канал скоро появится, а не ведёт в никуда.
@@ -210,11 +192,51 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
         if settings.referral_percent <= 0:
             await message.answer(t("menu.referral_off", lang))
             return
+        already = db_user.partner_since is not None
         await repo.become_partner(user.id)
+        # Кнопку нажали под «Реф. программой» — это сообщение сразу переходит на
+        # деньги и теряет кнопку, как страница в приложении.
+        text, markup = await _referral_screen(bot, user.id, lang, partner=True)
+        with contextlib.suppress(Exception):  # старое или уже такое же сообщение
+            await message.edit_text(text, reply_markup=markup)
+        if already:
+            return
         log.info("партнёр: %s", user.id)
-        await message.answer(t("menu.partner", lang, percent=settings.referral_percent))
+        await message.answer(t("menu.partner", lang, percent=settings.referral_percent,
+                               contact=await _payout_contact(lang)))
     elif action == "ref_terms":
-        await message.answer(t("menu.ref_terms", lang, percent=settings.referral_percent))
+        if db_user.partner_since is not None:
+            await message.answer(t("menu.ref_terms_partner", lang, percent=settings.referral_percent,
+                                   contact=await _payout_contact(lang)))
+        else:
+            await message.answer(t("menu.ref_terms", lang, percent=settings.referral_percent))
+
+
+async def _referral_screen(bot: Bot, user_id: int, lang: str, *, partner: bool):
+    """Текст и кнопки «Реф. программы»: партнёру — заработок деньгами, без «Стать партнёром»."""
+    me = await bot.me()
+    link = f"https://t.me/{me.username}?start={code_of(user_id)}"
+    # Счётчики — справка, а не суть сообщения: без базы ссылка всё равно
+    # должна прийти, пусть и с нулями.
+    invited = earned = kopecks = 0
+    try:
+        stats = await repo.referral_stats(user_id, since=datetime.now(timezone.utc))
+        invited, earned, kopecks = stats["invited"], stats["earned"], stats["earned_kopecks"]
+    except Exception as e:  # noqa: BLE001
+        log.warning("сводка приглашений для %s не собралась: %s", user_id, e)
+    text = t(
+        "menu.referral_partner" if partner else "menu.referral", lang,
+        percent=settings.referral_percent,
+        link=link,
+        invited=f"{invited} {people_word(invited, lang)}",
+        earned=money_text(kopecks, lang) if partner else share_text(earned, lang),
+    )
+    return text, share_keyboard(link, lang, partner=partner)
+
+
+async def _payout_contact(lang: str) -> str:
+    """Кому писать за выплатой партнёру: контакт поддержки, иначе просто «в поддержку»."""
+    return await _support_contact() or t("menu.payout_fallback", lang)
 
 
 def days_word(n: int, lang: str | None) -> str:

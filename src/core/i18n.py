@@ -245,14 +245,18 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": (
             "Готово, вы партнёр! Теперь за каждую оплату приглашённых вам начисляется "
             "{percent}% от суммы — деньгами, а не токенами.\n\n"
-            "Заработок — в «Реф. программе» и в приложении на вкладке «Пригласить»."
+            "Заработок — в «Реф. программе» и в приложении на вкладке «Пригласить». "
+            "Для выплаты напишите {contact}."
         ),
         "en": (
             "Done, you're a partner! From now on every payment by the friends you invited "
             "earns you {percent}% of the amount — in money, not tokens.\n\n"
-            "See your earnings under “Referral programme” and in the app's “Invite” tab."
+            "See your earnings under “Referrals” and in the app's “Invite” tab. "
+            "To get paid, write to {contact}."
         ),
     },
+    # Кому писать за выплатой, когда контакт поддержки не настроен.
+    "menu.payout_fallback": {"ru": "в поддержку", "en": "support"},
     # Правила — те, что проверяет `repo.attach_referrer` и начисление бонуса.
     "menu.ref_terms": {
         "ru": (
@@ -275,6 +279,29 @@ TEXTS: dict[str, dict[str, str]] = {
             "and weren't invited by someone else.\n"
             "4. You can't invite yourself.\n\n"
             "Bonus tokens are spent just like bought ones."
+        ),
+    },
+    # «Условия программы» у партнёра: деньги вместо токенов и как их получить.
+    "menu.ref_terms_partner": {
+        "ru": (
+            "Условия для партнёров\n\n"
+            "1. Друг открывает бота по вашей ссылке.\n"
+            "2. С каждой его успешной оплаты вам начисляется {percent}% от суммы покупки — "
+            "деньгами, а не токенами.\n"
+            "3. Друг засчитывается, только если впервые открыл бота по вашей ссылке "
+            "и ещё не приглашён кем-то другим.\n"
+            "4. Пригласить самого себя нельзя.\n\n"
+            "Заработок виден в «Реф. программе». Для выплаты напишите {contact}."
+        ),
+        "en": (
+            "Partner terms\n\n"
+            "1. Your friend opens the bot through your link.\n"
+            "2. From each of their successful payments you earn {percent}% of the amount — "
+            "in money, not tokens.\n"
+            "3. A friend counts only if they first opened the bot through your link "
+            "and weren't invited by someone else.\n"
+            "4. You can't invite yourself.\n\n"
+            "Your earnings are under “Referrals”. To get paid, write to {contact}."
         ),
     },
     "menu.referral_off": {

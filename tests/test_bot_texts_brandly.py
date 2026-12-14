@@ -143,9 +143,13 @@ def test_faq_takes_its_numbers_from_the_settings(monkeypatch):
 class _Msg:
     def __init__(self):
         self.sent = []
+        self.edited = []
 
     async def answer(self, text, **k):
         self.sent.append((text, k.get("reply_markup")))
+
+    async def edit_text(self, text, **k):
+        self.edited.append((text, k.get("reply_markup")))
 
 
 @pytest.mark.parametrize("action", menu.INLINE_ACTIONS)
@@ -167,10 +171,10 @@ async def test_every_inline_button_answers(monkeypatch, action):
     async def get_user(_uid):
         return None
 
-    monkeypatch.setattr(repo, "upsert_user", upsert)
     async def become_partner(_uid):
         return datetime.now(timezone.utc)
 
+    monkeypatch.setattr(repo, "upsert_user", upsert)
     monkeypatch.setattr(repo, "referral_stats", stats)
     monkeypatch.setattr(repo, "get_user", get_user)
     monkeypatch.setattr(repo, "become_partner", become_partner)
@@ -193,3 +197,75 @@ async def test_every_inline_button_answers(monkeypatch, action):
     assert Message  # настоящий тип подменён двойником только внутри menu
     await menu.on_inline(callback, bot=_Bot())
     assert answered and msg.sent, action
+
+
+async def test_become_partner_in_the_chat_switches_the_message_in_place(monkeypatch):
+    """Как в приложении: сообщение «Реф. программы» сразу переходит на деньги и
+    теряет кнопку; повторное нажатие на старой кнопке не шлёт «Готово» второй раз.
+    Партнёру «Условия» говорят, как получить деньги."""
+    from src.db import repo
+
+    state = {"since": None}
+
+    async def upsert(*a, **k):
+        return SimpleNamespace(id=5, lang="ru", language_code="ru", balance=0, videos_done=0,
+                               username=None, partner_since=state["since"])
+
+    async def stats(*a, **k):
+        return {"invited": 1, "earned": 0, "earned_kopecks": 32970}
+
+    async def become_partner(_uid):
+        state["since"] = state["since"] or datetime.now(timezone.utc)
+        return state["since"]
+
+    async def get_user(_uid):
+        return None
+
+    monkeypatch.setattr(repo, "upsert_user", upsert)
+    monkeypatch.setattr(repo, "referral_stats", stats)
+    monkeypatch.setattr(repo, "become_partner", become_partner)
+    monkeypatch.setattr(repo, "get_user", get_user)
+    monkeypatch.setattr(menu.settings, "support_contact", "@infoowner")
+    monkeypatch.setattr(menu, "Message", _Msg)
+
+    class _Bot:
+        async def me(self):
+            return SimpleNamespace(username="ClipLy_app")
+
+    async def press(action):
+        msg = _Msg()
+
+        async def cb_answer(*a, **k):
+            return None
+
+        callback = SimpleNamespace(
+            data=f"menu:{action}", message=msg, answer=cb_answer,
+            from_user=SimpleNamespace(id=5, username=None, first_name="Т", language_code="ru"),
+        )
+        await menu.on_inline(callback, bot=_Bot())
+        return msg
+
+    first = await press("partner")
+    (text, kb), = first.edited
+    assert text.startswith("Вы партнёр") and text.endswith("Заработано: 329,70\u00a0₽")
+    assert _rows(kb) == [[("Поделиться", "primary")], [("Условия программы", None)]]
+    (done, _), = first.sent
+    assert done.startswith("Готово, вы партнёр!") and done.endswith("Для выплаты напишите @infoowner.")
+
+    again = await press("partner")
+    assert again.edited and not again.sent, "второе нажатие повторило «Готово»"
+
+    terms = await press("ref_terms")
+    (text, _), = terms.sent
+    assert text.startswith("Условия для партнёров") and "30% от суммы покупки" in text
+    assert text.endswith("Для выплаты напишите @infoowner.")
+
+
+def test_the_english_partner_reply_names_the_real_button():
+    from src.bot.keyboards import main_keyboard
+
+    labels = [b.text for row in main_keyboard("en").keyboard for b in row]
+    referral = t("kb.referral", "en")
+    assert referral in labels
+    assert f"“{referral}”" in t("menu.partner", "en", percent=30, contact="support")
+    assert f"“{referral}”" in t("menu.ref_terms_partner", "en", percent=30, contact="support")

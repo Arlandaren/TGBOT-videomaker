@@ -169,6 +169,36 @@ printf 'Проверено: пользователи|задачи|платежи
 trap - ERR
 touch "$root/data-ready"
 "$release/deploy.sh" "$root" "$image"
-systemctl --user disable --now reelbot-bot reelbot-worker reelbot-janitor \
-    reelbot-migrate reelbot-redis reelbot-postgres reelbot-tunnel
+compose exec -T bot python - <<'PY'
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from src.core.config import settings
+from src.webapp.tunnel import read_url
+
+for attempt in range(12):
+    url = settings.webapp_url or read_url(Path(settings.webapp_tunnel_file))
+    if url.startswith("https://"):
+        try:
+            with urlopen(url, timeout=5) as response:
+                if response.status == 200:
+                    break
+        except OSError:
+            pass
+    time.sleep(5)
+else:
+    raise SystemExit("Compose запущен, но публичный HTTPS Mini App не отвечает")
+print("Публичный Mini App отвечает HTTP 200")
+PY
+
+units=(reelbot-bot reelbot-worker reelbot-janitor reelbot-migrate reelbot-redis reelbot-postgres reelbot-tunnel)
+systemctl --user disable --now "${units[@]}"
+archive=$(mktemp -d "$root/backups/legacy-units-XXXXXX")
+for unit in "${units[@]}"; do
+    for path in "$HOME/.config/systemd/user/$unit.service" "$HOME/.config/systemd/user/$unit.service.d"; do
+        if [[ -e "$path" || -L "$path" ]]; then mv -- "$path" "$archive/"; fi
+    done
+done
+systemctl --user daemon-reload
 if [[ -e "$root/import-approved" ]]; then unlink "$root/import-approved"; fi

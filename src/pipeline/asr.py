@@ -1875,6 +1875,21 @@ def lay_text(
         """Части промежутка, занятые речью без слов (`skip`)."""
         return [(max(x, a), min(y, b)) for x, y in skip if min(y, b) - max(x, a) >= 1.0]
 
+    def spread_with_room(gs: list[str], start: float, end: float, prob: float) -> None:
+        """Слова `gs` на [start, end]; тесно — к ним отходят предыдущие слова.
+
+        Предыдущих берётся столько, чтобы на слово пришлось не меньше
+        `_GAP_PER_WORD`: песня 15.12.2026 — 14 слов вставки делили 0.06 с
+        одного соседа и мелькали одним кадром. Свои границы отошедшие слова
+        теряют, но неточное слово лучше невидимой строки.
+        """
+        taken: list[str] = []
+        while out and end - start < _GAP_PER_WORD * (len(taken) + len(gs)):
+            prev = out.pop()
+            taken.insert(0, prev[0])
+            start = prev[1]
+        out.extend(_spread(taken + gs, start, end, prob))
+
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         ws, gs = words[i1:i2], carry + tokens[j1:j2]
         carry = []
@@ -1895,7 +1910,7 @@ def lay_text(
                 stats["left"] = stats.get("left", 0) + len(gs)
                 continue
             prob = sum(w.prob for w in ws) / len(ws)
-            out.extend(_spread(gs, ws[0].start, ws[-1].end, prob))
+            spread_with_room(gs, ws[0].start, ws[-1].end, prob)
             stats["replaced"] += len(gs)
         elif ws:
             if len(ws) >= _SKIP_KEEP:
@@ -1919,7 +1934,7 @@ def lay_text(
                 out.extend(_spread(gs, gap_start, gap_end, 0.5))
             elif out:
                 last = out.pop()
-                out.extend(_spread([last[0], *gs], last[1], max(last[2], gap_end), last[3]))
+                spread_with_room([last[0], *gs], last[1], max(last[2], gap_end), last[3])
             else:
                 carry = gs  # пауза в начале мала — слова уйдут к следующему куску
     if carry:
@@ -1948,6 +1963,9 @@ def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
                 tmp.unlink(missing_ok=True)
                 tmp.parent.rmdir()
         text = str(payload.get("text") or "")
+        # Текст целиком — для запасного пути, если слова со звуком не сойдутся
+        # (`align_text_first`).
+        result.meta["text_model_text"] = text
         laid = lay_text(result.words, text, duration=result.duration, skip=later)
     except Exception as e:  # noqa: BLE001 — без модели текста ролик всё равно соберётся
         log.warning("модель текста %s не справилась (%s: %s) — текст остаётся от %s",
@@ -1966,6 +1984,94 @@ def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
     result.meta["text_merge"] = stats
     log.info("текст от %s поверх таймингов %s: %s", model, result.backend, stats)
     return result
+
+
+# ------------------------------------------------------------------ текст прямо по звуку
+#
+# Запасной путь, когда слова распознавания со звуком не сошлись (выравнивание
+# отклонено). Песня 15.12.2026 (84 с, голос и гитара): whisper-1 пропустил
+# первый куплет, лишний раз повторил строки припева и растянул «подари» на
+# 7 с проигрыша. Текст gpt-transcribe, разложенный по этим таймингам, дал
+# строку, которой в песне нет, и ком из 14 слов в 0.06 с, а выравнивание
+# отклонило всю смесь. Сам же текст gpt-transcribe был верен, и его
+# выравнивание прямо по звуку — точным (замер — у `align.ALIGN_TEXT_MIN_SURE`).
+# Поэтому текст модели текста выравнивается по звуку сам, без таймингов
+# whisper, и берётся, если сошёлся со звуком не хуже слов распознавания.
+#
+# Фраза, под которой голоса почти нет, выбрасывается: на проигрыше той же
+# песни модель текста дописала «Йо-е-е, сауди, сауди, сауди» (тот же кусок
+# отдельно она слышала как «zombie, zombie, zombie», а whisper-1 — как
+# «Субтитры добавил…»), и детектор голоса нашёл под этими словами 0.8 с звука
+# на 6 с.
+TEXT_FIRST_MIN_VOICED = 0.3
+
+
+def _sentence_runs(tokens: Sequence[str]) -> list[range]:
+    """Номера слов по фразам: фраза кончается словом со знаком конца предложения."""
+    runs, start = [], 0
+    for i, t in enumerate(tokens):
+        if re.search(r"[.!?…]$", t) or i == len(tokens) - 1:
+            runs.append(range(start, i + 1))
+            start = i + 1
+    return runs
+
+
+def _voiced(start: float, end: float, spans: Sequence[tuple[float, float]]) -> float:
+    return sum(max(0.0, min(end, b) - max(start, a)) for a, b in spans)
+
+
+def align_text_first(result: ASRResult, wav: Path, *, beat: float | None = None) -> bool:
+    """Слова — текст модели текста, выровненный по звуку напрямую. False — не вышло.
+
+    `beat` — доля уверенных слов у выравнивания слов распознавания: текст
+    модели текста берётся, только если сошёлся со звуком не хуже.
+    """
+    from src.pipeline import align
+
+    text = str(result.meta.get("text_model_text") or "")
+    tokens = _text_tokens(text)
+    if len(tokens) < align.ALIGN_MIN_WORDS:
+        return False
+    aligned = align.run_alignment(tokens, wav, result.language, duration=result.duration)
+    if aligned is None:
+        return False
+    share = align.sure_share(aligned)
+    if not align.accepted(aligned, align.ALIGN_TEXT_MIN_SURE) or (beat is not None and share < beat):
+        log.info("текст %s прямо по звуку тоже не сошёлся (уверенных %.2f, у распознавания %s)",
+                 result.meta.get("text_model") or settings.openai_asr_text_model, share,
+                 "—" if beat is None else f"{beat:.2f}")
+        return False
+    # Уверенности у модели текста нет; режиссёру («невнятно») — средняя по записи.
+    prob = sum(w.prob for w in result.words) / len(result.words) if result.words else 0.8
+    words = [Word(idx=i, text=t, start=0.0, end=0.0, prob=round(prob, 3)) for i, t in enumerate(tokens)]
+    if not align.apply_alignment(words, aligned, duration=result.duration,
+                                 min_sure=align.ALIGN_TEXT_MIN_SURE):
+        return False
+    dropped: list[str] = []
+    try:
+        spans = _speech_spans(wav)
+    except Exception as e:  # noqa: BLE001 — без детектора фразы остаются все
+        log.warning("детектор голоса не справился (%s: %s) — фразы не проверяются", type(e).__name__, e)
+        spans = None
+    keep: list[Word] = []
+    for run in _sentence_runs(tokens):
+        part = [words[i] for i in run]
+        length = sum(w.end - w.start for w in part)
+        heard = sum(_voiced(w.start, w.end, spans) for w in part) if spans is not None else length
+        if length > 0 and heard < TEXT_FIRST_MIN_VOICED * length:
+            dropped.append(" ".join(w.text for w in part))
+            continue
+        keep.extend(part)
+    if not keep:
+        return False
+    result.words = _finalize([(w.text, w.start, w.end, w.prob) for w in keep], duration=result.duration)
+    result.raw_text = text.strip()
+    result.meta["text_first"] = {"sure": round(share, 3), "dropped": dropped}
+    log.info("слова — текст %s прямо по звуку: %d слов, уверенных %.2f (у распознавания %s)%s",
+             result.meta.get("text_model") or settings.openai_asr_text_model, len(result.words), share,
+             "—" if beat is None else f"{beat:.2f}",
+             f"; без голоса выброшено: {dropped}" if dropped else "")
+    return True
 
 
 # ------------------------------------------------------------------ публичный вход
@@ -2007,10 +2113,15 @@ def transcribe(
 
         # WhisperX выравнивает сам, своей моделью.
         can_align = chosen != "whisperx"
+        fit: dict = {}
         aligned = (
-            align_words(result.words, wav, result.language, duration=result.duration)
+            align_words(result.words, wav, result.language, duration=result.duration, stats=fit)
             if can_align else 0
         )
+        # Слова со звуком не сошлись — текст модели текста по звуку напрямую
+        # (песня: тайминги whisper-1 на пении врут, а текст верен).
+        if not aligned and can_align and align_text_first(result, wav, beat=fit.get("sure")):
+            aligned = len(result.words)
         result.meta["aligned_words"] = aligned
         if aligned:
             log.info("слова выровнены по звуку: сдвинуто %d из %d", aligned, len(result.words))

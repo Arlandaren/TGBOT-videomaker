@@ -60,6 +60,15 @@ ALIGN_MIN_WORDS = 3
 # на своём звуке — 0.96, таджикский с русским (буквы — ближайшим русским
 # звуком) — 0.76, заведомо чужой текст на том же звуке — 0.32.
 ALIGN_MIN_SURE = 0.55
+# Порог для текста модели текста, выровненного по звуку напрямую
+# (`asr.align_text_first`) — запасного пути, когда слова распознавания со
+# звуком не сошлись. Так бывает на песне: пение под гитару даёт низкие оценки
+# и верному тексту. Песня 15.12.2026 (84 с, голос и гитара): доля 0.53, а
+# буквы «ш/щ/с/ч/ц/ж/з» выравнивания попадали на всплески 4-8 кГц (их дают
+# шипящие, гитара там почти молчит) в 81 % случаев — против 21-27 % у тех же
+# букв со сдвигом и 49 % у таймингов whisper-1. Выравнивание верное, отказ ему
+# давала только планка речи. Чужой текст на речи — 0.32, запас остаётся.
+ALIGN_TEXT_MIN_SURE = 0.45
 ALIGN_SURE_SCORE = 0.3
 MIN_WORD = 0.06  # короче слово не показать; предлог в 20 мс получает этот пол
 # Процесс с моделью занимает 2.4 ГБ. Не хватило памяти службе воркера — systemd
@@ -123,8 +132,21 @@ def _run_worker(python: str, wav: Path, texts: list[str], model: str, timeout: f
         shutil.rmtree(work, ignore_errors=True)
 
 
+def sure_share(aligned: Sequence[Sequence[float] | None]) -> float:
+    """Доля уверенно найденных слов среди найденных (0 — не найдено ни одного)."""
+    found = [a for a in aligned if a]
+    return sum(1 for a in found if a[2] >= ALIGN_SURE_SCORE) / len(found) if found else 0.0
+
+
+def accepted(aligned: Sequence[Sequence[float] | None], min_sure: float = ALIGN_MIN_SURE) -> bool:
+    """Выравнивание годится: найдена хотя бы половина слов и уверенных среди них не меньше `min_sure`."""
+    found = sum(1 for a in aligned if a)
+    return found >= max(ALIGN_MIN_WORDS, len(aligned) / 2) and sure_share(aligned) >= min_sure
+
+
 def apply_alignment(
-    words: list[Word], aligned: Sequence[Sequence[float] | None], *, duration: float = 0.0
+    words: list[Word], aligned: Sequence[Sequence[float] | None], *, duration: float = 0.0,
+    min_sure: float = ALIGN_MIN_SURE,
 ) -> int:
     """Поставить словам время из выравнивания. Отдаёт, сколько слов сдвинуто.
 
@@ -134,11 +156,7 @@ def apply_alignment(
     соседа. Времена считаются в копии и ставятся разом — сбой посреди расчёта
     не оставит половину слов сдвинутой.
     """
-    if len(aligned) != len(words):
-        return 0
-    found = [a for a in aligned if a]
-    sure = sum(1 for a in found if a[2] >= ALIGN_SURE_SCORE)
-    if len(found) < max(ALIGN_MIN_WORDS, len(words) / 2) or sure < ALIGN_MIN_SURE * len(found):
+    if len(aligned) != len(words) or not accepted(aligned, min_sure):
         return 0
     times = [(w.start, w.end) for w in words]
     moved = 0
@@ -206,26 +224,54 @@ def apply_alignment(
     return moved
 
 
-def align_words(words: list[Word], wav: Path, language: str, *, duration: float = 0.0) -> int:
-    """Выровнять слова по звуку на месте. 0 — не выравнивали, тайминги прежние."""
+def run_alignment(
+    texts: list[str], wav: Path, language: str, *, duration: float = 0.0
+) -> list | None:
+    """Сырой ответ воркера по словам `texts`: [start, end, score] или None у
+    слова. None целиком — выравнивать нечем (язык, окружение, память, сбой)."""
     model = ALIGN_MODELS.get((language or "").lower())
     python = align_python()
-    if not model or not python or len(words) < ALIGN_MIN_WORDS:
-        return 0
+    if not model or not python or len(texts) < ALIGN_MIN_WORDS:
+        return None
     if os.environ.get("ALIGN_WORDS", "1") == "0" or duration > ALIGN_MAX_SECONDS:
-        return 0
+        return None
     try:
         with _WORKER_LOCK:
             if not room_for_worker():
                 log.warning("выравнивание по звуку пропущено: в памяти службы нет места под модель")
-                return 0
-            aligned = _run_worker(python, wav, [w.text for w in words], model,
-                                  timeout=180.0 + 4.0 * max(duration, words[-1].end))
+                return None
+            return _run_worker(python, wav, texts, model, timeout=180.0 + 4.0 * duration)
+    except Exception as e:  # noqa: BLE001 — без выравнивания ролик всё равно соберётся
+        log.warning("выравнивание по звуку не удалось (%s: %s) — тайминги остаются от распознавания",
+                    type(e).__name__, str(e)[:300])
+        return None
+
+
+def align_words(
+    words: list[Word], wav: Path, language: str, *, duration: float = 0.0,
+    stats: dict | None = None,
+) -> int:
+    """Выровнять слова по звуку на месте. 0 — не выравнивали, тайминги прежние.
+
+    `stats["sure"]` — доля уверенно найденных слов (`sure_share`), если
+    выравнивание считалось: по ней запасной путь сравнивает себя с этим.
+    """
+    if not words:
+        return 0
+    aligned = run_alignment([w.text for w in words], wav, language,
+                            duration=max(duration, words[-1].end))
+    if aligned is None:
+        return 0
+    try:
         moved = apply_alignment(words, aligned, duration=duration)
+        share = sure_share(aligned)
     except Exception as e:  # noqa: BLE001 — без выравнивания ролик всё равно соберётся
         log.warning("выравнивание по звуку не удалось (%s: %s) — тайминги остаются от распознавания",
                     type(e).__name__, str(e)[:300])
         return 0
+    if stats is not None:
+        stats["sure"] = round(share, 3)
     if not moved:
-        log.info("выравнивание по звуку отклонено: текст и звук не сошлись — тайминги прежние")
+        log.info("выравнивание по звуку отклонено: текст и звук не сошлись (уверенных %.2f) — "
+                 "тайминги прежние", share)
     return moved

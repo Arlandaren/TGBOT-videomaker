@@ -1419,7 +1419,7 @@ def test_new_words_are_aligned_even_when_there_was_nothing_to_align_before(monke
     monkeypatch.setattr(asr, "_transcribe_openai", lambda *a, **k: result)
     calls = []
 
-    def fake_align(words, wav, language, *, duration=0.0):
+    def fake_align(words, wav, language, *, duration=0.0, stats=None):
         calls.append(len(words))
         return 0 if len(calls) == 1 else len(words)
 
@@ -1698,3 +1698,93 @@ def test_the_script_is_put_right_after_any_backend(monkeypatch, tmp_path):
     got = asr.transcribe(wav, language="ru")
     assert _texts(got.words) == ["Салом", "бародар,", "панҷоҳ", "рубл."]
     assert got.meta["script_fixed"] == 3
+
+
+# ------------------------------------------------------------------ песня: текст прямо по звуку
+
+
+def test_inserted_words_without_room_borrow_time_instead_of_flashing():
+    """Песня 15.12.2026: 14 слов вставки делили 0.06 с одного соседа и мелькали
+    одним кадром. Теперь к ним отходят предыдущие слова — на слово не меньше
+    `_GAP_PER_WORD`."""
+    from src.pipeline.asr import _GAP_PER_WORD, lay_text
+
+    words = [_w("дай", 39.44, 45.15), _w("мне", 45.15, 45.35), _w("ответ", 45.35, 45.46),
+             _w("милашка", 45.46, 45.47), _w("на", 45.52, 45.66), _w("закате", 45.66, 46.02),
+             _w("мы", 46.02, 46.38), _w("с", 46.51, 46.70), _w("тобою", 46.70, 47.24)]
+    text = ("Дай мне ответ, милашка, дай мне ответ, милашка. Если всё решено, милашка, "
+            "одень кольцо. На закате мы с тобою.")
+    raw, stats = lay_text(words, text, duration=50.0)
+    assert [r[0] for r in raw][:4] == ["Дай", "мне", "ответ,", "милашка,"]
+    assert stats["inserted"] == 10
+    respread = raw[: [r[0] for r in raw].index("На")]
+    squeezed = [r for r in respread if r[2] - r[1] < _GAP_PER_WORD - 1e-6]
+    assert not squeezed, squeezed
+    assert all(a[2] <= b[1] + 1e-6 for a, b in zip(raw, raw[1:])), "слова встали не по порядку"
+    assert raw[-5][0] == "На" and raw[-5][1] == 45.52, "слова после вставки сдвинулись"
+
+
+def _song_setup(monkeypatch, tmp_path, aligned, spans):
+    from src.pipeline import align
+
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    monkeypatch.setattr(asr, "_speech_spans", lambda _wav, join_ms=500: spans)
+    monkeypatch.setattr(align, "run_alignment", lambda texts, *a, **k: aligned[: len(texts)])
+    return asr, wav, result
+
+
+def test_a_song_takes_the_text_model_words_aligned_straight_to_the_sound(monkeypatch, tmp_path):
+    """Тайминги whisper-1 на пении врут — текст модели текста выравнивается по
+    звуку сам. Фраза над проигрышем без голоса («сауди, сауди») выбрасывается."""
+    text = "Я быть хочу с тобою. Сауди, сауди, сауди. Дай мне ответ, милашка."
+    aligned = [[1.7, 1.8, 0.7], [2.0, 2.2, 0.3], [2.3, 2.7, 0.1], [2.8, 2.9, 0.9], [3.1, 3.6, 0.6],
+               [9.4, 10.2, 0.4], [10.6, 11.1, 0.0], [11.9, 13.4, 0.2],
+               [17.2, 17.4, 0.5], [17.5, 17.6, 0.3], [17.8, 18.1, 0.1], [18.2, 19.0, 0.7]]
+    asr, wav, result = _song_setup(monkeypatch, tmp_path, aligned,
+                                   [(1.6, 4.0), (11.85, 12.2), (17.0, 19.2)])
+    result.meta["text_model_text"] = text
+    assert asr.align_text_first(result, wav, beat=0.46)
+    assert [w.text for w in result.words] == ["Я", "быть", "хочу", "с", "тобою.",
+                                              "Дай", "мне", "ответ,", "милашка."]
+    assert [w.idx for w in result.words] == list(range(9))
+    assert (result.words[0].start, result.words[-1].end) == (1.7, 19.0)
+    assert result.meta["text_first"]["dropped"] == ["Сауди, сауди, сауди."]
+    assert result.raw_text == text
+
+
+def test_the_text_model_words_lose_to_words_that_fit_the_sound_better(monkeypatch, tmp_path):
+    aligned = [[1.0 + i, 1.5 + i, 0.4 if i % 3 == 0 else 0.1] for i in range(6)]
+    asr, wav, result = _song_setup(monkeypatch, tmp_path, aligned, [(0.0, 10.0)])
+    result.meta["text_model_text"] = "раз два три четыре пять шесть"
+    before = [w.text for w in result.words]
+    assert not asr.align_text_first(result, wav), "уверенных треть — ниже планки пения"
+    aligned[:] = [[1.0 + i, 1.5 + i, 0.4 if i else 0.1] for i in range(6)]  # 5 из 6
+    assert not asr.align_text_first(result, wav, beat=0.9), "распознавание сошлось лучше"
+    assert [w.text for w in result.words] == before
+    result.meta.pop("text_model_text")
+    assert not asr.align_text_first(result, wav), "без текста модели текста пути нет"
+
+
+def test_transcribe_falls_back_to_the_text_when_the_words_do_not_fit(monkeypatch, tmp_path):
+    import src.pipeline.align as align
+
+    asr, wav, result = _fill_setup(monkeypatch, tmp_path)
+    result.meta["text_model_text"] = "Если что, пас."
+    monkeypatch.setattr(asr, "_transcribe_openai", lambda *a, **k: result)
+    monkeypatch.setattr(asr, "fill_unheard", lambda *a, **k: 0)
+
+    def fake_align(words, wav, language, *, duration=0.0, stats=None):
+        stats["sure"] = 0.4
+        return 0
+
+    seen = []
+
+    def fake_first(res, wav, *, beat=None):
+        seen.append(beat)
+        return True
+
+    monkeypatch.setattr(align, "align_words", fake_align)
+    monkeypatch.setattr(asr, "align_text_first", fake_first)
+    got = asr.transcribe(wav, language="ru", backend="openai")
+    assert seen == [0.4] and got.meta["aligned_words"] == len(got.words)
+    assert "trimmed_words" not in got.meta, "эвристики Whisper поверх выравнивания не нужны"

@@ -33,6 +33,14 @@ compose run --rm --no-deps bot sh -euc '
     /opt/align/bin/python -c "import torch, torchaudio, transformers"
     node render/render.mjs --ensure-browser
     node render/render.mjs --bundle
+    cd render
+    node --input-type=module -e '\''
+        import { openBrowser } from "@remotion/renderer";
+        const browser = await openBrowser("chrome");
+        await browser.close({silent: true});
+    '\''
+    ffmpeg -loglevel error -f lavfi -i color=s=64x64:r=10 -t 0.2 -pix_fmt yuv420p -c:v libx264 /tmp/smoke.mp4
+    ffprobe -v error -show_streams /tmp/smoke.mp4 >/dev/null
     cloudflared --version
 '
 # The janitor starts against the real Redis and migrated PostgreSQL, without a token.

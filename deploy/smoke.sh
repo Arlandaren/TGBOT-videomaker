@@ -36,6 +36,7 @@ compose run --rm --no-deps bot sh -euc '
     cd render
     node --input-type=module -e '\''
         import { openBrowser } from "@remotion/renderer";
+        process.chdir("/app");
         const browser = await openBrowser("chrome");
         await browser.close({silent: true});
     '\''

@@ -48,6 +48,8 @@ COPY alembic/ alembic/
 COPY assets/ assets/
 COPY src/ src/
 
+# Remotion writes its downloaded Chromium under the application root.
+RUN install -d -o reelbot -g reelbot /app/.remotion
 USER reelbot
 RUN node render/render.mjs --ensure-browser && node render/render.mjs --bundle
 

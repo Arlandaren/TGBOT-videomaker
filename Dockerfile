@@ -1,57 +1,56 @@
-# Образ бота и воркера. Один образ на оба процесса: код и зависимости общие,
-# различается только команда запуска (см. deploy/compose.yml).
-#
-# Распознавание — только faster-whisper (CTranslate2). Стек whisperx с torch
-# сюда не едет: он весит гигабайты, а продукт на сервере без GPU работает на
-# faster-whisper (ASR_BACKEND=faster_whisper).
-
+# syntax=docker/dockerfile:1
 FROM node:20-bookworm-slim AS node
-
-FROM python:3.12-slim-bookworm
+FROM cloudflare/cloudflared:2026.9.1 AS cloudflared
+FROM python:3.12-slim-trixie
 
 ENV PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    DEBIAN_FRONTEND=noninteractive \
-    HF_HOME=/models/hf
+    HF_HOME=/data/hf \
+    ALIGN_PYTHON=/opt/align/bin/python
 
-# ffmpeg — нарезка, кроп, звук. Остальное — библиотеки, без которых не стартует
-# headless Chromium рендера (список из документации Remotion для Debian).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ffmpeg ca-certificates curl \
-        libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+        ffmpeg ca-certificates libegl1 libgl1 libgomp1 \
+        libnss3 libdbus-1-3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 \
         libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
-        libasound2 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libexpat1 \
+        libasound2t64 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libexpat1 \
         fonts-liberation fonts-noto-color-emoji \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 reelbot \
+    && useradd --uid 10001 --gid reelbot --create-home reelbot \
+    && install -d -o reelbot -g reelbot /data/work /data/storage /data/hf /data/tunnel
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
-
-# Туннель для Mini App: бот ищет cloudflared в PATH и не качает его на старте.
-RUN curl -fsSL -o /usr/local/bin/cloudflared \
-        https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-    && chmod +x /usr/local/bin/cloudflared
+COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
 WORKDIR /app
-
-# Зависимости отдельным слоем: правка кода не должна перекачивать сотни мегабайт.
 COPY pyproject.toml ./
-RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))" > /tmp/requirements.txt \
-    && pip install -r /tmp/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))" > /tmp/requirements.txt \
+    && pip install -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
-COPY render/package.json render/package-lock.json render/
-RUN cd render && npm ci --no-audit --no-fund
+# CPU-окружение wav2vec2 намеренно отдельно от основного Python воркера.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv /opt/align \
+    && /opt/align/bin/pip install --index-url https://download.pytorch.org/whl/cpu \
+        torch==2.15.0 torchaudio==2.11.1 \
+    && /opt/align/bin/pip install transformers==5.27.0
 
-# Chromium и бандл — при сборке, а не на первом ролике.
-COPY render/ render/
-RUN node render/render.mjs --ensure-browser && node render/render.mjs --bundle
+COPY --chown=reelbot:reelbot render/package.json render/package-lock.json render/
+RUN --mount=type=cache,target=/root/.npm cd render && npm ci --no-audit --no-fund \
+    && chown -R reelbot:reelbot /app/render
 
+COPY --chown=reelbot:reelbot render/ render/
 COPY alembic.ini ./
 COPY alembic/ alembic/
 COPY assets/ assets/
 COPY src/ src/
+
+# Remotion writes its downloaded Chromium under the application root.
+RUN install -d -o reelbot -g reelbot /app/.remotion
+USER reelbot
+RUN node render/render.mjs --ensure-browser && node render/render.mjs --bundle
 
 CMD ["python", "-m", "src.bot.main"]

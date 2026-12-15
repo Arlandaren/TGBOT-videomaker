@@ -1,47 +1,107 @@
 #!/usr/bin/env bash
-# Выкладка на сервер: код → сборка → запуск. Запускать из корня репозитория.
-#
-#   deploy/deploy.sh                 # хост по умолчанию — `redstar` из ~/.ssh/config
-#   DEPLOY_HOST=user@host deploy/deploy.sh
-#
-# Что делает:
-#   1. rsync кода в ~/reelbot на сервере (без .venv, данных, видео и секретов);
-#   2. при первом запуске собирает deploy/.env из локального .env и генерирует
-#      пароли базы и хранилища — дальше файл на сервере не перезаписывается;
-#   3. docker compose up -d --build.
-#
-# ⚠ Один токен — один запущенный бот. Остановите локального бота ДО запуска на
-# сервере, иначе Telegram будет рвать long polling то одному, то другому.
-set -euo pipefail
+# Run as the owner of the production Docker daemon.
+set -Eeuo pipefail
+umask 077
 
-HOST="${DEPLOY_HOST:-redstar}"
-REMOTE_DIR="${REMOTE_DIR:-reelbot}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+root=${1:?usage: deploy.sh ROOT IMAGE [GHCR_USER]}
+image=${2:?usage: deploy.sh ROOT IMAGE [GHCR_USER]}
+release=$(cd -- "$(dirname -- "$0")" && pwd)
+export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock}
 
-echo "→ код в $HOST:~/$REMOTE_DIR"
-rsync -az --delete \
-  --exclude '.git/' --exclude '.venv/' --exclude 'data/' --exclude 'logs/' \
-  --exclude 'samples/' --exclude '.kilo/' --exclude '.claude/' --exclude '.playwright-mcp/' \
-  --exclude '.pytest_cache/' --exclude '.ruff_cache/' --exclude '.remotion/' \
-  --exclude '__pycache__/' --exclude 'render/node_modules/' --exclude 'render/.cache/' \
-  --exclude '*.mp4' --exclude '*.mov' --exclude '*.wav' \
-  --exclude '.env' --exclude '.env.docker' --exclude 'deploy/.env' \
-  ./ "$HOST:$REMOTE_DIR/"
+exec 9>"$root/deploy.lock"
+flock -w 2400 9
 
-if ! ssh "$HOST" "test -f $REMOTE_DIR/deploy/.env"; then
-  echo "→ первый запуск: собираю deploy/.env на сервере"
-  pg_pass="$(openssl rand -hex 24)"
-  s3_pass="$(openssl rand -hex 24)"
-  {
-    # Локальные адреса инфраструктуры не нужны: compose задаёт свои.
-    grep -vE '^(POSTGRES_DSN|REDIS_URL|S3_ENDPOINT|S3_ACCESS_KEY|S3_SECRET_KEY|BOT_API_URL|WEBAPP_URL|WEBAPP_HOST|POSTGRES_PORT|REDIS_PORT)=' .env
-    echo
-    echo "# --- сгенерировано deploy.sh $(date -u +%F)"
-    echo "POSTGRES_PASSWORD=$pg_pass"
-    echo "S3_SECRET_KEY=$s3_pass"
-  } | ssh "$HOST" "umask 077 && cat > $REMOTE_DIR/deploy/.env"
+compose() {
+    REELBOT_IMAGE="$image" docker compose --project-directory "$root" \
+        --env-file "$root/compose.env" -f "$release/compose.yml" "$@"
+}
+
+if [[ -n ${3:-} ]]; then
+    # The Actions token is streamed to stdin and discarded with this temp config.
+    registry_config=$(mktemp -d)
+    (
+        export DOCKER_CONFIG="$registry_config"
+        trap 'docker logout ghcr.io >/dev/null 2>&1 || true; [[ ! -f "$DOCKER_CONFIG/config.json" ]] || unlink "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG" 2>/dev/null || true' EXIT
+        docker login ghcr.io --username "$3" --password-stdin
+        docker pull "$image"
+    )
+fi
+docker image inspect "$image" >/dev/null
+
+if [[ ! -f "$root/data-ready" ]]; then
+    candidate=$(cd -- "$release"; sha256sum compose.yml deploy.sh import-legacy.sh | sha256sum | cut -d' ' -f1)
+    if [[ ! -r "$root/import-approved" || "$candidate" != "$(<"$root/import-approved")" ]]; then
+        echo "Образ скачан; для первого переноса нужен подготовленный сервер и согласованный комплект скриптов." >&2
+        exit 1
+    fi
+    exec 9>&-
+    exec bash "$release/import-legacy.sh" "$root" "$image"
+fi
+if systemctl --user is-active -q reelbot-bot.service; then
+    echo "Старый бот ещё активен. Не запускаю второй экземпляр с тем же токеном." >&2
+    exit 1
+fi
+compose config --quiet
+
+previous=
+if [[ -L "$root/current" ]]; then
+    previous=$(readlink -f -- "$root/current")
 fi
 
-echo "→ сборка и запуск"
-ssh "$HOST" "cd $REMOTE_DIR && docker compose -f deploy/compose.yml up -d --build --remove-orphans && docker compose -f deploy/compose.yml ps"
+schema_version() {
+    compose exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U reelbot -d reelbot \
+        -c "SELECT COALESCE(string_agg(version_num, ',' ORDER BY version_num), '') FROM alembic_version"
+}
+
+start_apps() {
+    local target=$1
+    (
+        trap - ERR
+        release="$target"
+        image=$(<"$target/image")
+        compose up --detach --wait --wait-timeout 250 --no-deps --pull never worker janitor || exit
+        compose up --detach --wait --wait-timeout 150 --no-deps --pull never bot
+    )
+}
+
+recover() {
+    local status=$?
+    trap - ERR
+    compose ps --all || true
+    if [[ -n "$previous" ]] && [[ "$(schema_version || printf failed)" == "$schema_before" ]]; then
+        echo "Выкладка не прошла; возвращаю предыдущий образ без отката данных." >&2
+        start_apps "$previous" || echo "Автоматический возврат не прошёл." >&2
+    elif [[ -n "$previous" ]]; then
+        echo "Версия схемы изменилась: предыдущий образ автоматически не запускаю." >&2
+    fi
+    exit "$status"
+}
+
+# Keep stateful services and the HTTPS URL across app releases.
+compose up --detach --wait --wait-timeout 100 --no-recreate postgres redis tunnel
+printf '%s\n' "$image" > "$release/image"
+
+schema_before=
+if [[ -n "$previous" ]]; then
+    schema_before=$(schema_version)
+    trap recover ERR
+    # SIGTERM drains the worker; Telegram keeps accepting jobs while it finishes.
+    compose stop worker
+    compose stop bot janitor
+    mkdir -p "$root/backups"
+    backup=$(mktemp "$root/backups/postgres-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.dump")
+    compose exec -T postgres pg_dump -Fc --no-owner --no-acl -U reelbot -d reelbot > "$backup"
+    test -s "$backup"
+fi
+trap recover ERR
+
+compose run --rm --no-deps --pull never migrate
+start_apps "$release"
+trap - ERR
+
+if [[ -n "$previous" && "$previous" != "$release" ]]; then
+    ln -sfn "$previous" "$root/previous"
+fi
+ln -sfn "$release" "$root/current.next"
+mv -Tf "$root/current.next" "$root/current"
+compose ps

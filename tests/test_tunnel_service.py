@@ -9,10 +9,11 @@ cloudflared сама и пишет адрес в файл; бот адрес т�
 from __future__ import annotations
 
 import asyncio
-import re
+import shlex
 from pathlib import Path
 
 import pytest
+import yaml
 
 from src.webapp import tunnel as mod
 
@@ -205,35 +206,38 @@ async def test_an_own_domain_ignores_the_tunnel_file(webapp, monkeypatch):
 # ------------------------------------------------------------------ выкладка
 
 
-def _unit(name: str) -> str:
-    return (REPO / "deploy" / "systemd" / name).read_text()
+@pytest.fixture(scope="module")
+def compose_services():
+    return yaml.safe_load((REPO / "deploy" / "compose.yml").read_text())["services"]
 
 
-def test_the_bot_and_the_service_agree_on_the_file():
-    line = re.compile(r"^Environment=WEBAPP_TUNNEL_FILE=(\S+)$", re.M)
-    bot, service = line.search(_unit("reelbot-bot.service")), line.search(_unit("reelbot-tunnel.service"))
-    assert bot and service and bot.group(1) == service.group(1)
-    assert "-m src.webapp.tunnel" in _unit("reelbot-tunnel.service")
+def test_the_bot_and_the_service_agree_on_the_file(compose_services):
+    bot, service = compose_services["bot"], compose_services["tunnel"]
+    expected = "/data/tunnel/url"
+    assert bot["environment"]["WEBAPP_TUNNEL_FILE"] == service["environment"]["WEBAPP_TUNNEL_FILE"] == expected
+    assert "tunnel:/data/tunnel:ro" in bot["volumes"]
+    assert "tunnel:/data/tunnel" in service["volumes"]
+    assert service["command"] == ["python", "-m", "src.webapp.tunnel"]
 
 
-def test_restarting_the_bot_does_not_restart_the_tunnel():
-    """`Requires`/`PartOf`/`BindsTo` тянули бы перезапуск с бота на туннель и обратно."""
-    bot, service = _unit("reelbot-bot.service"), _unit("reelbot-tunnel.service")
-    assert re.search(r"^Wants=.*reelbot-tunnel\.service", bot, re.M)
-    assert re.search(r"^After=.*reelbot-tunnel\.service", bot, re.M)
-    for unit, other in ((bot, "reelbot-tunnel"), (service, "reelbot-bot")):
-        for tie in ("Requires", "PartOf", "BindsTo"):
-            assert not re.search(rf"^{tie}=.*{other}", unit, re.M), f"{tie} на {other}"
+def test_restarting_the_bot_does_not_restart_the_tunnel(compose_services):
+    bot, service = compose_services["bot"], compose_services["tunnel"]
+    assert "tunnel" not in bot.get("depends_on", {})
+    assert "bot" not in service.get("depends_on", {})
+    assert "edge" in bot["networks"] and "edge" in service["networks"]
+    assert service["environment"]["WEBAPP_HOST"] == "bot"
 
 
 def test_a_deploy_keeps_the_running_tunnel():
-    """Выкладка перезапускает туннель, только если поменялась сама его служба."""
-    script = (REPO / "deploy" / "update.sh").read_text()
-    restarts = [
-        ln
-        for ln in script.splitlines()
-        if "restart" in ln and "reelbot-tunnel" in ln and not ln.lstrip().startswith("#")
-    ]
-    assert restarts, "туннель должен перезапускаться хотя бы при смене службы"
-    assert all("TUNNEL_CHANGED" in ln for ln in restarts), restarts
-    assert "enable --now reelbot-tunnel" in script
+    """Запускать новый туннель можно, но уже работающий не пересоздаём."""
+    script = (REPO / "deploy" / "deploy.sh").read_text().replace("\\\n", "")
+    commands = (
+        shlex.split(line)
+        for line in script.splitlines()
+        if line.lstrip().startswith("compose ")
+    )
+    tunnel_commands = [command for command in commands if "tunnel" in command]
+    assert len(tunnel_commands) == 1
+    start = tunnel_commands[0]
+    assert start[:2] == ["compose", "up"]
+    assert "--no-recreate" in start

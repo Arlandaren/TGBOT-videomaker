@@ -1,15 +1,19 @@
-# Push в main → тесты → выкладка на сервер тем же deploy/update.sh, что и руками.
-#
-# Секрет репозитория DEPLOY_SSH_KEY — приватный ключ, открытая часть которого
-# лежит в ~/.ssh/authorized_keys пользователя developer на сервере. Ключ хоста
-# закреплён в deploy/known_hosts. Сломанные тесты до сервера не доезжают.
-
-name: deploy
+name: CI/CD
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_image:
+        description: Опубликовать проверенный образ ветки в GHCR без выкладки
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -39,6 +43,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -112,67 +118,104 @@ jobs:
       - name: pytest (slow)
         run: python -m pytest -q -m slow -rs
 
-  deploy:
+  image:
     needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Тег образа
+        id: tag
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.tag.outputs.image }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Проверка Docker Compose
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: deploy/smoke.sh "$IMAGE"
+      - name: Вход в GHCR
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.publish_image)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Публикация проверенного образа
+        id: publish
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.publish_image)
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          docker push "$IMAGE"
+          digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "image=${IMAGE%:*}@$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: image
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # Выкладка ждёт конца ролика на каждом из двух серверов (deploy/update.sh,
-    # DEPLOY_WAIT, до 20 минут на сервер) — отсюда час, а не полчаса.
-    timeout-minutes: 60
+    timeout-minutes: 65
     environment: production
-    # Очередь на уровне ВЫКЛАДКИ, а не всего workflow. Две выкладки
-    # одновременно перезапускали бы службы друг другу посреди работы; новая
-    # ждёт старую, а не обрывает её — оборванный rsync оставит код наполовину.
-    #
-    # Раньше это стояло на workflow целиком, и очередь отменяла прогоны ТЕСТОВ:
-    # GitHub держит в ожидании только один прогон, и пуш, пришедший через
-    # четыре минуты после предыдущего, отменял его вместе с результатами.
+    permissions:
+      contents: read
+      packages: read
     concurrency:
-      group: deploy-prod
+      group: reelbot-production
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
       - name: SSH
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
-          test -n "$DEPLOY_SSH_KEY" || { echo "::error::нет секрета DEPLOY_SSH_KEY"; exit 1; }
+          test -n "$DEPLOY_SSH_KEY"
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          grep -v '^#' deploy/known_hosts > ~/.ssh/known_hosts
-          # Имя хоста то же, что в локальном ~/.ssh/config: update.sh не меняется.
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/reelbot
+          chmod 600 ~/.ssh/reelbot
+          install -m 600 deploy/known_hosts ~/.ssh/known_hosts
           cat > ~/.ssh/config <<'EOF'
           Host redstar
             HostName 77.216.149.12
             User developer
-            IdentityFile ~/.ssh/deploy
+            IdentityFile ~/.ssh/reelbot
             IdentitiesOnly yes
             StrictHostKeyChecking yes
-            ServerAliveInterval 30
-          # Второй воркер (deploy/README.md): тот же ключ, другой сервер.
-          Host orange
-            HostName 77.216.6.4
-            User developer
-            IdentityFile ~/.ssh/deploy
-            IdentitiesOnly yes
-            StrictHostKeyChecking yes
-            ServerAliveInterval 30
-            ConnectTimeout 30
+            BatchMode yes
+            ConnectTimeout 15
+            ServerAliveInterval 15
           EOF
-
-      - name: Выкладка
-        run: deploy/update.sh
-
-      # Второй воркер — на чужом сервере, который перезагружают без спроса.
-      # Его недоступность не должна валить выкладку: главный сервер уже
-      # обновлён и работает один. Отставший воркер задач не возьмёт — перед
-      # стартом он сверяет свой коммит с главным (deploy/worker-node/precheck.sh),
-      # а уже запущенный на старом коде здесь останавливается.
-      - name: Выкладка на второй воркер
-        continue-on-error: true
+      - name: Выкладка Docker Compose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.image.outputs.image }}
         run: |
-          DEPLOY_ROLE=worker DEPLOY_HOST=orange deploy/update.sh && exit 0
-          echo "::warning::второй воркер не обновлён — останавливаю его, ролики монтирует главный сервер"
-          ssh orange 'systemctl --user stop reelbot-worker' || echo "::warning::второй воркер недоступен"
-          exit 1
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "В main уже более свежий коммит; старый образ не выкатываю."
+            exit 0
+          fi
+          [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9./_-]+@sha256:[a-f0-9]{64}$ ]]
+          [[ "$GITHUB_ACTOR" =~ ^[a-zA-Z0-9_-]+(\[bot\])?$ ]]
+          release="reelbot-compose/releases/$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ssh redstar "install -d -m 700 '$release'"
+          scp deploy/compose.yml deploy/deploy.sh deploy/import-legacy.sh "redstar:$release/"
+          printf '%s\n' "$GH_TOKEN" | ssh redstar \
+            "bash '$release/deploy.sh' \"\$HOME/reelbot-compose\" '$IMAGE' '$GITHUB_ACTOR'"

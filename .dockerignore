@@ -3,9 +3,11 @@
 # env_file, а не запекается в образ.
 .git
 .venv
-.env
-.env.*
-!.env.example
+**/.env
+**/.env.*
+**/app.env
+**/compose.env
+deploy/
 data/
 logs/
 samples/

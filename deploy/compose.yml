@@ -1,139 +1,159 @@
-# Прод на общем сервере. Запуск: deploy/deploy.sh (или вручную из корня репозитория)
-#
-#   docker compose -p reelbot -f deploy/compose.yml up -d --build
-#
-# Наружу не открыт ни один порт: база, Redis и MinIO живут только во внутренней
-# сети проекта, а Mini App выходит в интернет через cloudflared изнутри
-# контейнера бота. На сервере уже заняты 80/443/5432/6379/8080 другими
-# проектами — пересечься с ними нечем.
-#
-# `restart: unless-stopped` поднимает всё после перезагрузки сервера и после
-# падения процесса. Лимиты памяти и процессора — потому что сервер общий:
-# рендер ролика съест всё, что ему дадут, а соседние сервисы должны жить.
-
 name: reelbot
 
+x-logging: &logging
+  driver: local
+  options: {max-size: "20m", max-file: "3"}
+
 x-app: &app
-  build:
-    context: ..
-    dockerfile: Dockerfile
-  image: reelbot-app:latest
+  image: ${REELBOT_IMAGE:?Укажите образ ReelBot}
   restart: unless-stopped
-  env_file: .env
+  init: true
+  env_file:
+    - path: ./app.env
+      format: raw
   environment: &app-env
-    # Адреса внутри сети проекта перекрывают локальные из .env.
-    POSTGRES_DSN: postgresql+asyncpg://reelbot:${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в deploy/.env}@postgres:5432/reelbot
+    POSTGRES_DSN: postgresql+asyncpg://reelbot:${POSTGRES_PASSWORD:?Укажите пароль PostgreSQL}@postgres:5432/reelbot
     REDIS_URL: redis://redis:6379/0
-    S3_ENDPOINT: http://minio:9000
-    S3_ACCESS_KEY: reelbot
-    S3_SECRET_KEY: ${S3_SECRET_KEY:?задайте S3_SECRET_KEY в deploy/.env}
     BOT_API_URL: ""
-    ASR_BACKEND: faster_whisper
+    STORAGE_BACKEND: local
+    STORAGE_REMOTE: ""
+    STORAGE_DIR: /data/storage
     WORK_DIR: /data/work
-    WEBAPP_HOST: 127.0.0.1
-    WEBAPP_TUNNEL: "1"
+    HF_HOME: /data/hf
+    ALIGN_PYTHON: /opt/align/bin/python
+    WEBAPP_HOST: 0.0.0.0
+    WEBAPP_PORT: "8080"
+    WEBAPP_TUNNEL: "0"
+    WEBAPP_TUNNEL_FILE: /data/tunnel/url
   volumes:
     - work:/data/work
-  logging:
-    driver: json-file
-    options: { max-size: "20m", max-file: "5" }
+    - storage:/data/storage
+    - models:/data/hf
+  networks: [backend, edge]
+  logging: *logging
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
     restart: unless-stopped
     environment:
       POSTGRES_USER: reelbot
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Укажите пароль PostgreSQL}
       POSTGRES_DB: reelbot
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U reelbot -d reelbot"]
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, reelbot, -d, reelbot]
       interval: 5s
       timeout: 5s
       retries: 20
-    mem_limit: 512m
-    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+    mem_limit: 768m
+    logging: *logging
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-bookworm@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
-    volumes:
-      - redisdata:/data
+    command: [redis-server, --appendonly, "yes", --save, "60", "1"]
+    volumes: [redisdata:/data]
+    networks: [backend]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: [CMD, redis-cli, ping]
       interval: 5s
       timeout: 3s
       retries: 20
-    mem_limit: 256m
-    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
-
-  minio:
-    image: minio/minio:latest
-    restart: unless-stopped
-    command: ["server", "/data"]
-    environment:
-      MINIO_ROOT_USER: reelbot
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
-    volumes:
-      - miniodata:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
     mem_limit: 512m
-    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+    logging: *logging
 
-  # Миграции — один раз перед стартом бота и воркера.
   migrate:
     <<: *app
     restart: "no"
-    command: ["alembic", "upgrade", "head"]
+    command: [alembic, upgrade, head]
     depends_on:
-      postgres: { condition: service_healthy }
+      postgres: {condition: service_healthy}
 
   bot:
     <<: *app
-    command: ["python", "-m", "src.bot.main"]
     depends_on:
-      migrate: { condition: service_completed_successfully }
-      redis: { condition: service_healthy }
-      minio: { condition: service_healthy }
-    cpus: 1.0
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    volumes:
+      - work:/data/work
+      - storage:/data/storage
+      - tunnel:/data/tunnel:ro
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/', timeout=4).close()"]
+      start_period: 90s
+      interval: 10s
+      timeout: 5s
+      retries: 5
     mem_limit: 768m
 
   worker:
     <<: *app
-    command: ["python", "-m", "arq", "src.worker.tasks.WorkerSettings"]
+    command: [python, -m, arq, src.worker.tasks.WorkerSettings]
     depends_on:
-      migrate: { condition: service_completed_successfully }
-      redis: { condition: service_healthy }
-      minio: { condition: service_healthy }
-    volumes:
-      - work:/data/work
-      - models:/models
-    # Распознавание, ffmpeg и Chromium рендера. Половина ядер сервера, чтобы
-    # соседние проекты не вставали, пока монтируется ролик.
-    cpus: 3.0
-    mem_limit: 4g
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, arq, --check, src.worker.tasks.WorkerSettings]
+      start_period: 180s
+      interval: 15s
+      timeout: 10s
+      retries: 4
+    cpus: 5.0
+    mem_limit: 6g
     shm_size: 1g
+    stop_grace_period: 21m
 
-  # Почасовая уборка рабочих папок, переживших падение воркера.
   janitor:
     <<: *app
-    command: ["python", "-m", "arq", "src.worker.tasks.LightWorkerSettings"]
+    command: [python, -m, arq, src.worker.tasks.LightWorkerSettings]
     depends_on:
-      redis: { condition: service_healthy }
-      migrate: { condition: service_completed_successfully }
-    cpus: 0.25
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, arq, --check, src.worker.tasks.LightWorkerSettings]
+      start_period: 30s
+      interval: 15s
+      timeout: 10s
+      retries: 4
+    cpus: 0.5
+    mem_limit: 384m
+
+  tunnel:
+    image: ${REELBOT_IMAGE:?Укажите образ ReelBot}
+    restart: unless-stopped
+    init: true
+    command: [python, -m, src.webapp.tunnel]
+    environment:
+      WEBAPP_HOST: bot
+      WEBAPP_PORT: "8080"
+      WEBAPP_TUNNEL_FILE: /data/tunnel/url
+      WORK_DIR: /tmp/reelbot
+    volumes: [tunnel:/data/tunnel]
+    networks: [edge]
+    healthcheck:
+      test: [CMD, test, -s, /data/tunnel/url]
+      start_period: 60s
+      interval: 5s
+      timeout: 3s
+      retries: 8
     mem_limit: 256m
+    logging: *logging
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  backend:
+    internal: true
+  edge:
 
 volumes:
   pgdata:
   redisdata:
-  miniodata:
   work:
+  storage:
   models:
+  tunnel:

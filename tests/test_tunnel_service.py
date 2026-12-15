@@ -230,12 +230,13 @@ def test_restarting_the_bot_does_not_restart_the_tunnel(compose_services):
 
 def test_a_deploy_keeps_the_running_tunnel():
     """Запускать новый туннель можно, но уже работающий не пересоздаём."""
-    script = (REPO / "deploy" / "deploy.sh").read_text()
-    tunnel_commands = [
+    script = (REPO / "deploy" / "deploy.sh").read_text().replace("\\\n", "")
+    commands = (
         shlex.split(line)
         for line in script.splitlines()
-        if line.lstrip().startswith("compose ") and "tunnel" in shlex.split(line)
-    ]
+        if line.lstrip().startswith("compose ")
+    )
+    tunnel_commands = [command for command in commands if "tunnel" in command]
     assert len(tunnel_commands) == 1
     start = tunnel_commands[0]
     assert start[:2] == ["compose", "up"]

@@ -21,13 +21,12 @@ if [[ -n ${3:-} ]]; then
     registry_config=$(mktemp -d)
     (
         export DOCKER_CONFIG="$registry_config"
-        trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rmdir "$DOCKER_CONFIG" 2>/dev/null || true' EXIT
+        trap 'docker logout ghcr.io >/dev/null 2>&1 || true; [[ ! -f "$DOCKER_CONFIG/config.json" ]] || unlink "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG" 2>/dev/null || true' EXIT
         docker login ghcr.io --username "$3" --password-stdin
         docker pull "$image"
     )
 fi
 docker image inspect "$image" >/dev/null
-compose config --quiet
 
 if [[ ! -f "$root/data-ready" ]]; then
     candidate=$(cd -- "$release"; sha256sum compose.yml deploy.sh import-legacy.sh | sha256sum | cut -d' ' -f1)
@@ -42,6 +41,7 @@ if systemctl --user is-active -q reelbot-bot.service; then
     echo "Старый бот ещё активен. Не запускаю второй экземпляр с тем же токеном." >&2
     exit 1
 fi
+compose config --quiet
 
 previous=
 if [[ -L "$root/current" ]]; then

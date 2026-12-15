@@ -1752,6 +1752,91 @@ def test_a_song_takes_the_text_model_words_aligned_straight_to_the_sound(monkeyp
     assert result.raw_text == text
 
 
+def _chorus_setup(monkeypatch, tmp_path, heard, table):
+    """Припев, потом подменённая фраза над пением, потом куплет. `table` —
+    ответ выравнивания по числу слов: после замены слов больше."""
+    from src.pipeline import align
+
+    asr, wav, result = _song_setup(monkeypatch, tmp_path, [], [(0.5, 12.5)])
+    calls = []
+
+    def fake_run(texts, *a, **k):
+        calls.append(list(texts))
+        return table.get(len(texts))
+
+    monkeypatch.setattr(align, "run_alignment", fake_run)
+    result.meta["text_model_text"] = "Дай мне ответ, милашка. Сауди, сауди, сауди. На закате мы."
+    result.meta["heard_words"] = heard
+    return asr, wav, result, calls
+
+
+_CHORUS = [[1.0, 1.4, 0.6], [1.5, 1.9, 0.5], [2.0, 2.4, 0.7], [2.5, 3.0, 0.4]]
+_VERSE = [[10.0, 10.4, 0.6], [10.5, 11.2, 0.5], [11.3, 12.0, 0.4]]
+
+
+def test_a_sentence_the_recognizer_did_not_hear_there_becomes_the_repeat_it_heard(
+        monkeypatch, tmp_path):
+    """Песня 15.12.2026, второй прогон: gpt-transcribe схлопнул второй проход
+    припева и написал там «сауди» по пению. whisper-1 на том месте слышал
+    припев, а он в тексте есть — фраза заменяется им и выравнивается заново,
+    только на своём куске, и берётся, раз слова встали там же, где у whisper-1."""
+    heard = [("дай", 1.0, 1.4), ("мне", 1.5, 1.9), ("ответ", 2.0, 2.4), ("милашка", 2.5, 3.0),
+             ("Дай", 5.0, 5.5), ("мне", 5.6, 6.0), ("ответ", 6.1, 6.6), ("милашка", 6.8, 7.9),
+             ("на", 10.0, 10.4), ("закате", 10.5, 11.2)]
+    sung = [[5.2, 5.9, 0.9], [6.0, 6.9, 0.8], [7.0, 7.9, 0.9]]
+    # Время куска — от его начала (5.2); уверенность на пении низкая — не помеха.
+    again = [[0.0, 0.4, 0.1], [0.5, 0.9, 0.2], [1.1, 1.6, 0.1], [1.8, 2.7, 0.2]]
+    asr, wav, result, calls = _chorus_setup(
+        monkeypatch, tmp_path, heard, {10: _CHORUS + sung + _VERSE, 4: again})
+    assert asr.align_text_first(result, wav, beat=0.4)
+    assert [w.text for w in result.words] == ["Дай", "мне", "ответ,", "милашка.",
+                                              "Дай", "мне", "ответ,", "милашка.", "На", "закате", "мы."]
+    assert [(w.start, w.end) for w in result.words[4:8]] == [(5.2, 5.6), (5.7, 6.1), (6.3, 6.8), (7.0, 7.9)]
+    assert (result.words[3].end, result.words[8].start) == (3.0, 10.0), "соседи остались на месте"
+    assert calls[1] == ["Дай", "мне", "ответ,", "милашка."]
+    assert result.meta["text_first"]["replaced"] == ["Сауди, сауди, сауди."]
+    assert result.meta["text_first"]["dropped"] == []
+
+
+def test_a_sentence_the_recognizer_did_not_hear_and_nothing_to_put_there_is_dropped(
+        monkeypatch, tmp_path):
+    heard = [("раз", 5.0, 5.5), ("два", 5.6, 6.0), ("три", 6.1, 6.6), ("четыре", 6.8, 7.9)]
+    sung = [[5.0, 5.9, 0.9], [6.0, 6.9, 0.8], [7.0, 7.9, 0.9]]
+    asr, wav, result, calls = _chorus_setup(monkeypatch, tmp_path, heard,
+                                            {10: _CHORUS + sung + _VERSE})
+    assert asr.align_text_first(result, wav)
+    assert [w.text for w in result.words] == ["Дай", "мне", "ответ,", "милашка.", "На", "закате", "мы."]
+    assert result.meta["text_first"]["dropped"] == ["Сауди, сауди, сауди."]
+    assert len(calls) == 1, "заменять нечем — второе выравнивание не нужно"
+
+
+def test_a_repeat_that_does_not_fit_the_sound_leaves_the_sentence_out(monkeypatch, tmp_path):
+    heard = [("Дай", 5.0, 5.5), ("мне", 5.6, 6.0), ("ответ", 6.1, 6.6), ("милашка", 6.8, 7.9)]
+    sung = [[5.0, 5.9, 0.9], [6.0, 6.9, 0.8], [7.0, 7.9, 0.9]]
+    # Копия встала в конец куска — не там, где её слова слышал whisper-1.
+    lost = [[2.0, 2.1, 0.9], [2.1, 2.2, 0.9], [2.2, 2.3, 0.9], [2.3, 2.7, 0.9]]
+    asr, wav, result, calls = _chorus_setup(
+        monkeypatch, tmp_path, heard, {10: _CHORUS + sung + _VERSE, 4: lost})
+    assert asr.align_text_first(result, wav)
+    assert [w.text for w in result.words] == ["Дай", "мне", "ответ,", "милашка.", "На", "закате", "мы."]
+    assert result.meta["text_first"]["dropped"] == ["Сауди, сауди, сауди."]
+    assert result.meta["text_first"]["replaced"] == []
+
+
+def test_a_sentence_the_recognizer_heard_alike_stays(monkeypatch, tmp_path):
+    """Совпало со словами whisper-1 хоть отчасти, или им сравнивать не с чем, —
+    фраза остаётся как есть."""
+    heard = [("сауди", 5.0, 5.5), ("сауди", 5.6, 6.0), ("да", 6.1, 6.6), ("ну", 6.8, 7.9),
+             ("на", 10.0, 10.4), ("закате", 10.5, 11.2)]
+    sung = [[5.0, 5.9, 0.9], [6.0, 6.9, 0.8], [7.0, 7.9, 0.9]]
+    asr, wav, result, calls = _chorus_setup(monkeypatch, tmp_path, heard,
+                                            {10: _CHORUS + sung + _VERSE})
+    assert asr.align_text_first(result, wav)
+    assert [w.text for w in result.words][4:7] == ["Сауди,", "сауди,", "сауди."]
+    assert result.meta["text_first"] == {"sure": 1.0, "dropped": [], "replaced": []}
+    assert len(calls) == 1
+
+
 def test_the_text_model_words_lose_to_words_that_fit_the_sound_better(monkeypatch, tmp_path):
     aligned = [[1.0 + i, 1.5 + i, 0.4 if i % 3 == 0 else 0.1] for i in range(6)]
     asr, wav, result = _song_setup(monkeypatch, tmp_path, aligned, [(0.0, 10.0)])

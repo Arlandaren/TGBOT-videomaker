@@ -1966,6 +1966,8 @@ def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
         # Текст целиком — для запасного пути, если слова со звуком не сойдутся
         # (`align_text_first`).
         result.meta["text_model_text"] = text
+        # Что слышал сам распознаватель: с этим запасной путь сверяет фразы текста.
+        result.meta["heard_words"] = [(w.text, w.start, w.end) for w in result.words]
         laid = lay_text(result.words, text, duration=result.duration, skip=later)
     except Exception as e:  # noqa: BLE001 — без модели текста ролик всё равно соберётся
         log.warning("модель текста %s не справилась (%s: %s) — текст остаётся от %s",
@@ -2005,6 +2007,22 @@ def _refine_text(result: ASRResult, wav: Path) -> ASRResult:
 # на 6 с.
 TEXT_FIRST_MIN_VOICED = 0.3
 
+# Фраза, в которой нет ни одного слова из того, что whisper-1 слышал на её
+# месте, подменена. Та же песня в другой раз: gpt-transcribe схлопнул второй
+# проход припева и написал там «Йо-е-е, сауди, сауди, сауди» — по пению, голос
+# под фразой есть, и выравнивание нашло буквы уверенно (0.75). whisper-1 на том
+# же месте слышал припев, 18 слов; у остальных фраз совпадение с ним 0.6–1.0.
+# Такая же фраза в тексте есть — подменённая заменяется ею, нет — выбрасывается.
+TEXT_FIRST_HEARD_MIN = 4  # меньше слов whisper-1 на месте фразы — сравнивать не с чем
+TEXT_FIRST_DISAGREE = 0.2
+TEXT_FIRST_REPEAT = 0.6
+# Замена выравнивается по куску подменённой фразы. Уверенность выравнивания
+# на пении в коротком куске скачет (0.33–0.53 на том же припеве при сдвиге
+# краёв на полсекунды), а слова встают на те же места, что у whisper-1:
+# медиана расхождения начал — 0.1–0.3 с. Поэтому замена берётся, когда её
+# слова согласны по времени со словами whisper-1 на том же месте.
+TEXT_FIRST_SWAP_DRIFT = 1.0
+
 
 def _sentence_runs(tokens: Sequence[str]) -> list[range]:
     """Номера слов по фразам: фраза кончается словом со знаком конца предложения."""
@@ -2018,6 +2036,57 @@ def _sentence_runs(tokens: Sequence[str]) -> list[range]:
 
 def _voiced(start: float, end: float, spans: Sequence[tuple[float, float]]) -> float:
     return sum(max(0.0, min(end, b) - max(start, a)) for a, b in spans)
+
+
+def _unvoiced(part: Sequence[Word], spans: Sequence[tuple[float, float]] | None) -> bool:
+    """Под словами фразы голоса почти нет (`TEXT_FIRST_MIN_VOICED`)."""
+    length = sum(w.end - w.start for w in part)
+    heard = sum(_voiced(w.start, w.end, spans) for w in part) if spans is not None else length
+    return length > 0 and heard < TEXT_FIRST_MIN_VOICED * length
+
+
+def _similar(a: Sequence[str], b: Sequence[str]) -> float:
+    from difflib import SequenceMatcher
+
+    return SequenceMatcher(a=[_key(t) for t in a], b=[_key(t) for t in b], autojunk=False).ratio()
+
+
+def _swapped_sentences(
+    words: Sequence[Word],
+    heard: Sequence[Sequence[Any]],
+    spans: Sequence[tuple[float, float]] | None,
+) -> dict[int, tuple[list[str] | None, list[tuple[str, float, float]]]]:
+    """Подменённые фразы: номер фразы → (такая же фраза текста, совпавшая с тем,
+    что слышал whisper-1, или None — выбросить; слова whisper-1 на её месте)."""
+    texts = [w.text for w in words]
+    runs = _sentence_runs(texts)
+    out: dict[int, tuple[list[str] | None, list[tuple[str, float, float]]]] = {}
+    for n, run in enumerate(runs):
+        part = [words[i] for i in run]
+        if _unvoiced(part, spans):
+            continue  # без голоса — фразу выбросит проверка голоса
+        start, end = part[0].start, part[-1].end
+        there = [(str(t), float(a), float(b)) for t, a, b in heard if start <= (a + b) / 2 <= end]
+        said = [t for t, _, _ in there]
+        if len(there) < TEXT_FIRST_HEARD_MIN or _similar(texts[run.start:run.stop], said) >= TEXT_FIRST_DISAGREE:
+            continue
+        score, best = max(((_similar(texts[r.start:r.stop], said), m)
+                           for m, r in enumerate(runs) if m != n), default=(0.0, -1))
+        out[n] = (texts[runs[best].start:runs[best].stop] if score >= TEXT_FIRST_REPEAT else None, there)
+    return out
+
+
+def _agrees_in_time(words: Sequence[Word], heard: Sequence[tuple[str, float, float]]) -> bool:
+    """Слова стоят там же, где их слышал whisper-1: совпала хотя бы половина,
+    и медиана расхождения начал — не больше `TEXT_FIRST_SWAP_DRIFT`."""
+    from difflib import SequenceMatcher
+
+    sm = SequenceMatcher(a=[_key(w.text) for w in words], b=[_key(t) for t, _, _ in heard], autojunk=False)
+    drift = sorted(abs(words[m.a + k].start - heard[m.b + k][1])
+                   for m in sm.get_matching_blocks() for k in range(m.size))
+    if len(drift) < max(TEXT_FIRST_HEARD_MIN, len(words) / 2):
+        return False
+    return drift[len(drift) // 2] <= TEXT_FIRST_SWAP_DRIFT
 
 
 def align_text_first(result: ASRResult, wav: Path, *, beat: float | None = None) -> bool:
@@ -2043,22 +2112,58 @@ def align_text_first(result: ASRResult, wav: Path, *, beat: float | None = None)
         return False
     # Уверенности у модели текста нет; режиссёру («невнятно») — средняя по записи.
     prob = sum(w.prob for w in result.words) / len(result.words) if result.words else 0.8
-    words = [Word(idx=i, text=t, start=0.0, end=0.0, prob=round(prob, 3)) for i, t in enumerate(tokens)]
-    if not align.apply_alignment(words, aligned, duration=result.duration,
-                                 min_sure=align.ALIGN_TEXT_MIN_SURE):
+
+    def laid(texts: list[str], found: list, duration: float,
+             min_sure: float = align.ALIGN_TEXT_MIN_SURE) -> list[Word] | None:
+        out = [Word(idx=i, text=t, start=0.0, end=0.0, prob=round(prob, 3)) for i, t in enumerate(texts)]
+        return out if align.apply_alignment(out, found, duration=duration, min_sure=min_sure) else None
+
+    def laid_in(texts: list[str], start: float, end: float) -> list[Word] | None:
+        """Слова, выровненные только по куску звука [start, end]; уверенность
+        не проверяется — замену проверяет согласие со словами whisper-1."""
+        with tempfile.TemporaryDirectory(prefix="reelbot-swap-") as tmp:
+            clip = _slice_wav(wav, start, end, Path(tmp) / "clip.wav")
+            found = align.run_alignment(texts, clip, result.language, duration=end - start)
+        out = laid(texts, found, end - start, min_sure=0.0) if found is not None else None
+        for w in out or ():
+            w.start, w.end = round(w.start + start, 3), round(w.end + start, 3)
+        return out
+
+    words = laid(tokens, aligned, result.duration)
+    if words is None:
         return False
-    dropped: list[str] = []
     try:
         spans = _speech_spans(wav)
     except Exception as e:  # noqa: BLE001 — без детектора фразы остаются все
         log.warning("детектор голоса не справился (%s: %s) — фразы не проверяются", type(e).__name__, e)
         spans = None
+    dropped: list[str] = []
+    replaced: list[str] = []
+    swaps = _swapped_sentences(words, result.meta.get("heard_words") or (), spans)
+    if swaps:
+        runs = _sentence_runs(tokens)
+        fixed: list[Word] = []
+        for n, run in enumerate(runs):
+            part = words[run.start:run.stop]
+            if n not in swaps:
+                fixed.extend(part)
+                continue
+            # Замена выравнивается по куску самой подменённой фразы: его края
+            # выравнивание ставит верно, соседи остаются на месте. По всей
+            # записи копия цеплялась за слово, которое модель текста пропустила
+            # перед ней, а до следующей фразы — уезжала в проигрыш за ней.
+            # Заменить нечем или замена разошлась с whisper-1 — фраза выбрасывается.
+            repeat, there = swaps[n]
+            copy = laid_in(repeat, part[0].start, part[-1].end) if repeat else None
+            if copy and not _agrees_in_time(copy, there):
+                copy = None
+            (replaced if copy else dropped).append(" ".join(w.text for w in part))
+            fixed.extend(copy or ())
+        words = fixed
     keep: list[Word] = []
-    for run in _sentence_runs(tokens):
+    for run in _sentence_runs([w.text for w in words]):
         part = [words[i] for i in run]
-        length = sum(w.end - w.start for w in part)
-        heard = sum(_voiced(w.start, w.end, spans) for w in part) if spans is not None else length
-        if length > 0 and heard < TEXT_FIRST_MIN_VOICED * length:
+        if _unvoiced(part, spans):
             dropped.append(" ".join(w.text for w in part))
             continue
         keep.extend(part)
@@ -2066,11 +2171,12 @@ def align_text_first(result: ASRResult, wav: Path, *, beat: float | None = None)
         return False
     result.words = _finalize([(w.text, w.start, w.end, w.prob) for w in keep], duration=result.duration)
     result.raw_text = text.strip()
-    result.meta["text_first"] = {"sure": round(share, 3), "dropped": dropped}
-    log.info("слова — текст %s прямо по звуку: %d слов, уверенных %.2f (у распознавания %s)%s",
+    result.meta["text_first"] = {"sure": round(share, 3), "dropped": dropped, "replaced": replaced}
+    log.info("слова — текст %s прямо по звуку: %d слов, уверенных %.2f (у распознавания %s)%s%s",
              result.meta.get("text_model") or settings.openai_asr_text_model, len(result.words), share,
              "—" if beat is None else f"{beat:.2f}",
-             f"; без голоса выброшено: {dropped}" if dropped else "")
+             f"; заменено повтором: {replaced}" if replaced else "",
+             f"; выброшено: {dropped}" if dropped else "")
     return True
 
 

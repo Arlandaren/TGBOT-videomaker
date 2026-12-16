@@ -1166,7 +1166,7 @@ button.history-row { min-height: 72px; }
 /* ---------------------------------------------------------------- нижняя панель */
 .tabbar {
   position: fixed; left: 12px; right: 12px; bottom: calc(8px + var(--safe-bottom)); z-index: 10;
-  /* Вкладки делят ширину поровну, сколько бы их ни было: «Пригласить»
+  /* Вкладки делят ширину поровну, сколько бы их ни было: «Рефералка»
      пропадает, когда приглашения выключены, и шар обязан остаться по центру. */
   display: flex; align-items: flex-end;
   padding: 10px 4px 10px; border-radius: 26px;
@@ -1178,13 +1178,13 @@ button.history-row { min-height: 72px; }
   font-size: 11px; color: var(--muted); text-align: center; min-height: 44px; justify-content: flex-end;
 }
 .tabbar > * { flex: 1 1 0; min-width: 0; }
-/* Шар — всегда в средней колонке: без «Пригласить» вкладок четыре, и при
+/* Шар — всегда в средней колонке: без «Рефералки» вкладок четыре, и при
    flex он съезжал влево на вторую позицию. */
 .tabbar { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .tabbar > [data-nav="home"] { grid-column: 1; }
-.tabbar > [data-nav="invite"] { grid-column: 2; }
+.tabbar > [data-nav="videos"] { grid-column: 2; }
 .tabbar > .tabbar__main { grid-column: 3; }
-.tabbar > [data-nav="videos"] { grid-column: 4; }
+.tabbar > [data-nav="invite"] { grid-column: 4; }
 .tabbar > [data-nav="profile"] { grid-column: 5; }
 .tabbar__item.is-active { color: #1f9e3c; font-weight: 700; }
 .tabbar__item.is-active span { color: var(--text); }

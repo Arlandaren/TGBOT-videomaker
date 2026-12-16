@@ -9,7 +9,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const I18N = {
   ru: {
     theme: "Сменить тему", season: "Новогодний режим", back: "Назад", forward: "Вперёд", close: "Закрыть",
-    "nav.home": "Главная", "nav.invite": "Пригласить", "nav.studio": "Студия", "nav.edit": "Монтаж", "nav.videos": "Результаты",
+    "nav.home": "Главная", "nav.invite": "Рефералка", "nav.studio": "Студия", "nav.edit": "Монтаж", "nav.videos": "Результаты",
     "nav.tariffs": "Тарифы", "nav.profile": "Профиль", "nav.collapse": "Свернуть панель",
     "title.invite": "Приглашайте друзей", "step": "Шаг {n} из 2",
     "home.new": "Новый ролик", "home.new_sub": "Загрузите видео, а мы смонтируем его в трендовом формате",
@@ -219,7 +219,7 @@ const I18N = {
   },
   en: {
     theme: "Toggle theme", season: "New Year mode", back: "Back", forward: "Forward", close: "Close",
-    "nav.home": "Home", "nav.invite": "Invite", "nav.studio": "Studio", "nav.edit": "Editor", "nav.videos": "Results",
+    "nav.home": "Home", "nav.invite": "Referrals", "nav.studio": "Studio", "nav.edit": "Editor", "nav.videos": "Results",
     "nav.tariffs": "Pricing", "nav.profile": "Profile", "nav.collapse": "Collapse sidebar",
     "title.invite": "Invite friends", "step": "Step {n} of 2",
     "home.new": "New reel", "home.new_sub": "Upload a video and we'll edit it in a trending format",

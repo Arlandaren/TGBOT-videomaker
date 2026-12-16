@@ -259,13 +259,13 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": (
             "Готово, вы партнёр! Теперь за каждую оплату приглашённых вам начисляется "
             "{percent}% от суммы — деньгами, а не токенами.{second}\n\n"
-            "Заработок — в «Реф. программе» и в приложении на вкладке «Пригласить». "
+            "Заработок — в «Реф. программе» и в приложении на вкладке «Рефералка». "
             "Для выплаты напишите {contact}."
         ),
         "en": (
             "Done, you're a partner! From now on every payment by the friends you invited "
             "earns you {percent}% of the amount — in money, not tokens.{second}\n\n"
-            "See your earnings under “Referrals” and in the app's “Invite” tab. "
+            "See your earnings under “Referrals” and in the app's “Referrals” tab. "
             "To get paid, write to {contact}."
         ),
     },

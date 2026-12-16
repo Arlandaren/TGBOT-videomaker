@@ -1661,6 +1661,41 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
   --ny-wire: #8a9ab3;
 }
 
+/* Колпак над первой буквой логотипа на телефоне и в боковой панели. */
+:root[data-season="ny"] .logo {
+  position: relative;
+  padding-top: 16px;
+}
+:root[data-season="ny"] .is-collapsed .sidebar .logo { min-width: 27px; text-align: center; }
+.logo__santa-hat {
+  position: absolute;
+  top: 2px;
+  left: 1px;
+  width: 24px;
+  height: 19px;
+  pointer-events: none;
+  transform: rotate(-13deg);
+  background: radial-gradient(circle at 20px 9px, #fff 2px, #dce6f4 3.3px, transparent 3.6px);
+}
+.logo__santa-hat::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ny-red);
+  clip-path: path("M2 15C5 11 4 4 9 2C13 0 18 2 21 6L17.5 8C15 5 13 7 14 10L17 15Z");
+}
+.logo__santa-hat::after {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: 1px;
+  width: 16px;
+  height: 5px;
+  border-radius: 5px;
+  background: linear-gradient(#fff, #dce6f4);
+  box-shadow: 0 1px 1px rgb(0 0 0 / 18%);
+}
+
 /* ---- снег: поверх экранов, под шапкой (6) и нижней панелью (10), сквозной для пальца */
 .snow { display: none; position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
 :root[data-season="ny"] .snow { display: block; }
@@ -1713,15 +1748,7 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 @keyframes ny-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; box-shadow: 0 0 2px 0 var(--c); } }
 
 
-/* ---- снег на верхнем крае первой карточки и на нижней панели */
-:root[data-season="ny"] .snowcap { position: relative; }
-:root[data-season="ny"] .snowcap::before {
-  content: ""; position: absolute; z-index: 2; left: 0; right: 0; top: 0; height: 28px; pointer-events: none;
-  border-top-left-radius: inherit; border-top-right-radius: inherit;
-  background: var(--ny-snow);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 14'%3E%3Cpath d='M0 0h120v5c-6 0-8 5-14 5s-8-4-14-3-7 5-15 4-9-5-16-4-10 3-18 2-9-4-16-3-9 4-17 3c-5-.6-6-4-10-4Z'/%3E%3C/svg%3E") 0 0 / 120px 14px repeat-x;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 14'%3E%3Cpath d='M0 0h120v5c-6 0-8 5-14 5s-8-4-14-3-7 5-15 4-9-5-16-4-10 3-18 2-9-4-16-3-9 4-17 3c-5-.6-6-4-10-4Z'/%3E%3C/svg%3E") 0 0 / 120px 14px repeat-x;
-}
+/* ---- снег на нижней панели */
 :root[data-season="ny"] .tabbar::before,
 :root[data-season="ny"] .tabbar::after {
   content: ""; position: absolute; top: -6px; width: 32%; height: 9px; pointer-events: none;

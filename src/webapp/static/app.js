@@ -4460,7 +4460,11 @@ function renderUser() {
     n.style.backgroundImage = photo ? `url("${encodeURI(photo)}")` : "";
   }
   for (const brand of $$("[data-brand]")) {
-    brand.replaceChildren(state.boot.bot_name || "Reels", el("i", { class: "grad-dot", text: "▶" }));
+    brand.replaceChildren(
+      state.boot.bot_name || "Reels",
+      el("i", { class: "grad-dot", text: "▶" }),
+      el("span", { class: "logo__santa-hat ny-only", "aria-hidden": "true" }),
+    );
   }
   for (const n of $$("[data-needs='referral']")) n.hidden = !state.boot.referral;
   const p = state.boot.referral ? state.boot.referral.percent : 0;

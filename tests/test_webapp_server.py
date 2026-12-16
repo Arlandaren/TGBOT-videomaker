@@ -805,60 +805,69 @@ async def test_the_length_limit_is_for_all_clips_together(client, finish_env, mo
     assert finish_env["created"] == 0
 
 
-async def test_several_clips_become_one_job_with_parts(client, finish_env, monkeypatch):
-    """Три видео — одна задача и одно списание: первое ложится исходником,
-    остальные — кусками по порядку, а склейку делает воркер."""
-    import uuid
-    from types import SimpleNamespace
-
-    from src.db import repo
+async def test_several_clips_become_one_job_with_parts(client, finish_ok, monkeypatch):
+    """Три файла — одна задача; воркер получит остальные куски по порядку."""
     from src.pipeline import split
     from src.webapp import server as mod
     from src.worker import tasks
 
-    job_id = uuid.uuid4()
-    created: list[dict] = []
-    updates: dict = {}
-    uploaded: dict[str, bytes] = {}
-
-    async def create_job(user_id, **k):
-        created.append(k)
-        return SimpleNamespace(id=job_id, **{"status": "queued"})
-
-    async def update_job(_id, **values):
-        updates.update(values)
-
-    async def upload(path, key, **_):
-        uploaded[key] = Path(path).read_bytes()
-
-    async def boom(*a, **k):
-        raise RuntimeError("дальше очереди тест не идёт")
-
-    monkeypatch.setattr(repo, "create_job", create_job)
-    monkeypatch.setattr(repo, "update_job", update_job)
-    monkeypatch.setattr(repo, "mark_failed", lambda *a, **k: _none())
-    monkeypatch.setattr(repo, "refund_job", lambda *a, **k: _none())
-    monkeypatch.setattr(mod.storage, "upload", upload)
-    monkeypatch.setattr(repo, "set_user_preset", boom)
     monkeypatch.setattr(split, "top_video_seconds", lambda path: 20.0)
-
     ids = [await _uploaded(client, body) for body in (b"one!", b"two!!", b"three!")]
     r = await client.post(
         f"/api/uploads/{ids[0]}/finish",
         json={"preset": "glass", "options": {}, "extra_upload_ids": ids[1:]},
         headers=auth(),
     )
-    # Тест обрывает запрос сразу после заливки — нас интересует, что легло в хранилище.
-    assert r.status == 500
-    assert len(created) == 1, "несколько видео — одна задача и одно списание"
-    assert created[0]["source_size"] == len(b"one!") + len(b"two!!") + len(b"three!")
-    assert updates["source_parts"] == 2
-    assert updates["source_duration"] == 60.0, "длина ролика — сумма кусков"
-    assert uploaded[tasks.part_key(job_id, 1)] == b"two!!"
-    assert uploaded[tasks.part_key(job_id, 2)] == b"three!"
-    assert [v for k, v in uploaded.items() if k.endswith("source.mp4")] == [b"one!"]
+    assert r.status == 200
+    job_id = (await r.json())["job"]["id"]
+    assert len(finish_ok["created"]) == 1
+    assert finish_ok["created"][0]["source_size"] == len(b"one!two!!three!")
+    assert finish_ok["updates"]["source_parts"] == 2
+    assert finish_ok["updates"]["source_duration"] == 60.0
+    uploaded = finish_ok["uploads"]
+    source_key = finish_ok["updates"]["source_key"]
+    assert uploaded[source_key] == b"one!"
+    assert uploaded[tasks.part_key(job_id, 1, source_key=source_key)] == b"two!!"
+    assert uploaded[tasks.part_key(job_id, 2, source_key=source_key)] == b"three!"
     cfg = client.server.app[mod.CFG_KEY]
     assert list(Path(cfg.work_dir).glob("*")) == []
+
+
+async def test_mini_app_queues_a_second_video_before_the_first_finishes(client, finish_ok, monkeypatch):
+    import asyncio
+
+    from src.webapp import server as mod
+
+    notified = asyncio.Event()
+    release_notice = asyncio.Event()
+    notices = []
+
+    async def slow_notification(bot, job, *rest):
+        notices.append(str(job.id))
+        if len(notices) == 2:
+            notified.set()
+        await release_notice.wait()
+
+    monkeypatch.setattr(mod, "_notify_queued_job", slow_notification)
+    ids = []
+    try:
+        for payload in (b"one!", b"two!"):
+            upload_id = await _uploaded(client, payload)
+            response = await asyncio.wait_for(client.post(
+                f"/api/uploads/{upload_id}/finish", json={"preset": "glass", "options": {}}, headers=auth(),
+            ), timeout=5)
+            assert response.status == 200
+            job = (await response.json())["job"]
+            assert job["status"] == "queued"
+            ids.append(job["id"])
+        await asyncio.wait_for(notified.wait(), timeout=5)
+    finally:
+        release_notice.set()
+
+    assert ids[0] != ids[1]
+    assert finish_ok["job_ids"] == ids
+    assert notices == ids
+    assert finish_ok["enqueued"] == 2
 
 
 async def _none():
@@ -1389,18 +1398,18 @@ def finish_ok(client, monkeypatch):
     from src.webapp import server as mod
     from src.worker import tasks
 
-    seen = {"uploads": {}, "updates": {}, "enqueued": 0}
-    job = Job(id=uuid.uuid4(), user_id=42, status=JobStatus.QUEUED, preset="glass", options={},
-              progress=0.0, delivered=False)
-
+    seen = {"uploads": {}, "updates": {}, "enqueued": 0, "created": [], "job_ids": []}
     async def upsert_user(*a, **k):
         return SimpleNamespace(id=42, is_blocked=False, is_admin=False, balance=3, lang="ru",
                                language_code="ru", interface_lang=None)
 
-    async def zero(*a, **k):
-        return 0
+    async def active_jobs_count(user_id=None):
+        return seen["enqueued"]
 
-    async def create_job(*a, **k):
+    async def create_job(user_id, **options):
+        job = Job(id=uuid.uuid4(), user_id=user_id, status=JobStatus.QUEUED, preset="glass", options={},
+                  progress=0.0, delivered=False, source_duration=options.get("source_duration"))
+        seen["created"].append(options)
         return job
 
     async def update_job(job_id, **k):
@@ -1409,16 +1418,15 @@ def finish_ok(client, monkeypatch):
     async def noop(*a, **k):
         return None
 
-    async def get_job(job_id):
-        return job
-
     async def upload(path, key, **k):
         seen["uploads"][key] = Path(path).read_bytes()
         return key
 
     class Queue:
-        async def enqueue_job(self, *a, **k):
+        async def enqueue_job(self, name, job_id, **options):
+            assert name == "process_job" and options["_job_id"] == job_id
             seen["enqueued"] += 1
+            seen["job_ids"].append(job_id)
 
         async def close(self):
             return None
@@ -1427,13 +1435,13 @@ def finish_ok(client, monkeypatch):
         return Queue()
 
     monkeypatch.setattr(repo, "upsert_user", upsert_user)
-    monkeypatch.setattr(repo, "active_jobs_count", zero)
+    monkeypatch.setattr(repo, "active_jobs_count", active_jobs_count)
     monkeypatch.setattr(repo, "create_job", create_job)
     monkeypatch.setattr(repo, "update_job", update_job)
     monkeypatch.setattr(repo, "set_user_preset", noop)
     monkeypatch.setattr(repo, "set_user_settings", noop)
-    monkeypatch.setattr(repo, "get_job", get_job)
     monkeypatch.setattr(mod.storage, "upload", upload)
+    monkeypatch.setattr(mod, "_notify_queued_job", noop)
     monkeypatch.setattr(tasks, "get_queue", get_queue)
     monkeypatch.setattr(probe_mod, "probe", lambda p: SimpleNamespace(duration=20.0, has_audio=True))
     return seen
@@ -1471,7 +1479,7 @@ async def test_a_bad_music_id_only_drops_the_music(client, reel_fetch, finish_ok
                           headers=auth())
     assert r.status == 200
     assert (await r.json())["music_dropped"] is True
-    assert "music_key" not in finish_ok["updates"]
+    assert finish_ok["updates"].get("music_key") is None
     assert finish_ok["enqueued"] == 1
 
 

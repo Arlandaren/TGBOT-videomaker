@@ -236,69 +236,82 @@ def test_the_watcher_outlives_the_longest_honest_job():
     assert video.WATCH_SECONDS >= tasks.QUEUED_MAX_WAIT + tasks.JOB_TIMEOUT
 
 
-async def test_a_dead_queue_does_not_keep_the_money(monkeypatch, tmp_path):
-    """Redis недоступен в момент постановки: ролик уже списан, а задачу никто не
-    возьмёт. Без отката она стояла бы в очереди до отсечки сторожа, и всё это
-    время пользователь не мог прислать следующее видео."""
+@pytest.mark.parametrize("failure", [None, "source", "queue"])
+async def test_chat_accepts_more_videos_and_refunds_only_failed_submissions(failure, monkeypatch, tmp_path):
+    from src.db.models import JobStatus
+    from src.worker import tasks
+
     async def upsert_user(*a, **kw):
         return SimpleNamespace(
             is_blocked=False, is_admin=False, lang="ru", language_code="ru",
             preset="glass", settings=None, balance=1,
         )
 
-    async def no_jobs(*a, **kw):
-        return 0
+    async def active_jobs_count(user_id=None):
+        return 1  # У этого пользователя уже есть задача, есть и места в общей очереди.
 
     async def create_job(*a, **kw):
-        return SimpleNamespace(id="job-1")
+        assert kw["queue_limit"] == video.settings.queue_max_size
+        return SimpleNamespace(id="job-2")
 
     async def noop(*a, **kw):
         return None
 
     async def resolve_source(bot, file_id, dst):
+        if failure == "source":
+            raise OSError("не удалось скачать видео")
         return tmp_path / "source.mp4", None
 
-    async def dead_queue(*a, **kw):
-        raise ConnectionError("redis недоступен")
+    queue = FakeQueue()
 
-    undone: list[str] = []
+    async def get_queue(*a, **kw):
+        if failure == "queue":
+            raise ConnectionError("redis недоступен")
+        return queue
 
-    async def mark_failed(job_id, error, **kw):
-        undone.append("failed")
+    failed = []
+    watched = []
+    replies = []
 
-    async def refund_job(job_id):
-        undone.append("refund")
+    async def fail_if_still(job_id, error, *, expect, refund):
+        failed.append((job_id, expect, refund))
         return True
 
-    def never_watch(*a, **kw):
-        raise AssertionError("наблюдатель повешен на задачу, которой нет в очереди")
+    async def answer(text, **kw):
+        replies.append(text)
+        return SimpleNamespace(message_id=1)
 
     monkeypatch.setattr(video.repo, "upsert_user", upsert_user)
-    monkeypatch.setattr(video.repo, "active_jobs_count", no_jobs)
+    monkeypatch.setattr(video.repo, "active_jobs_count", active_jobs_count)
     monkeypatch.setattr(video.repo, "create_job", create_job)
     monkeypatch.setattr(video.repo, "update_job", noop)
-    monkeypatch.setattr(video.repo, "mark_failed", mark_failed)
-    monkeypatch.setattr(video.repo, "refund_job", refund_job)
+    monkeypatch.setattr(video.repo, "fail_if_still", fail_if_still)
     monkeypatch.setattr(video, "_resolve_source", resolve_source)
     monkeypatch.setattr(video.storage, "upload", noop)
-    monkeypatch.setattr(video, "get_queue", dead_queue)
-    monkeypatch.setattr(video, "_watch", never_watch)
+    monkeypatch.setattr(tasks, "get_queue", get_queue)
+    monkeypatch.setattr(video, "watch_job", lambda *args: watched.append(args[3]))
     monkeypatch.setattr(video.settings, "bot_api_url", "")
-    bot = ChatBot()
-
-    async def answer(text, **kw):
-        return SimpleNamespace(message_id=1)
 
     msg = SimpleNamespace(
         from_user=SimpleNamespace(id=5, username=None, first_name=None, language_code="ru"),
         chat=SimpleNamespace(id=5),
-        video=SimpleNamespace(mime_type="video/mp4", duration=30, file_size=1024, file_id="f"),
-        video_note=None, document=None, answer=answer,
+        video=None,
+        video_note=None,
+        document=SimpleNamespace(mime_type="video/mp4", duration=30, file_size=1024, file_id="f"),
+        answer=answer,
     )
-    await video.on_video(msg, bot)
+    await video.on_video(msg, ChatBot())
 
-    assert undone == ["failed", "refund"]
-    assert bot.said, "пользователь не узнал, что ролик не принят"
+    if failure is None:
+        assert not failed
+        assert queue.enqueued == [("process_job", "job-2")]
+        assert watched == ["job-2"]
+        assert replies == [video.t("video.accepted", "ru")]
+    else:
+        assert failed == [("job-2", JobStatus.QUEUED, True)]
+        assert not queue.enqueued
+        assert not watched
+        assert replies == [video.t("video.download_failed" if failure == "source" else "api.enqueue_failed", "ru")]
 
 
 async def test_blocked_user_cannot_send_video(monkeypatch):

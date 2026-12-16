@@ -89,7 +89,7 @@ const I18N = {
     "split.bottom_title": "Снизу — вы в кадре", "split.bottom_sub": "звук и субтитры отсюда",
     "split.need_both": "добавьте оба видео", "split.top_role": "Сверху", "split.bottom_role": "Снизу",
     "edit.s1_lead_split": "Сверху — то, что показываете, снизу — вы в кадре. Соберём из двух видео ролик с субтитрами.",
-    "cta.topup": "Пополнить баланс", "cta.missing": "на ролик не хватает {n}", "clips.stashed": "Остальные видео ({n}) отложены — вернутся в «Одном видео»", "cta.one_in_flight": "Прошлый ролик ещё монтируется. Новый можно запустить, когда он будет готов — видео пока догрузится.",
+    "cta.topup": "Пополнить баланс", "cta.missing": "на ролик не хватает {n}", "clips.stashed": "Остальные видео ({n}) отложены — вернутся в «Одном видео»",
     "file.too_big": "Файл больше {mb} МБ — выберите видео поменьше", "cover.missing": "на обложку не хватает {n}",
     "cta.free": "бесплатно для владельца", "cta.ready": "готовый ролик придёт в чат", "cta.pick": "сначала выберите видео", "cta.charge": "спишется {c} из {n}",
     "cta.uploading": "Загрузка {p}%", "cta.checking": "Проверяю видео…", "cta.keep_open": "не закрывайте приложение до 100%",
@@ -98,8 +98,7 @@ const I18N = {
     "chat.text": "Настройки сохранены. Пришлите видео боту — Telegram загрузит его, даже если свернуть, и монтаж начнётся сам.",
     "chat.no_music": "Музыка по ссылке добавляется только при загрузке в приложении",
     "upload.lost": "Связь оборвалась во время загрузки. Попробуйте ещё раз.",
-    "toast.accepted_title": "Видео загружено",
-    "toast.accepted": "Приложение можно закрыть: монтаж идёт на сервере. Готовый ролик придёт в чат, прогресс виден в «Результатах».",
+    "toast.queued": "Ролик в очереди. Можно добавить следующий.",
     "err.title": "Не получилось",
     "balance.unlimited": "без ограничений",
     "balance.note": "Один ролик — {c}. Если монтаж не получится, токены вернутся на баланс.",
@@ -300,7 +299,7 @@ const I18N = {
     "split.bottom_title": "Bottom — you on camera", "split.bottom_sub": "sound and captions come from here",
     "split.need_both": "add both videos", "split.top_role": "Top", "split.bottom_role": "Bottom",
     "edit.s1_lead_split": "On top — what you show, below — you on camera. We'll turn the two videos into a reel with captions.",
-    "cta.topup": "Top up balance", "cta.missing": "{n} short of a reel", "clips.stashed": "The other videos ({n}) are set aside — they come back in “One video”", "cta.one_in_flight": "Your previous reel is still being edited. You can start a new one when it's done — the video keeps uploading meanwhile.",
+    "cta.topup": "Top up balance", "cta.missing": "{n} short of a reel", "clips.stashed": "The other videos ({n}) are set aside — they come back in “One video”",
     "file.too_big": "The file is over {mb} MB — pick a smaller video", "cover.missing": "{n} short of a cover",
     "cta.free": "free for the owner", "cta.ready": "the finished reel arrives in the chat", "cta.pick": "pick a video first", "cta.charge": "uses {c} of your {n}",
     "cta.uploading": "Uploading {p}%", "cta.checking": "Checking the video…", "cta.keep_open": "don't close the app until 100%",
@@ -309,8 +308,7 @@ const I18N = {
     "chat.text": "Settings saved. Send the video to the bot — Telegram uploads it even when minimised, and editing starts by itself.",
     "chat.no_music": "Music from a link is added only when uploading in the app",
     "upload.lost": "The connection dropped during upload. Please try again.",
-    "toast.accepted_title": "Video uploaded",
-    "toast.accepted": "You can close the app: editing runs on the server. The finished reel arrives in the chat; progress is in “Results”.",
+    "toast.queued": "Video queued. You can add another one.",
     "err.title": "Something went wrong",
     "balance.unlimited": "unlimited",
     "balance.note": "One reel is {c}. If editing fails, the tokens go back to your balance.",
@@ -1991,15 +1989,6 @@ async function onCta() {
   const u = state.boot.user;
   if (pays(u) && u.balance < videoCost()) { go("tariffs"); return; }
   if (!ready()) { haptic("warning"); missingInput().click(); return; }
-  // Сервер ведёт один ролик на человека за раз: сказать сразу, а не после
-  // загрузки. Фоновая заливка при этом идёт дальше — нажать можно, когда
-  // прежний ролик будет готов.
-  if (!u.is_admin && state.jobs.some(isActive)) {
-    haptic("warning");
-    popup(tr("err.title"), tr("cta.one_in_flight"));
-    return;
-  }
-
   state.busy = true;
   guardClosing(true);
   try {
@@ -2015,14 +2004,12 @@ async function onCta() {
     clearMusic();
     state.step = 1;
     for (const s of $$("[data-step]")) s.hidden = Number(s.dataset.step) !== 1;
-    await refreshBoot();
-    guardClosing(false);
     state.jobs = [job, ...state.jobs.filter((j) => j.id !== job.id)];
     state.jobsLoaded = true;
-    go("videos", { replace: true });
-    if (res.music_dropped || musicPending) toast(tr("music.dropped"));
-    // Главное, что человеку надо знать в эту секунду: дальше приложение не нужно.
-    popup(tr("toast.accepted_title"), tr("toast.accepted"));
+    renderActivity();
+    void loadJobs();
+    const accepted = tr("toast.queued");
+    toast(res.music_dropped || musicPending ? accepted + " " + tr("music.dropped") : accepted);
   } catch (e) {
     haptic("error");
     if (e.status === 402) { await refreshBoot(); go("tariffs"); }
@@ -2712,9 +2699,13 @@ function openNotifications() {
   }));
 }
 
+let jobsRefresh = 0;
+
 async function loadJobs() {
+  const request = ++jobsRefresh;
   try {
     const data = await api("/api/jobs");
+    if (request !== jobsRefresh) return;
     const sig = (list) => JSON.stringify(list.map((j) => [j.id, j.status, j.progress, j.stage]));
     const changed = !state.jobsLoaded || sig(data.jobs) !== sig(state.jobs);
     state.jobs = data.jobs;
@@ -2731,9 +2722,9 @@ async function loadJobs() {
       if (state.screen === "cover") renderCover();
     }
   } catch (e) {
-    if (state.screen === "videos") toast(e.message);
+    if (request === jobsRefresh && state.screen === "videos") toast(e.message);
   }
-  schedulePoll();
+  if (request === jobsRefresh) schedulePoll();
 }
 
 function schedulePoll() {

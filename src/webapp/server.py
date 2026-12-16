@@ -55,6 +55,7 @@ from src.payments import wata as wata_mod
 from src.pipeline.music import Track, load_catalog, music_spec
 from src.storage.s3 import SOURCES, storage
 from src.webapp.auth import AuthError, WebAppUser, validate_init_data
+from src.worker.submission import SubmissionError, VideoSources, enqueue_processing, submit_video
 
 log = logging.getLogger(__name__)
 
@@ -1130,6 +1131,28 @@ async def upload_cancel(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def _notify_queued_job(bot: Bot, job: Job, chat_id: int, text: str, preset: str) -> None:
+    from src.bot.handlers.video import watch_job
+
+    try:
+        sent = await bot.send_message(chat_id, text)
+        await repo.update_job(job.id, status_message_id=sent.message_id)
+    except Exception:  # чат может быть недоступен, но результат уже виден в Mini App
+        log.warning("задача %s: не удалось отправить статус в чат", job.id, exc_info=True)
+        return
+    watch_job(bot, chat_id, sent.message_id, str(job.id), preset)
+
+
+JOB_NOTIFICATIONS_KEY = web.AppKey("job_notifications", set)
+
+
+async def _stop_job_notifications(app: web.Application) -> None:
+    tasks = tuple(app[JOB_NOTIFICATIONS_KEY])
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def upload_finish(request: web.Request) -> web.Response:
     """Файл целиком у нас → проверка → списание → очередь. Порядок важен.
 
@@ -1137,10 +1160,8 @@ async def upload_finish(request: web.Request) -> web.Response:
     не трогая баланс. Всё, что может сломаться после списания (хранилище,
     очередь), возвращает ролик на баланс.
     """
-    from src.bot.handlers.video import watch_job  # отложенно: хендлеры тянут весь бот
     from src.pipeline.join import MAX_CLIPS
     from src.pipeline.probe import probe
-    from src.worker.tasks import QUEUE_CPU, get_queue, part_key
 
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
@@ -1232,8 +1253,6 @@ async def upload_finish(request: web.Request) -> web.Response:
         limits = {"min_s": cfg.min_video_seconds, "max_m": cfg.max_video_minutes}
         if user.is_blocked:
             return await _fail(request, 403, "api.blocked")
-        if not user.is_admin and await repo.active_jobs_count(user.id) >= 1:
-            return await _fail(request, 429, "video.one_in_flight")
         if await repo.active_jobs_count() >= cfg.queue_max_size:
             return await _fail(request, 503, "video.queue_full")
 
@@ -1283,70 +1302,28 @@ async def upload_finish(request: web.Request) -> web.Response:
                 source_file_id=None,
                 source_key=None,
                 source_size=meta["size"] + sum(int(m["size"]) for _, m in extras),
+                source_duration=duration,
                 preset=preset,
                 chat_id=user.id,
                 options=options.model_dump(),
                 charge=cfg.charges(is_admin=user.is_admin),
+                queue_limit=cfg.queue_max_size,
             )
+        except repo.QueueFull:
+            return await _fail(request, 503, "video.queue_full")
         except repo.InsufficientBalance:
             return await _fail(request, 402, "api.no_balance", extra={"balance": user.balance})
 
         try:
-            key = storage.key_for(SOURCES, str(job.id), "source.mp4")
-            await storage.upload(data_path, key, content_type="video/mp4")
-            await repo.update_job(job.id, source_key=key, source_duration=duration, preset=preset)
-            if extra_folders:
-                # Куски едут в хранилище как есть, склеит их воркер в начале
-                # задачи (`tasks.join_source_parts`): перекодирование — минута
-                # процессора, и держать на ней запрос приложения нельзя.
-                for i, extra_folder in enumerate(extra_folders, start=1):
-                    await storage.upload(extra_folder / "data", part_key(job.id, i), content_type="video/mp4")
-                await repo.update_job(job.id, source_parts=len(extra_folders))
-            if top_folder is not None:
-                top_key = storage.key_for(SOURCES, str(job.id), "top.mp4")
-                await storage.upload(top_folder / "data", top_key, content_type="video/mp4")
-                await repo.update_job(job.id, top_source_key=top_key)
-            music_attached = False
-            if music_path is not None:
-                try:
-                    music_key = storage.key_for(SOURCES, str(job.id), "music" + music_path.suffix)
-                    await storage.upload(music_path, music_key,
-                                         content_type="audio/mp4" if music_path.suffix == ".m4a"
-                                         else "application/octet-stream")
-                    await repo.update_job(job.id, music_key=music_key)
-                    music_attached = True
-                except Exception as e:  # noqa: BLE001 — без музыки ролик всё равно едет
-                    log.warning("задача %s: трек из рилса не залился: %s", job.id, e)
-                finally:
-                    shutil.rmtree(music_path.parent, ignore_errors=True)
-            await repo.set_user_preset(user.id, preset)
-            # Цвет запоминается между роликами, как и тема. Шрифт пишется
-            # сброшенным («как в теме»): так старый выбор стирается из профиля.
-            # Переключатели эффектов запоминаются тоже: их одиннадцать, и
-            # выключать «свои три» перед каждым роликом заново никто не станет.
-            # Они же действуют на ролик, присланный в чат (`handlers/video.py`).
-            await repo.set_user_settings(
-                user.id, accent=options.accent, font=options.font, **options.remembered()
-            )
-
-            status_id: int | None = None
-            try:
-                status = await bot.send_message(user.id, t("video.accepted_app", lang))
-                status_id = status.message_id
-                await repo.update_job(job.id, status_message_id=status_id)
-            except Exception as e:  # noqa: BLE001 — нет чата с ботом: прогресс увидят в приложении
-                log.warning("задача %s: не смог написать в чат %s: %s", job.id, user.id, e)
-
-            queue = await get_queue(QUEUE_CPU)
-            try:
-                await queue.enqueue_job("process_job", str(job.id), _queue_name=QUEUE_CPU)
-            finally:
-                await queue.close()
-        except Exception as e:  # noqa: BLE001
-            log.exception("задача %s: не поставилась в очередь", job.id)
-            await repo.mark_failed(job.id, f"постановка в очередь: {e}")
-            await repo.refund_job(job.id)
+            music_attached = await submit_video(job.id, VideoSources(
+                data_path, duration=duration, parts=tuple(extra / "data" for extra in extra_folders),
+                top=top_folder / "data" if top_folder is not None else None, music=music_path,
+            ))
+        except SubmissionError:
             return await _fail(request, 500, "api.enqueue_failed")
+        finally:
+            if music_path is not None:
+                shutil.rmtree(music_path.parent, ignore_errors=True)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         if top_folder is not None:
@@ -1355,11 +1332,20 @@ async def upload_finish(request: web.Request) -> web.Response:
             shutil.rmtree(extra_folder, ignore_errors=True)
 
     log.info("приём %s: принят, пользователь %s → ролик %s", folder.name[len(CLAIMED_PREFIX):], user.id, job.id)
-    if status_id is not None:
-        watch_job(bot, user.id, status_id, str(job.id), preset)
-    fresh = await repo.get_job(job.id)
+    try:
+        # Выбор из приложения действует и на следующий ролик из чата.
+        await repo.set_user_preset(user.id, preset)
+        await repo.set_user_settings(user.id, accent=options.accent, font=options.font, **options.remembered())
+    except Exception:
+        log.warning("задача %s: не удалось запомнить настройки", job.id, exc_info=True)
+    # Telegram может отвечать долго. После записи в Redis пользователь уже
+    # вправе начать следующую загрузку, независимо от уведомления в чате.
+    notifications = request.app[JOB_NOTIFICATIONS_KEY]
+    notification = asyncio.create_task(_notify_queued_job(bot, job, user.id, t("video.accepted_app", lang), preset))
+    notifications.add(notification)
+    notification.add_done_callback(notifications.discard)
     view: dict[str, Any] = {
-        "job": _job_view(fresh or job, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg)
+        "job": _job_view(job, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg)
     }
     if want_music and not music_attached:
         view["music_dropped"] = True
@@ -1458,9 +1444,7 @@ async def cover_create(request: web.Request) -> web.Response:
     Обложка — задача вида `cover`: своя строка в «Результатах», возврат токенов
     при сбое и доставка в чат идут тем же путём, что у ролика.
     """
-    from src.bot.handlers.video import watch_job
     from src.pipeline.cover import MAX_TEXT, style_keys
-    from src.worker.tasks import QUEUE_CPU, get_queue
 
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
@@ -1507,33 +1491,21 @@ async def cover_create(request: web.Request) -> web.Response:
             options={"cover": {"style": style, "text": text, "photo_key": photo_key}},
             charge=cfg.charges(is_admin=user.is_admin) and cfg.tokens_per_cover > 0,
             cost=cfg.tokens_per_cover,
+            queue_limit=cfg.queue_max_size,
             kind="cover",
             root_id=root,
         )
+    except repo.QueueFull:
+        return await _fail(request, 503, "video.queue_full")
     except repo.InsufficientBalance:
         return await _fail(request, 402, "api.no_balance_cover", extra={"balance": user.balance})
 
-    status_id: int | None = None
     try:
-        try:
-            sent = await bot.send_message(user.id, t("cover.accepted", lang))
-            status_id = sent.message_id
-            await repo.update_job(made.id, status_message_id=status_id)
-        except Exception as e:  # noqa: BLE001 — нет чата с ботом: прогресс увидят в приложении
-            log.warning("обложка %s: не смог написать в чат %s: %s", made.id, user.id, e)
-        queue = await get_queue(QUEUE_CPU)
-        try:
-            await queue.enqueue_job("process_job", str(made.id), _queue_name=QUEUE_CPU)
-        finally:
-            await queue.close()
-    except Exception as e:  # noqa: BLE001
-        log.exception("обложка %s: не поставилась в очередь", made.id)
-        await repo.mark_failed(made.id, f"постановка в очередь: {e}")
-        await repo.refund_job(made.id)
+        await enqueue_processing(made.id)
+    except SubmissionError:
         return await _fail(request, 500, "api.enqueue_failed")
 
-    if status_id is not None:
-        watch_job(bot, user.id, status_id, str(made.id), job.preset)
+    await _notify_queued_job(bot, made, user.id, t("cover.accepted", lang), job.preset)
     latest = await repo.get_job(made.id)
     return web.json_response(
         {"job": _job_view(latest or made, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg)}
@@ -1563,7 +1535,7 @@ async def cover_image(request: web.Request) -> web.StreamResponse:
 
 
 async def _new_job_gate(request: web.Request, user: Any, cfg: Settings) -> web.Response | None:
-    """Те же проверки, что у загрузки ролика, — для версии и обложки.
+    """Проверки для новой версии и обложки, в том числе их лимит на пользователя.
 
     Без них заблокированный человек продолжал бы ставить задачи, а владелец
     или бесплатный режим (версия и обложка тогда ничего не стоят) — забивать
@@ -1882,11 +1854,9 @@ async def job_edit(request: web.Request) -> web.Response:
     при сбое и доставкой в чат. От ролика её отличают правленый лист, ссылка на
     исходную задачу (`root_id`) и цена (`TOKENS_PER_EDIT`).
     """
-    from src.bot.handlers.video import watch_job
     from src.core.edit import EditError, apply_edits, changed
     from src.core.edl import Music
     from src.pipeline.audio_post import REEL_DUCK_DB
-    from src.worker.tasks import QUEUE_CPU, get_queue
 
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
@@ -1999,42 +1969,30 @@ async def job_edit(request: web.Request) -> web.Response:
             options=fresh.model_dump(),
             charge=cfg.charges(is_admin=user.is_admin) and cfg.tokens_per_edit > 0,
             cost=cfg.tokens_per_edit,
+            queue_limit=cfg.queue_max_size,
             root_id=root,
             version=None,  # номер считает база, в той же транзакции
             edl=json.loads(new.model_dump_json()),
             source_duration=job.source_duration,
             music_key=music_key,
         )
-    except repo.InsufficientBalance:
+    except (repo.QueueFull, repo.InsufficientBalance) as exc:
         if music_key is not None:
             with contextlib.suppress(Exception):
                 await storage.delete(music_key)
+        if isinstance(exc, repo.QueueFull):
+            return await _fail(request, 503, "video.queue_full")
         log.warning("редактор: человеку %s не хватило токенов на версию ролика %s", user.id, job.id)
         return await _fail(request, 402, "api.no_balance_edit", extra={"balance": user.balance})
     version = int(getattr(made, "version", None) or 2)
     log.info("редактор: версия %d ролика %s — задача %s", version, root, made.id)
 
-    status_id: int | None = None
     try:
-        try:
-            status = await bot.send_message(user.id, t("video.accepted_edit", lang, n=version))
-            status_id = status.message_id
-            await repo.update_job(made.id, status_message_id=status_id)
-        except Exception as e:  # noqa: BLE001 — нет чата с ботом: прогресс увидят в приложении
-            log.warning("задача %s: не смог написать в чат %s: %s", made.id, user.id, e)
-        queue = await get_queue(QUEUE_CPU)
-        try:
-            await queue.enqueue_job("process_job", str(made.id), _queue_name=QUEUE_CPU)
-        finally:
-            await queue.close()
-    except Exception as e:  # noqa: BLE001
-        log.exception("задача %s: версия не поставилась в очередь", made.id)
-        await repo.mark_failed(made.id, f"постановка в очередь: {e}")
-        await repo.refund_job(made.id)
+        await enqueue_processing(made.id)
+    except SubmissionError:
         return await _fail(request, 500, "api.enqueue_failed")
 
-    if status_id is not None:
-        watch_job(bot, user.id, status_id, str(made.id), preset)
+    await _notify_queued_job(bot, made, user.id, t("video.accepted_edit", lang, n=version), preset)
     latest = await repo.get_job(made.id)
     return web.json_response(
         {"job": _job_view(latest or made, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg)}
@@ -2655,6 +2613,8 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     )
     app[BOT_KEY] = bot
     app[CFG_KEY] = cfg
+    app[JOB_NOTIFICATIONS_KEY] = set()
+    app.on_cleanup.append(_stop_job_notifications)
     app[MUSIC_CHECKS_KEY] = {}
     app[WISH_KEY] = {}
     app.router.add_get("/", index)

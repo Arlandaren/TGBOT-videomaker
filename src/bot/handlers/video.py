@@ -24,7 +24,8 @@ from src.core.preset import available
 from src.db import repo
 from src.db.models import JobStatus
 from src.pipeline import fit
-from src.storage.s3 import SOURCES, storage
+from src.storage.s3 import storage
+from src.worker.submission import SubmissionError, VideoSources, submit_video
 from src.worker.tasks import (
     JOB_TIMEOUT,
     QUEUE_CPU,
@@ -98,8 +99,7 @@ async def caption_wish(caption: str | None, db_user: object) -> tuple[JobOptions
     Настройки из приложения остаются основой; подпись меняет их только для
     этого ролика и в профиль не пишется. Подписи нет, модель недоступна или не
     разобрала — ролик идёт с обычными настройками, третьим значением `None`.
-    Вызов платный (доли цента), но за ним сразу идёт платный ролик, и «один
-    ролик в работе» не даёт слать подписи пачкой.
+    Вызов платный (доли цента), поэтому его делаем после проверки вместимости очереди.
     """
     from src.core.options import available_switches
     from src.llm.client import LLMClient
@@ -164,10 +164,6 @@ async def on_video(message: Message, bot: Bot) -> None:
         await message.answer(t("video.not_video", lang))
         return
 
-    in_flight = await repo.active_jobs_count(user.id)
-    if in_flight >= 1 and not db_user.is_admin:
-        await message.answer(t("video.one_in_flight", lang))
-        return
     if await repo.active_jobs_count() >= settings.queue_max_size:
         await message.answer(t("video.queue_full", lang))
         return
@@ -205,7 +201,11 @@ async def on_video(message: Message, bot: Bot) -> None:
             # Подпись к видео поверх этого выбора — только для этого ролика.
             options=options.model_dump(),
             charge=settings.charges(is_admin=db_user.is_admin),
+            queue_limit=settings.queue_max_size,
         )
+    except repo.QueueFull:
+        await message.answer(t("video.queue_full", lang))
+        return
     except repo.InsufficientBalance:
         await message.answer(
             t("video.no_balance", lang, cost=tokens_text(settings.tokens_per_video, lang)),
@@ -213,53 +213,32 @@ async def on_video(message: Message, bot: Bot) -> None:
         )
         return
 
-    if understood is not None:
-        # Отдельным сообщением: следующее бот переписывает ходом монтажа.
-        await message.answer(wish_reply(understood, lang))
-    if message.video is not None:
-        # «Как видео» Telegram пережимает на телефоне ещё до отправки (у файла —
-        # нет). Кирилл 13.12.2026: «у Брендли написано: отправьте видеофайлы,
-        # чтобы качество оставалось». Отдельным сообщением, как и выше.
-        await message.answer(t("video.send_as_file", lang))
-    status = await message.answer(t("video.accepted", lang))
-    await repo.update_job(job.id, status_message_id=status.message_id)
-
-    try:
+    async def resolve_source() -> VideoSources:
         tmp = Path(settings.work_dir) / str(job.id) / "source.mp4"
         local, bot_api_path = await _resolve_source(bot, media.file_id, tmp)
         if local is None:
             raise RuntimeError("Bot API не отдал путь к файлу")
-
-        if bot_api_path:
-            await repo.update_job(job.id, source_local_path=bot_api_path)
-        key = storage.key_for(SOURCES, str(job.id), "source.mp4")
-        await storage.upload(local, key, content_type="video/mp4")
-        await repo.update_job(job.id, source_key=key)
-    except Exception as e:  # noqa: BLE001 — юзеру нужен внятный ответ, а не трейс
-        log.exception("не удалось принять файл")
-        await repo.mark_failed(job.id, f"приём файла: {e}")
-        await repo.refund_job(job.id)
-        await status.edit_text(t("video.download_failed", lang))
-        return
+        return VideoSources(local, bot_api_path=bot_api_path)
 
     try:
-        queue = await get_queue(QUEUE_CPU)
-        try:
-            await queue.enqueue_job("process_job", str(job.id), _queue_name=QUEUE_CPU)
-        finally:
-            await queue.close()
-    except Exception as e:  # noqa: BLE001 — Redis недоступен: задачу никто не возьмёт
-        # Ролик к этому моменту списан. Без отката задача стояла бы QUEUED до
-        # отсечки сторожа (шесть часов), и всё это время правило «один ролик в
-        # работе» не давало бы пользователю прислать следующий. Приложение
-        # делает то же самое в `upload_finish`.
-        log.exception("не удалось поставить задачу %s в очередь", job.id)
-        await repo.mark_failed(job.id, f"постановка в очередь: {e}")
-        await repo.refund_job(job.id)
-        await _safe_edit(bot, message.chat.id, status.message_id, t("video.queue_full", lang))
+        await submit_video(job.id, resolve_source())
+    except SubmissionError as exc:
+        key = "video.download_failed" if exc.stage == "source" else "api.enqueue_failed"
+        await message.answer(t(key, lang))
         return
 
-    asyncio.create_task(_watch(bot, message.chat.id, status.message_id, str(job.id), db_user.preset))
+    # Сбой у Telegram с уведомлением не отменяет уже поставленную задачу.
+    try:
+        status = await message.answer(t("video.accepted", lang))
+        await repo.update_job(job.id, status_message_id=status.message_id)
+        watch_job(bot, message.chat.id, status.message_id, str(job.id), preset)
+        if understood is not None:
+            await message.answer(wish_reply(understood, lang))
+        if message.video is not None:
+            # Telegram пережимает «видео» до отправки, а файл отдаёт как есть.
+            await message.answer(t("video.send_as_file", lang))
+    except Exception:
+        log.warning("задача %s: не удалось отправить статус в чат", job.id, exc_info=True)
 
 
 def watch_job(bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str) -> None:

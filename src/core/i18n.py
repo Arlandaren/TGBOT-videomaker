@@ -483,8 +483,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "На балансе не хватает токенов на ролик ({cost}). Пополнить можно в приложении — кнопка ниже.",
         "en": "Not enough tokens for a reel ({cost}). You can top up in the app — button below.",
     },
-    "video.accepted": {"ru": "Принял. Ставлю в очередь…", "en": "Got it. Adding to the queue…"},
-    "video.accepted_app": {"ru": "Принял видео из приложения. Ставлю в очередь…", "en": "Got your video from the app. Adding to the queue…"},
+    "video.accepted": {"ru": "Ролик в очереди. Можно прислать следующий.", "en": "Video queued. You can send another one."},
+    "video.accepted_app": {"ru": "Ролик из приложения в очереди.", "en": "Your video from the app is queued."},
     "video.too_big": {
         "ru": "Файл больше {mb} МБ — такие Telegram боту не отдаёт. Загрузите видео через приложение (кнопка ниже) или пришлите его как обычное видео, со сжатием.",
         "en": "The file is over {mb} MB, and Telegram won't hand files that big to a bot. Upload it in the app (button below) or send it as a regular, compressed video.",

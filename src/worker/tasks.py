@@ -19,7 +19,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, AsyncIterator
 
 from arq import cron, create_pool
@@ -297,9 +297,12 @@ async def fetch_source(job: Any, dst: Path) -> Path:
     raise JobError("Исходный файл потерялся. Пришлите видео ещё раз.", "source_lost")
 
 
-def part_key(job_id: Any, index: int) -> str:
-    """Ключ куска ролика из нескольких видео; `index` — с единицы, нулевой кусок — сам исходник."""
-    return storage.key_for(SOURCES, str(job_id), f"part{index}.mp4")
+def part_key(job_id: Any, index: int, *, source_key: str | None = None) -> str:
+    """Ключ дополнительного куска рядом с исходником, независимо от даты монтажа."""
+    filename = f"part{index}.mp4"
+    if source_key:
+        return str(PurePosixPath(source_key).with_name(filename))
+    return storage.key_for(SOURCES, str(job_id), filename)
 
 
 async def join_source_parts(job: Any, src: Path, work: Path) -> Path:
@@ -315,12 +318,23 @@ async def join_source_parts(job: Any, src: Path, work: Path) -> Path:
     if count <= 0:
         return src
     clips = [src]
+    loaded_keys = []
     for i in range(1, count + 1):
         part = work / f"part{i}.mp4"
+        key = part_key(job.id, i, source_key=job.source_key)
         try:
-            await storage.download(part_key(job.id, i), part)
+            try:
+                await storage.download(key, part)
+            except FileNotFoundError:
+                # Старый приём мог сохранить кусок уже после смены даты исходника.
+                legacy_key = part_key(job.id, i)
+                if legacy_key == key:
+                    raise
+                key = legacy_key
+                await storage.download(key, part)
         except FileNotFoundError as e:
             raise JobError("Исходный файл потерялся. Пришлите видео ещё раз.", "source_lost") from e
+        loaded_keys.append(key)
         clips.append(part)
     joined = work / "joined.mp4"
     await asyncio.to_thread(join_clips, clips, joined)
@@ -330,9 +344,9 @@ async def join_source_parts(job: Any, src: Path, work: Path) -> Path:
     if job.source_key:
         await storage.upload(src, job.source_key, content_type="video/mp4")
         await repo.update_job(job.id, source_parts=0)
-        for i in range(1, count + 1):
+        for key in loaded_keys:
             with suppress(Exception):  # кусок доберёт уборка хранилища по сроку
-                await storage.delete(part_key(job.id, i))
+                await storage.delete(key)
     return src
 
 
@@ -823,8 +837,8 @@ async def reap_stuck_jobs(ctx: dict[str, Any]) -> dict[str, int]:
 
     Воркера снимают не по своей воле: выкладка перезапускает службу, OOM-killer
     убивает процесс на тяжёлом ролике. Запись в БД остаётся RUNNING навсегда, и
-    пользователь получает двойной штраф — `active_jobs_count` больше никогда не
-    пустит его прислать видео, а списанный ролик не вернётся на баланс.
+    потерянная задача навсегда занимает место в очереди, а списанные токены не
+    возвращаются на баланс.
 
     Живую задачу от мёртвой отличает только пульс в Redis. Поэтому: сначала
     отсечка по времени (кандидаты, которым пульс уже пора было поставить),
@@ -959,7 +973,10 @@ async def purge_expired_files(ctx: dict[str, Any]) -> dict[str, int]:
                 # Копия для чата лежит рядом с мастером (`upload_result`).
                 fit.chat_key(job.result_key) if job.result_key else None}
         # Куски несклеенного ролика (задача упала до склейки).
-        keys |= {part_key(job.id, i) for i in range(1, int(getattr(job, "source_parts", None) or 0) + 1)}
+        keys |= {
+            part_key(job.id, i, source_key=job.source_key)
+            for i in range(1, int(getattr(job, "source_parts", None) or 0) + 1)
+        }
         for key in keys - {None}:
             try:
                 await storage.delete(key)

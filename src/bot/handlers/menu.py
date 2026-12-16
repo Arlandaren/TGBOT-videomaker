@@ -18,6 +18,7 @@ from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from src.bot.handlers.common import can_try_first_reel, offer_pack
 from src.bot.handlers.payments import share_text
 from src.bot.keyboards import (
     app_keyboard, balance_keyboard, main_keyboard, share_keyboard, support_keyboard,
@@ -137,13 +138,15 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
     if action == "start":
         # Инлайн-кнопка несёт СВЕЖИЙ адрес приложения — в отличие от клавиатуры,
         # которая лежит в чате с прошлого запуска.
+        text = t(
+            "start.steps", lang,
+            min_s=f"{settings.min_video_seconds:.0f}",
+            max_m=f"{settings.max_video_minutes:.0f}",
+        )
+        if can_try_first_reel(db_user):
+            text += f"\n\n{t('start.trial', lang)}"
         await message.answer(
-            t(
-                "start.steps", lang,
-                min_s=f"{settings.min_video_seconds:.0f}",
-                max_m=f"{settings.max_video_minutes:.0f}",
-            ),
-            reply_markup=app_keyboard(None, lang, "btn.begin", "start"),
+            text, reply_markup=app_keyboard(None, lang, "btn.begin", "start", style="success"),
         )
     elif action == "balance":
         done = db_user.videos_done or 0
@@ -265,8 +268,6 @@ def days_word(n: int, lang: str | None) -> str:
 def faq_text(lang: str) -> str:
     """FAQ из настроек: цена, проба, лимиты, хранение — те же числа, по которым
     работает бот, а не переписанные в текст и забытые при следующей смене цены."""
-    from src.bot.handlers.common import offer_pack  # круговой импорт: common тянет menu
-
     # Режим `free_videos` здесь не объявляется: «монтаж бесплатный» владелец
     # запретил писать где бы то ни было (16.11.2026, `test_i18n`).
     cost = tokens_text(settings.tokens_per_video, lang)

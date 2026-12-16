@@ -96,7 +96,7 @@ def _app_url(section: str | None) -> str | None:
 
 def app_keyboard(
     section: str | None = None, lang: str | None = None,
-    label: str = "btn.open_app", icon: str = "app",
+    label: str = "btn.open_app", icon: str = "app", *, style: str | None = None,
 ) -> InlineKeyboardMarkup | None:
     """Кнопка «открыть приложение». Без адреса приложения — без кнопки, а не с битой.
 
@@ -108,7 +108,7 @@ def app_keyboard(
         return None
     kb = InlineKeyboardBuilder()
     kb.button(text=t(label, lang), web_app=WebAppInfo(url=url),
-              icon_custom_emoji_id=icons.icon(icon), style=icons.STYLES.get(icon))
+              icon_custom_emoji_id=icons.icon(icon), style=style or icons.STYLES.get(icon))
     return kb.as_markup()
 
 
@@ -131,14 +131,14 @@ def share_keyboard(link: str, lang: str | None = None, *, partner: bool = False)
     return kb.as_markup()
 
 
-def welcome_inline_keyboard(lang: str | None = None) -> InlineKeyboardMarkup:
-    """Под приветствием: зелёная «Начать монтаж» и «Официальный канал».
+def welcome_inline_keyboard(lang: str | None = None, *, trial: bool = False) -> InlineKeyboardMarkup:
+    """Под приветствием: зелёная кнопка монтажа и нейтральная ссылка на канал.
 
     Канал — только при заданном `CHANNEL_URL`: кнопка в никуда хуже, чем её нет.
     """
     kb = InlineKeyboardBuilder()
-    kb.button(text=t("kb.start", lang), callback_data="menu:start",
-              icon_custom_emoji_id=icons.icon("start"), style="success")
+    kb.button(text=t("btn.try_free" if trial else "kb.start", lang), callback_data="menu:start",
+              icon_custom_emoji_id=None if trial else icons.icon("start"), style="success")
     url = settings.channel_url.strip()
     if url:
         kb.button(text=t("btn.channel", lang), url=url, icon_custom_emoji_id=icons.icon("channel"))

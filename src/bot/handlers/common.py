@@ -9,13 +9,16 @@ from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, Message, User
 
-from src.bot.keyboards import language_keyboard, presets_keyboard, webapp_url
+from src.bot.keyboards import (
+    language_keyboard, presets_keyboard, webapp_url, welcome_inline_keyboard,
+)
 from src.core.config import settings
 from src.core.i18n import DEFAULT_LANG, LANGS, lang_of, t, tokens_text, videos_word
 from src.core.options import theme_label
 from src.core.preset import available, load_preset
 from src.core.referral import parse_code
 from src.db import repo
+from src.db.models import User as DbUser
 
 log = logging.getLogger(__name__)
 router = Router(name="common")
@@ -66,19 +69,16 @@ def offer_pack(lang: str) -> str:
     )
 
 
-def welcome_text(lang: str) -> str:
-    """Приветствие слово в слово как у Brandly (просьба владельца 19.11.2026).
-
-    Строки с ценой (`offer_text`) в нём больше нет — у образца её нет; цена,
-    проба и пакеты теперь в FAQ («Поддержка» → «FAQ», `menu.faq_text`).
-    """
-    return t(
-        "start.welcome",
-        lang,
-        brand=settings.brand_name,
-        min_s=f"{settings.min_video_seconds:.0f}",
-        max_m=f"{settings.max_video_minutes:.0f}",
+def can_try_first_reel(db_user: DbUser) -> bool:
+    """Показывать пробу до первого ролика, если для монтажа не нужно пополнение."""
+    return settings.trial_videos > 0 and db_user.videos_done == 0 and (
+        db_user.balance >= settings.tokens_per_video or not settings.charges(is_admin=db_user.is_admin)
     )
+
+
+def welcome_text(lang: str, *, trial: bool = False) -> str:
+    text = t("start.welcome", lang, brand=settings.brand_name)
+    return f"{text}\n\n{t('start.trial', lang)}" if trial else text
 
 
 async def apply_menu_button(bot: Bot, chat_id: int, lang: str) -> None:
@@ -144,10 +144,10 @@ async def on_start(message: Message, command: CommandObject | None = None) -> No
         # Первый запуск: сначала язык, приветствие — уже на нём.
         await message.answer(t("lang.pick", lang_of(db_user)), reply_markup=language_keyboard())
         return
-    await greet_with_menu(message, db_user.lang)
+    await greet_with_menu(message, db_user.lang, db_user)
 
 
-async def greet_with_menu(message: Message, lang: str) -> None:
+async def greet_with_menu(message: Message, lang: str, db_user: DbUser) -> None:
     """Приветствие с инлайн-кнопками, следом «Меню внизу 👇» с нижним меню.
 
     Два сообщения, как у Brandly (просьба владельца 19.11.2026): к приветствию
@@ -156,9 +156,11 @@ async def greet_with_menu(message: Message, lang: str) -> None:
     (`menu.KeyboardOnce`) не прислала её следом ещё раз.
     """
     from src.bot.handlers import menu  # круговой импорт: menu тянет common
-    from src.bot.keyboards import welcome_inline_keyboard
 
-    await message.answer(welcome_text(lang), reply_markup=welcome_inline_keyboard(lang))
+    trial = can_try_first_reel(db_user)
+    await message.answer(
+        welcome_text(lang, trial=trial), reply_markup=welcome_inline_keyboard(lang, trial=trial),
+    )
     await menu.show_keyboard(message, lang)
     with contextlib.suppress(Exception):  # отметка — удобство, приветствие уже ушло
         await repo.set_user_settings(message.chat.id, **{menu.SEEN_FLAG: 1})
@@ -181,7 +183,7 @@ async def on_language_pick(callback: CallbackQuery, bot: Bot) -> None:
     if lang not in LANGS:
         await callback.answer()
         return
-    await _upsert(callback.from_user)
+    db_user = await _upsert(callback.from_user)
     await repo.set_user_lang(callback.from_user.id, lang)
     await callback.answer(t("lang.set", lang))
     if isinstance(callback.message, Message):
@@ -190,7 +192,7 @@ async def on_language_pick(callback: CallbackQuery, bot: Bot) -> None:
         with contextlib.suppress(Exception):
             await callback.message.delete()
         await apply_menu_button(bot, callback.message.chat.id, lang)
-        await greet_with_menu(callback.message, lang)
+        await greet_with_menu(callback.message, lang, db_user)
 
 
 @router.message(Command("help"))

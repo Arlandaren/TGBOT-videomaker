@@ -110,43 +110,37 @@ TEXTS: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------ старт и помощь
     "start.welcome": {
         "ru": (
-            "Привет! Я — бот-монтажёр {brand} 🎬\n\n"
-            "Кидаете мне сырое видео, где вы говорите на камеру, а я сам:\n\n"
-            "✅ вырежу все паузы и «эээ»\n"
-            "✅ сделаю картинку динамичной\n"
-            "✅ поставлю трендовые субтитры\n"
-            "✅ добавлю картинки по смыслу\n"
-            "✅ можно править в редакторе\n\n"
-            "На выходе — готовый Reels. Без монтажёра, без CapCut."
+            "Привет! Я {brand} — превращаю видео, где вы говорите на камеру, в готовые ролики для Reels.\n\n"
+            "✅ Убираю паузы и «эээ»\n"
+            "✅ Кадрирую видео под вертикальный формат\n"
+            "✅ Добавляю субтитры и графику по смыслу\n\n"
+            "Готовый ролик придёт в чат. Его можно поправить в редакторе."
         ),
         "en": (
-            "Hi! I'm {brand}, your video editing bot 🎬\n\n"
-            "Send me a raw video of you talking on camera, and I'll do the rest:\n\n"
-            "✅ cut every pause and “umm”\n"
-            "✅ make the picture dynamic\n"
-            "✅ add trending captions\n"
-            "✅ add images that match the meaning\n"
-            "✅ you can fine-tune it in the editor\n\n"
-            "You get a finished Reel. No editor, no CapCut."
+            "Hi! I'm {brand}. I turn talking-to-camera videos into ready-to-share reels.\n\n"
+            "✅ Cut pauses and filler sounds\n"
+            "✅ Reframe your video vertically\n"
+            "✅ Add captions and relevant visuals\n\n"
+            "You'll get the finished reel in this chat. You can fine-tune it in the editor."
         ),
     },
-    # Кнопки под приветствием (как у Brandly): зелёная «Начать монтаж» и канал.
+    "start.trial": {"ru": "🎁 Первый ролик — бесплатно.", "en": "🎁 Your first reel is free."},
+    "btn.try_free": {"ru": "🎁 Попробовать бесплатно", "en": "🎁 Try for free"},
     "btn.channel": {"ru": "Официальный канал", "en": "Official channel"},
-    # Ответ на «Начать монтаж»: что делать дальше, тремя шагами.
     "start.steps": {
         "ru": (
-            "✨ Всего три шага:\n\n"
-            "1. Загружаете видео, где вы говорите на камеру\n"
-            "2. Выбираете стиль и оформление\n"
-            "3. Через пару минут забираете готовый Reels\n\n"
-            "Видео от {min_s} с до {max_m} мин, подойдёт и горизонтальное."
+            "✨ Три шага до готового ролика:\n\n"
+            "1. Загрузите видео, где вы говорите на камеру.\n"
+            "2. Выберите стиль монтажа.\n"
+            "3. Заберите готовый ролик в чате.\n\n"
+            "Подойдёт и горизонтальное видео. Длительность: от {min_s} с до {max_m} мин."
         ),
         "en": (
-            "✨ Just three steps:\n\n"
-            "1. Upload a video of you talking on camera\n"
-            "2. Pick a style and look\n"
-            "3. A few minutes later, collect your finished Reel\n\n"
-            "Videos from {min_s} s to {max_m} min, landscape works too."
+            "✨ Make a reel in three steps:\n\n"
+            "1. Upload a video of you talking on camera.\n"
+            "2. Pick an editing style.\n"
+            "3. Get your finished reel in this chat.\n\n"
+            "Landscape video works too. Length: {min_s} s to {max_m} min."
         ),
     },
     "btn.begin": {"ru": "Приступить", "en": "Get started"},

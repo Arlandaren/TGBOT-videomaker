@@ -267,9 +267,7 @@ def test_every_theme_has_its_own_plain_label():
 
 
 def test_the_terms_are_in_the_faq(monkeypatch):
-    """Условия — что бесплатно и сколько стоит ролик — в FAQ («Поддержка» →
-    «FAQ»). С 19.11.2026 приветствие слово в слово как у Brandly, и строки с
-    ценой в нём нет, как нет у образца."""
+    """Цена и пакеты остаются в FAQ, даже когда приветствие предлагает пробу."""
     from src.bot.handlers import common, menu
 
     from src.core.config import Settings
@@ -280,9 +278,10 @@ def test_the_terms_are_in_the_faq(monkeypatch):
     monkeypatch.setattr(common.settings, "brand_name", "Reelmaker")
 
     monkeypatch.setattr(common.settings, "trial_videos", 1)
-    text = common.welcome_text("ru")
+    text = common.welcome_text("ru", trial=True)
     assert "Reelmaker" in text and "{brand}" not in text
     assert "23 токена" not in text
+    assert text.endswith("🎁 Первый ролик — бесплатно.")
     faq = menu.faq_text("ru")
     # Ролик — 23 токена; пакеты от 240 токенов за 1290 ₽ (879 ⭐).
     assert "Первый ролик — бесплатно" in faq and "23 токена" in faq and "1290 ₽" in faq

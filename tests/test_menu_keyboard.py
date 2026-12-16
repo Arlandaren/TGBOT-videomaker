@@ -231,7 +231,7 @@ class _StartMsg:
         self.deleted = True
 
 
-def _patch_db(monkeypatch, lang="ru"):
+def _patch_db(monkeypatch, lang="ru", *, balance=23, videos_done=0):
     from types import SimpleNamespace
 
     from src.bot.handlers import common
@@ -240,7 +240,10 @@ def _patch_db(monkeypatch, lang="ru"):
     saved: list[dict] = []
 
     async def upsert(*a, **k):
-        return SimpleNamespace(id=5, lang=lang, language_code="ru", interface_lang=lang, balance=0)
+        return SimpleNamespace(
+            id=5, lang=lang, language_code="ru", interface_lang=lang,
+            balance=balance, videos_done=videos_done, is_admin=False,
+        )
 
     async def set_settings(_uid, **values):
         saved.append(values)
@@ -254,18 +257,28 @@ def _patch_db(monkeypatch, lang="ru"):
     return saved
 
 
-async def test_start_sends_the_welcome_then_the_menu(monkeypatch):
-    """Как у Brandly: приветствие с инлайн-кнопками, следом «Меню внизу 👇»
-    с нижней клавиатурой (просьба владельца 19.11.2026)."""
+@pytest.mark.parametrize("trial_videos,balance,videos_done,trial", [
+    (1, 23, 0, True),  # пробные токены уже на балансе
+    (1, 23, 1, False),  # первый ролик уже готов
+    (1, 0, 0, False),  # монтаж уже в очереди или на балансе не хватает токенов
+    (0, 23, 0, False),  # проба отключена
+])
+async def test_start_sends_the_welcome_then_the_menu(monkeypatch, trial_videos, balance, videos_done, trial):
     from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
 
     from src.bot.handlers import common
 
-    saved = _patch_db(monkeypatch)
+    monkeypatch.setattr(common.settings, "trial_videos", trial_videos)
+    monkeypatch.setattr(common.settings, "tokens_per_video", 23)
+    monkeypatch.setattr(common.settings, "free_videos", False)
+    saved = _patch_db(monkeypatch, balance=balance, videos_done=videos_done)
     msg = _StartMsg()
     await common.on_start(msg, None)
     assert [type(m) for _, m in msg.sent] == [InlineKeyboardMarkup, ReplyKeyboardMarkup]
-    assert msg.sent[0][0] == common.welcome_text("ru")
+    welcome, markup = msg.sent[0]
+    assert welcome == common.welcome_text("ru", trial=trial)
+    assert ("Первый ролик — бесплатно" in welcome) == trial
+    assert markup.inline_keyboard[0][0].text == ("🎁 Попробовать бесплатно" if trial else "Начать монтаж")
     assert msg.sent[1][0] == "Меню внизу 👇"
     assert {menu.SEEN_FLAG: 1} in saved, "иначе разовая доставка пришлёт клавиатуру ещё раз"
 
@@ -277,7 +290,8 @@ async def test_picking_a_language_greets_with_the_menu_too(monkeypatch):
 
     from src.bot.handlers import common
 
-    saved = _patch_db(monkeypatch)
+    monkeypatch.setattr(common.settings, "trial_videos", 1)
+    saved = _patch_db(monkeypatch, lang=None, balance=common.settings.trial_tokens)
     msg = _StartMsg()
     monkeypatch.setattr(common, "Message", _StartMsg)
 
@@ -289,9 +303,10 @@ async def test_picking_a_language_greets_with_the_menu_too(monkeypatch):
     async def answer(*a, **k):
         return None
 
-    callback = SimpleNamespace(data="lang:ru", from_user=msg.from_user, message=msg, answer=answer)
+    callback = SimpleNamespace(data="lang:en", from_user=msg.from_user, message=msg, answer=answer)
     await common.on_language_pick(callback, bot=None)
     assert msg.deleted, "сообщение с выбором языка убирается, а не висит рядом с приветствием"
     assert [type(m) for _, m in msg.sent] == [InlineKeyboardMarkup, ReplyKeyboardMarkup]
-    assert msg.sent[0][0] == common.welcome_text("ru")
+    assert msg.sent[0][0].endswith("🎁 Your first reel is free.")
+    assert msg.sent[0][1].inline_keyboard[0][0].text == "🎁 Try for free"
     assert {menu.SEEN_FLAG: 1} in saved

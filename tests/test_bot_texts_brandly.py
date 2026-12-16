@@ -1,4 +1,4 @@
-"""Экраны бота слово в слово как у Brandly (скриншоты владельца, 19.11.2026).
+"""Тексты и разметка экранов бота по скриншотам владельца.
 
 Тексты сверены с образцом построчно; цвета кнопок — `style` Bot API:
 `success` — зелёная, `primary` — акцентная (в фиолетовой теме — сиреневая),
@@ -34,22 +34,9 @@ def _rows(markup):
     return [[(b.text, b.style) for b in row] for row in markup.inline_keyboard]
 
 
-def test_welcome_text_matches_the_reference():
-    assert common.welcome_text("ru") == (
-        "Привет! Я — бот-монтажёр Brandly 🎬\n\n"
-        "Кидаете мне сырое видео, где вы говорите на камеру, а я сам:\n\n"
-        "✅ вырежу все паузы и «эээ»\n"
-        "✅ сделаю картинку динамичной\n"
-        "✅ поставлю трендовые субтитры\n"
-        "✅ добавлю картинки по смыслу\n"
-        "✅ можно править в редакторе\n\n"
-        "На выходе — готовый Reels. Без монтажёра, без CapCut."
-    )
-
-
-def test_welcome_buttons_green_start_and_channel():
-    kb = keyboards.welcome_inline_keyboard("ru")
-    assert _rows(kb) == [[("Начать монтаж", "success")], [("Официальный канал", None)]]
+def test_welcome_buttons_green_trial_and_neutral_channel():
+    kb = keyboards.welcome_inline_keyboard("ru", trial=True)
+    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)]]
     assert kb.inline_keyboard[0][0].callback_data == "menu:start"
     assert kb.inline_keyboard[1][0].url == "https://t.me/brand_channel"
 
@@ -160,8 +147,10 @@ async def test_every_inline_button_answers(monkeypatch, action):
 
     from src.db import repo
 
+    monkeypatch.setattr(menu.settings, "trial_videos", 1)
     db_user = SimpleNamespace(id=5, lang="ru", language_code="ru", interface_lang="ru",
-                              balance=0, videos_done=0, username=None, partner_since=None)
+                              balance=menu.settings.trial_tokens, videos_done=0, username=None,
+                              partner_since=None, is_admin=False)
 
     async def upsert(*a, **k):
         return db_user
@@ -198,6 +187,11 @@ async def test_every_inline_button_answers(monkeypatch, action):
     assert Message  # настоящий тип подменён двойником только внутри menu
     await menu.on_inline(callback, bot=_Bot())
     assert answered and msg.sent, action
+    if action == "start":
+        (text, markup), = msg.sent
+        assert text.endswith("🎁 Первый ролик — бесплатно.")
+        assert _rows(markup) == [[("Приступить", "success")]]
+        assert markup.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com"
 
 
 async def test_become_partner_in_the_chat_switches_the_message_in_place(monkeypatch):

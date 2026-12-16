@@ -170,7 +170,7 @@ TEXTS: dict[str, dict[str, str]] = {
     "start.pack": {"ru": "{tokens} за {rub} ₽ ({stars} ⭐)", "en": "{tokens} for {rub} ₽ ({stars} ⭐)"},
     "start.pack_stars": {"ru": "{tokens} за {stars} ⭐", "en": "{tokens} for {stars} ⭐"},
     "btn.open_app": {"ru": "Открыть приложение", "en": "Open the app"},
-    "btn.menu": {"ru": "Приложение ✨", "en": "App ✨"},
+    "btn.menu": {"ru": "Открыть", "en": "Open"},
     # Нижняя клавиатура. Эмодзи — часть подписи: по ним кнопку узнают быстрее,
     # чем по словам, а на десктопе без цветного шрифта они рисуются контуром.
     # Без эмодзи: значок кнопки — контурный кастомный эмодзи (`bot/icons.py`).

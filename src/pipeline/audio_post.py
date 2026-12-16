@@ -501,11 +501,11 @@ def _find_asset(name: str, root: Path, suffixes: tuple[str, ...]) -> Path | None
 def resolve_music(
     edl: EDL, *, preset: Preset, cfg: Settings | None = None, music_file: Path | None = None
 ) -> tuple[Path, Music] | None:
-    """Подложка для ролика: трек задачи, потом EDL, потом пресет. None — без музыки.
+    """Подложка для ролика: EDL, трек задачи, потом пресет. None — без музыки.
 
-    `music_file` — звук рилса, присланный человеком. Он главнее подложки темы:
-    человек выбрал его сам. Лист, где записан трек из рилса, без самого файла
-    играет без музыки — метку «reel» в assets/music не ищем.
+    Трек из библиотеки, выбранный в редакторе, заменяет трек исходной задачи.
+    Если в листе нет подложки, `music_file` (звук по ссылке) главнее трека темы.
+    Лист с меткой `reel` без самого файла играет без музыки.
     """
     cfg = cfg or default_settings
     spec = edl.music
@@ -514,12 +514,12 @@ def resolve_music(
         # звук рилса, ни трек темы.
         log.info("музыка выключена в редакторе — ролик соберётся без неё")
         return None
-    if music_file is not None:
+    if music_file is not None and (spec is None or spec.source == "reel"):
         if _audio_duration(music_file) is None:
             log.warning("трек из рилса %s не читается — ролик соберётся без музыки", music_file)
             return None
         # Громкость звука рилса правится в редакторе и живёт в листе.
-        gain = spec.gain_db if spec is not None and spec.source == "reel" else 0.0
+        gain = spec.gain_db if spec is not None else 0.0
         return Path(music_file), Music(
             source="reel", track="reel", gain_db=gain, duck_db=REEL_DUCK_DB
         )

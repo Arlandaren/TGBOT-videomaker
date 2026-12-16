@@ -915,6 +915,21 @@ def test_a_reel_track_lands_in_the_edl_as_reel(tmp_path, voice_video, music_file
     assert (edl.music.source, edl.music.track) == ("reel", "reel")
 
 
+def test_the_editors_library_track_replaces_the_original_reel_track(tmp_path, voice_video, music_file):
+    from src.core.edit import apply_edits
+
+    cfg = cfg_with(tmp_path)
+    cfg.music_dir.mkdir()
+    selected = _sine(cfg.music_dir / "selected.wav", seconds=2.5)
+    original = simple_edl()
+    original.music = Music(source="reel", track="reel")
+    edited, _ = apply_edits(original, {}, apply_cuts=True, music_track=Music(track=selected.name))
+    track = build_audio(edited, voice_video, tmp_path / "a.wav", cfg=cfg, music_file=music_file)
+    assert track is not None and track.music == selected.name
+    assert edited.music.track == selected.name and original.music.source == "reel"
+    assert band_rms(track.path, MUSIC_HZ, 4.0, 1.0) > -60.0
+
+
 def test_a_reel_track_is_levelled_whatever_its_loudness(tmp_path, silent_video):
     """Трендовые треки мастерят как попало: тихий и громкий ложатся одинаково,
     на 16 дБ под голосом."""

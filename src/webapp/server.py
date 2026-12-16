@@ -32,6 +32,7 @@ import weakref
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from html import escape as html_escape
+from mimetypes import guess_type
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,7 @@ from src.core.referral import code_of
 from src.db import repo
 from src.db.models import Job, JobStatus
 from src.payments import wata as wata_mod
+from src.pipeline.music import Track, load_catalog, music_spec
 from src.storage.s3 import SOURCES, storage
 from src.webapp.auth import AuthError, WebAppUser, validate_init_data
 
@@ -1643,6 +1645,37 @@ async def _edit_context(request: web.Request) -> tuple[Any, Job, Any, JobOptions
     return user, job, edl, JobOptions.from_stored(job.options)
 
 
+def _edit_music_catalog(cfg: Settings) -> list[Track]:
+    """Только аудиофайлы библиотеки: их же может запросить плеер в редакторе."""
+    from src.pipeline.audio_post import MUSIC_SUFFIXES
+
+    if not cfg.audio_post_enabled:
+        return []
+    root = cfg.music_dir.resolve()
+    tracks = []
+    for track in load_catalog(cfg):
+        path = root / track.file
+        if (path.name == track.file and path.suffix.lower() in MUSIC_SUFFIXES
+                and path.is_file() and path.resolve().parent == root):
+            tracks.append(track)
+    return tracks
+
+
+async def edit_music_preview(request: web.Request) -> web.StreamResponse:
+    cfg = request.app[CFG_KEY]
+    key = request.match_info["key"]
+    track = next((track for track in _edit_music_catalog(cfg) if track.key == key), None)
+    if track is None:
+        raise web.HTTPNotFound()
+    # Это публичные треки каталога, не загруженная пользователем музыка.
+    path = cfg.music_dir / track.file
+    content_type = "audio/mp4" if path.suffix.lower() == ".m4a" else guess_type(path)[0]
+    response = web.FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
+    if content_type is not None:
+        response.content_type = content_type
+    return response
+
+
 async def job_scenes(request: web.Request) -> web.Response:
     """Сцены ролика для редактора: текст, слова, место и размер текста, картинка."""
     from src.core.edit import MAX_SCENE_TEXT, MAX_TITLE, layouts_of, music_of, scenes_of
@@ -1653,6 +1686,10 @@ async def job_scenes(request: web.Request) -> web.Response:
         return got
     user, job, edl, options = got
     lang = lang_of(user)
+    tracks = _edit_music_catalog(cfg)
+    music = music_of(edl)
+    if music is not None and music["source"] == "asset":
+        music["track"] = next((t.key for t in tracks if t.file == edl.music.track), None)
     strip = None
     if job.result_key and job.result_duration:
         # Лента кадров для «Вырезать»: сетка спрайта считается здесь, сам
@@ -1668,7 +1705,11 @@ async def job_scenes(request: web.Request) -> web.Response:
             "scenes": scenes_of(edl, apply_cuts=options.cut),
             # Смены раскладки кадра (смена фона, доска, телефон) — их можно убрать.
             "layouts": layouts_of(edl, apply_cuts=options.cut),
-            "music": music_of(edl),
+            "music": music,
+            "music_catalog": [
+                {"key": t.key, "title": t.title or t.key, "url": f"/music-preview/{t.key}"}
+                for t in tracks
+            ],
             "grade": options.grade,
             "strip": strip,
             # Длина того же таймлайна, на котором стоят сцены: ролик «без
@@ -1747,12 +1788,22 @@ async def job_edit(request: web.Request) -> web.Response:
     asked = body.get("edits") if isinstance(body.get("edits"), dict) else {}
     log.info(
         "редактор: человек %s собирает версию ролика %s — сцен с правками %d, вырезано кусков %d, "
-        "стиль %s, цвет %s, цветокоррекция %s, музыка %s, убрано оформлений %d",
+        "стиль %s, цвет %s, цветокоррекция %s, трек %s, громкость %s, убрано оформлений %d",
         user.id, job.id, len(asked.get("scenes") or {}),
         len(asked.get("trim") or []) if isinstance(asked.get("trim"), list) else 0,
-        body.get("preset"), body.get("accent"), body.get("grade"), asked.get("music"),
+        body.get("preset"), body.get("accent"), body.get("grade"), asked.get("music_track"), asked.get("music"),
         len(asked.get("drop_layouts") or []) if isinstance(asked.get("drop_layouts"), list) else 0,
     )
+    asked_preset, asked_accent = body.get("preset"), body.get("accent")
+    preset = asked_preset if isinstance(asked_preset, str) and asked_preset in available() else job.preset
+    accent = asked_accent if isinstance(asked_accent, str) and asked_accent in ACCENTS else options.accent
+    music_track = None
+    if "music_track" in asked:
+        key = asked["music_track"]
+        track = next((track for track in _edit_music_catalog(cfg) if track.key == key), None)
+        if track is None:
+            return await _fail(request, 400, "api.edit_music_unavailable")
+        music_track = music_spec(track, target_lufs=load_preset(preset).audio.target_lufs)
     # Слова исходного ролика: исправления прошлых версий тоже расходятся по
     # надписям (`core/edit._spread_fixes`).
     origin_words = None
@@ -1766,7 +1817,10 @@ async def job_edit(request: web.Request) -> web.Response:
             with contextlib.suppress(Exception):  # старый лист — просто без истории
                 origin_words = [Word(**w) for w in raw]
     try:
-        new, cut_on = apply_edits(edl, body.get("edits") or {}, apply_cuts=options.cut, origin=origin_words)
+        new, cut_on = apply_edits(
+            edl, body.get("edits") or {}, apply_cuts=options.cut,
+            origin=origin_words, music_track=music_track,
+        )
     except EditError as e:
         log.warning("редактор: правки ролика %s отклонены (%s): %s", job.id, e.code, e)
         return await _fail(request, 400, f"api.{e.code}")
@@ -1776,9 +1830,6 @@ async def job_edit(request: web.Request) -> web.Response:
         if item.asset_key and item.asset_key not in known and not _own_media_key(user.id, item.asset_key):
             return await _fail(request, 400, "api.edit_bad")
 
-    asked_preset, asked_accent = body.get("preset"), body.get("accent")
-    preset = asked_preset if isinstance(asked_preset, str) and asked_preset in available() else job.preset
-    accent = asked_accent if isinstance(asked_accent, str) and asked_accent in ACCENTS else options.accent
     # Цветокоррекция включается и выключается и после сборки (Кирилл 11.12.2026).
     grade = body["grade"] if isinstance(body.get("grade"), bool) else options.grade
     if not changed(edl, new) and preset == job.preset and accent == options.accent and grade == options.grade:
@@ -2472,6 +2523,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_delete("/api/uploads/{upload_id}", upload_cancel)
     app.router.add_post("/api/uploads/{upload_id}/finish", upload_finish)
     app.router.add_post("/api/music", music_check)
+    app.router.add_get("/music-preview/{key}", edit_music_preview)
     app.router.add_get("/api/jobs", jobs_list)
     app.router.add_post("/api/jobs/{job_id}/send", job_send)
     app.router.add_get("/api/jobs/{job_id}/scenes", job_scenes)

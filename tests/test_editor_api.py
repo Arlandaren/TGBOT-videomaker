@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from src.core.config import Settings
+from src.core.config import REPO_ROOT, Settings
 from src.db.models import JobStatus
 from src.webapp.auth import sign_init_data
 from tests.test_edl import base_edl
@@ -115,7 +115,8 @@ async def stand(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks, "get_queue", get_queue)
     monkeypatch.setattr(video, "watch_job", lambda *a: log.watched.append(a[3]))
 
-    cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path, tokens_per_edit=4, free_videos=False)
+    cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path, tokens_per_edit=4,
+                   free_videos=False, audio_post_enabled=True, music_dir=REPO_ROOT / "assets" / "music")
     app = create_app(bot=SimpleNamespace(me=me, send_message=send_message), cfg=cfg)  # type: ignore[arg-type]
     async with TestClient(TestServer(app)) as client:
         yield client, log
@@ -129,6 +130,47 @@ async def test_the_editor_gets_the_scenes_of_a_finished_reel(stand):
     assert [s["text"] for s in body["scenes"]] == ["w0 w1 w2", "w3 w4 w5", "w6 w7 w8"]
     assert body["cost"] == 4 and body["preset"] == "glass" and body["job"]["editable"] is True
     assert body["job"]["version"] == 1 and body["job"]["kind"] == "video"
+
+
+async def test_a_reel_without_music_can_preview_and_add_a_library_track(stand):
+    from src.core.edit import MUSIC_STEP_QUIET
+    from src.core.preset import load_preset
+    from src.pipeline.music import load_catalog, music_spec
+    from src.webapp.server import CFG_KEY
+
+    client, log = stand
+    response = await client.get(f"/api/jobs/{JOB_ID}/scenes", headers=auth())
+    data = await response.json()
+    assert data["music"] is None
+    choice = data["music_catalog"][0]
+    assert set(choice) == {"key", "title", "url"}
+    preview = await client.get(choice["url"], headers={"Range": "bytes=0-15"})
+    assert preview.status == 206 and preview.content_type.startswith("audio/")
+    assert len(await preview.read()) == 16
+
+    response = await client.post(f"/api/jobs/{JOB_ID}/edit", headers=auth(), json={
+        "edits": {"music_track": choice["key"], "music": "quiet"},
+    })
+    assert response.status == 200, await response.text()
+    track = next(track for track in load_catalog(client.app[CFG_KEY]) if track.key == choice["key"])
+    spec = music_spec(track, target_lufs=load_preset("glass").audio.target_lufs)
+    assert log.created[0]["edl"]["music"] == {
+        **spec.model_dump(), "gain_db": spec.gain_db + MUSIC_STEP_QUIET,
+    }
+    assert log.jobs[JOB_ID].edl["music"] is None
+    version = log.jobs[(await response.json())["job"]["id"]]
+    version.status = JobStatus.DONE
+    response = await client.get(f"/api/jobs/{version.id}/scenes", headers=auth())
+    assert (await response.json())["music"] == {"source": "asset", "off": False, "track": choice["key"]}
+
+
+async def test_an_unknown_track_cannot_be_played_or_added(stand):
+    client, log = stand
+    assert (await client.get("/music-preview/unknown-track")).status == 404
+    response = await client.post(f"/api/jobs/{JOB_ID}/edit", headers=auth(), json={
+        "edits": {"music_track": "../outside.m4a"},
+    })
+    assert response.status == 400 and log.created == [] and log.queued == []
 
 
 async def test_somebody_elses_reel_is_not_found(stand):

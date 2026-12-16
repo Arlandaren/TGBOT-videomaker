@@ -67,6 +67,7 @@ from src.core.edl import (
     CaptionBlock,
     CaptionWord,
     Cut,
+    Music,
     Timeline,
     Word,
     list_runs,
@@ -378,14 +379,16 @@ def _carve(cuts: list[Cut], holes: list[tuple[float, float]]) -> list[Cut]:
 
 def apply_edits(
     edl: EDL, edits: dict[str, Any], *, apply_cuts: bool, origin: list[Word] | None = None,
+    music_track: Music | None = None,
 ) -> tuple[EDL, bool]:
     """Правки → лист; любой мусор во входе — `EditError("edit_bad")`, а не 500.
 
     `origin` — слова исходного ролика (у версии): по ним видно, какие слова
     человек исправил в прошлых версиях.
+    `music_track` — проверенный сервером трек из библиотеки, до правок громкости.
     """
     try:
-        return _apply_edits(edl, edits, apply_cuts=apply_cuts, origin=origin)
+        return _apply_edits(edl, edits, apply_cuts=apply_cuts, origin=origin, music_track=music_track)
     except EditError:
         raise
     except (TypeError, ValueError, KeyError, AttributeError) as e:
@@ -433,6 +436,7 @@ def _trims(raw: Any, duration: float) -> list[tuple[float, float]]:
 
 def _apply_edits(
     edl: EDL, edits: dict[str, Any], *, apply_cuts: bool, origin: list[Word] | None = None,
+    music_track: Music | None = None,
 ) -> tuple[EDL, bool]:
     """Правки редактора → новый лист. Исходный лист не меняется.
 
@@ -590,6 +594,8 @@ def _apply_edits(
         assert new.visuals is not None
         new.visuals.scenes = [sc for n, sc in enumerate(new.visuals.scenes) if n not in gone_scenes]
 
+    if music_track is not None:
+        new.music = music_track.model_copy()
     level = edits.get("music")
     if level is not None:
         if level not in ("quiet", "loud", "off", "on"):

@@ -667,6 +667,8 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     "api.edit_bad": {"ru": "Правки не применились. Обновите редактор и попробуйте ещё раз.",
                      "en": "The edits couldn't be applied. Reopen the editor and try again."},
+    "api.edit_music_unavailable": {"ru": "Этот трек недоступен. Выберите другой.",
+                                   "en": "This track is unavailable. Choose another."},
     "api.edit_text_long": {"ru": "Текст сцены слишком длинный.", "en": "The scene text is too long."},
     "api.edit_empty": {"ru": "Так в ролике ничего не останется — оставьте хотя бы одно слово.",
                        "en": "That would leave nothing in the reel — keep at least one word."},

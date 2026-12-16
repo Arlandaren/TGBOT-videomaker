@@ -130,7 +130,9 @@ const I18N = {
     "ed.layout_hint": "Сейчас на эти секунды вместо обычного кадра — «{l}». Уберите, и здесь останется видео как снято.",
     "ed.layout_back_hint": "Оформление «{l}» убрано: здесь будет видео как снято.",
     "ed.layout_remove": "Убрать оформление", "ed.layout_keep": "Вернуть оформление", "ed.layout_gone": "оформление убрано",
-    "ed.music": "Музыка", "ed.music.quiet": "Тише", "ed.music.keep": "Как сейчас", "ed.music.loud": "Громче",
+    "ed.music.title": "Фоновая музыка", "ed.music.current": "Текущий трек", "ed.music.volume": "Громкость при сборке",
+    "ed.music.preview": "Прослушать трек", "ed.music.preview_error": "Не удалось воспроизвести трек",
+    "ed.music.quiet": "Тише", "ed.music.keep": "Как сейчас", "ed.music.default": "Обычная", "ed.music.loud": "Громче",
     "ed.music.off": "Без музыки", "ed.music.on": "Вернуть музыку",
     "ed.grade": "Цветокоррекция", "ed.grade.on": "Включена", "ed.grade.off": "Выключена",
     "ed.fix_spread": "«{a}» → «{b}»: исправится и в надписях ролика, и в других сценах",
@@ -338,7 +340,9 @@ const I18N = {
     "ed.layout_hint": "For these seconds the usual frame is replaced by “{l}”. Remove it and the video stays as filmed.",
     "ed.layout_back_hint": "“{l}” is removed: the video stays as filmed here.",
     "ed.layout_remove": "Remove the layout", "ed.layout_keep": "Bring the layout back", "ed.layout_gone": "layout removed",
-    "ed.music": "Music", "ed.music.quiet": "Quieter", "ed.music.keep": "As it is", "ed.music.loud": "Louder",
+    "ed.music.title": "Background music", "ed.music.current": "Current track", "ed.music.volume": "Volume in the finished video",
+    "ed.music.preview": "Listen to the track", "ed.music.preview_error": "Couldn't play this track",
+    "ed.music.quiet": "Quieter", "ed.music.keep": "As it is", "ed.music.default": "Default", "ed.music.loud": "Louder",
     "ed.music.off": "No music", "ed.music.on": "Bring the music back",
     "ed.grade": "Colour correction", "ed.grade.on": "On", "ed.grade.off": "Off",
     "ed.fix_spread": "“{a}” → “{b}”: fixed in the reel's labels and other scenes too",
@@ -3129,7 +3133,7 @@ function edChanges() {
   const d = editor.data;
   if (!d) return 0;
   return Object.keys(editor.edits.scenes).length + (editor.edits.title !== undefined ? 1 : 0)
-    + edTrims().length + edDropped().length + (editor.edits.music !== undefined ? 1 : 0)
+    + edTrims().length + edDropped().length + (editor.edits.music || editor.edits.music_track ? 1 : 0)
     + (editor.preset !== d.preset ? 1 : 0) + (editor.accent !== d.accent ? 1 : 0)
     + (editor.grade !== d.grade ? 1 : 0);
 }
@@ -3686,6 +3690,70 @@ function edMediaSheet(n) {
   ]);
 }
 
+function edMusicSettings(d) {
+  const tracks = d.music_catalog || [];
+  if (!tracks.length && !d.music) return [];
+
+  const current = tracks.find((track) => track.key === d.music?.track);
+  const currentLabel = d.music && !d.music.off ? current?.title || tr("ed.music.current") : tr("ed.music.off");
+  const picker = el("select", { id: "ed-music-track", class: "ed-input" }, [
+    el("option", { value: "", text: currentLabel }),
+    ...tracks.filter((track) => d.music?.off || track !== current).map((track) =>
+      el("option", { value: track.key, text: track.title })),
+  ]);
+  picker.value = editor.edits.music_track || "";
+  const player = el("audio", {
+    class: "ed-music-preview", controls: true, preload: "metadata", "aria-label": tr("ed.music.preview"),
+    onplay: () => $("#ed-video").pause(),
+  });
+  const playbackError = el("p", { class: "muted", role: "status", hidden: true, text: tr("ed.music.preview_error") });
+  player.addEventListener("error", () => { playbackError.hidden = false; });
+  const level = el("select", { id: "ed-music-volume", class: "ed-input" });
+  const volume = el("div", {}, [
+    el("label", { class: "label ed-music-label", for: "ed-music-volume", text: tr("ed.music.volume") }), level,
+  ]);
+
+  function renderTrack() {
+    const added = editor.edits.music_track;
+    const track = added ? tracks.find((t) => t.key === added) : current;
+    player.pause();
+    playbackError.hidden = true;
+    player.hidden = !track;
+    if (track) player.src = track.url;
+    else { player.removeAttribute("src"); player.load(); }
+
+    volume.hidden = !added && !d.music;
+    const muted = !added && d.music?.off;
+    const levels = muted ? ["keep", "on"] : ["quiet", "keep", "loud"];
+    if (!muted && !added) levels.push("off");
+    const keep = muted ? "off" : added ? "default" : "keep";
+    level.replaceChildren(...levels.map((value) =>
+      el("option", { value, text: tr(`ed.music.${value === "keep" ? keep : value}`) })));
+    level.value = editor.edits.music || "keep";
+  }
+
+  picker.addEventListener("change", () => {
+    edCommit(() => {
+      if (picker.value) editor.edits.music_track = picker.value;
+      else delete editor.edits.music_track;
+      delete editor.edits.music;
+    });
+    renderTrack();
+  });
+  level.addEventListener("change", () => {
+    edCommit(() => {
+      if (level.value === "keep") delete editor.edits.music;
+      else editor.edits.music = level.value;
+    });
+  });
+  renderTrack();
+  return [
+    tracks.length ? el("label", { class: "label ed-music-label", for: "ed-music-track", text: tr("ed.music.title") }) : null,
+    tracks.length ? picker : null,
+    player, playbackError, volume,
+  ].filter(Boolean);
+}
+
 function edGeneralSheet() {
   const d = editor.data;
   if (!d) return;
@@ -3700,20 +3768,7 @@ function edGeneralSheet() {
     });
     parts.push(el("div", { class: "label", text: tr("ed.title") }), input);
   }
-  // Музыка (Кирилл 11.12.2026: «музыка чуть громкая… после редактирования
-  // можно было звук потише сделать»). Шаг — от громкости этой версии.
-  if (d.music) {
-    const levels = d.music.off ? ["keep", "on"] : ["quiet", "keep", "loud", "off"];
-    const now = editor.edits.music || "keep";
-    parts.push(el("div", { class: "label", text: tr("ed.music") }));
-    parts.push(...levels.map((level) => el("button", {
-      class: `option-row${level === now ? " is-active" : ""}`, type: "button",
-      onclick: () => {
-        closeSheet();
-        edCommit(() => { if (level === "keep") delete editor.edits.music; else editor.edits.music = level; });
-      },
-    }, [el("span", { text: tr(level === "keep" && d.music.off ? "ed.music.off" : `ed.music.${level}`) }), level === now ? icon("check", 18) : null])));
-  }
+  parts.push(...edMusicSettings(d));
   parts.push(el("div", { class: "label", text: tr("ed.grade") }));
   parts.push(...[true, false].map((on) => el("button", {
     class: `option-row${on === editor.grade ? " is-active" : ""}`, type: "button",
@@ -4142,6 +4197,7 @@ function closeSheet() {
   $("#sheet").hidden = true;
   if (confirmDone) { const done = confirmDone; confirmDone = null; done(false); }
   // Содержимое убираем: плеер в закрытом листе продолжал бы играть.
+  $("#sheet-body audio")?.pause();
   $("#sheet-body").replaceChildren();
   syncBackButton();
   if (sheetReturnFocus && sheetReturnFocus.focus) sheetReturnFocus.focus();

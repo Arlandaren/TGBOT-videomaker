@@ -152,7 +152,7 @@ const I18N = {
     "ed.hint": "Правок: {n}. В ролике они появятся после кнопки «Собрать» — придёт новая версия.",
     "ed.global": "общие настройки — для всего ролика",
     "jobs.edit": "Редактировать", "jobs.version": "{t} · версия {n}",
-    "jobs.download": "Скачать файл", "jobs.download_hint": "В полном качестве — без сжатия Telegram",
+    "jobs.download": "Скачайть файл(полное качество, без сжатия)",
     "studio.more": "Ещё в студии", "cover.title": "Обложка", "cover.sub": "Для Reels из ролика", "cover.reel": "Ролик",
     "cover.random": "Случайные", "cover.all": "Все стили", "cover.less": "Свернуть", "cover.caption": "Надпись",
     "cover.who": "Кто на обложке", "cover.from_video": "Из ролика", "cover.from_photo": "Своё фото",
@@ -362,7 +362,7 @@ const I18N = {
     "ed.hint": "Edits: {n}. They appear in the reel after you tap “Build” — a new version arrives.",
     "ed.global": "general settings apply to the whole reel",
     "jobs.edit": "Edit", "jobs.version": "{t} · version {n}",
-    "jobs.download": "Download the file", "jobs.download_hint": "Full quality — not compressed by Telegram",
+    "jobs.download": "Download file (full quality, no compression)",
     "studio.more": "More in the studio", "cover.title": "Cover", "cover.sub": "For Reels, from your reel", "cover.reel": "Reel",
     "cover.random": "Shuffle", "cover.all": "All styles", "cover.less": "Show fewer", "cover.caption": "Caption",
     "cover.who": "Who's on the cover", "cover.from_video": "From the reel", "cover.from_photo": "My photo",
@@ -2526,14 +2526,18 @@ function openPlayer(j) {
       // `#t=0.1` — пока ролик не запущен, плеер показывает кадр, а не чёрный прямоугольник.
       : el("video", { class: "player", src: `${j.video_url}#t=0.1`, controls: true, playsinline: true, preload: "metadata" }),
     el("p", { class: "muted small player__meta", text: jobSub(j) }),
-    el("button", { class: "cta cta--slim", type: "button", onclick: (ev) => sendToChat(j, ev.currentTarget) }, [
-      el("span", { class: "cta__title", text: tr("jobs.send") }),
+    el("div", { class: "player__actions" }, [
+      el("button", { class: "cta cta--slim", type: "button", onclick: (ev) => sendToChat(j, ev.currentTarget) }, [
+        el("span", { class: "cta__title", text: tr("jobs.send") }),
+      ]),
+      j.editable ? el("button", {
+        class: "btn-soft", type: "button", text: tr("jobs.edit"), onclick: () => openEditor(j.id),
+      }) : null,
+      isCover(j) ? null : el("button", {
+        class: "btn-soft", type: "button", text: tr("jobs.download"), onclick: () => downloadJob(j),
+      }),
     ]),
-    isCover(j) ? null : el("button", { class: "btn-soft player__download", type: "button", onclick: () => downloadJob(j) }, [
-      el("span", { text: tr("jobs.download") }),
-    ]),
-    isCover(j) ? null : el("p", { class: "muted small player__meta", text: tr("jobs.download_hint") }),
-  ].filter(Boolean));
+  ]);
 }
 
 function renderHome() {
@@ -2650,7 +2654,7 @@ function jobRow(j) {
   if (j.editable) {
     row.append(el("button", {
       class: "round-act", type: "button", "aria-label": tr("jobs.edit"), title: tr("jobs.edit"),
-      onclick: () => { haptic(); openEditor(j.id); },
+      onclick: () => openEditor(j.id),
     }, [icon("pencil", 18)]));
   }
   if (ready) {
@@ -2934,6 +2938,7 @@ const editor = {
 };
 
 function openEditor(jobId) {
+  haptic();
   editor.jobId = jobId;
   editor.data = null;
   go("editor");

@@ -863,7 +863,11 @@ html.is-sub .topbar__logo { display: none; }
 /* Этап и полоса у ролика в работе, причина у упавшего — под строкой, во всю ширину. */
 .job-row__more { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; padding: 0 2px 4px; font-size: 13px; }
 .player { display: block; width: 100%; max-height: 62vh; aspect-ratio: 9 / 16; object-fit: contain; border-radius: 16px; background: #000; }
-.player__meta { margin: 10px 0 12px; }
+.player__meta { flex: none; margin: 10px 0 12px; }
+.player__actions { display: grid; gap: 8px; flex: none; }
+.player__actions .btn-soft {
+  min-height: 44px; padding: 10px 16px; text-align: center; line-height: 1.3; overflow-wrap: anywhere;
+}
 .bar { height: 6px; border-radius: 999px; background: var(--field); overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--grad); border-radius: inherit; transition: width 400ms ease; }
 .btn-soft { min-height: 40px; padding: 0 16px; border-radius: 12px; background: var(--field); font-weight: 600; }
@@ -1208,6 +1212,11 @@ button.history-row { min-height: 72px; }
 }
 .sheet__head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .sheet__head h3 { font-family: var(--display); font-size: 19px; }
+/* На коротком экране сначала ужимается видео, а кнопки прокручиваются только при необходимости. */
+.sheet__panel:has(video.player) { display: flex; flex-direction: column; max-height: calc(var(--app-h) * 0.8); }
+.sheet__panel:has(video.player) .sheet__head { flex: none; }
+.sheet__body:has(> video.player) { display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+video.player { min-height: 120px; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { transform: translateY(30px); opacity: 0; } }
 
@@ -1778,6 +1787,3 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
   .snow i { animation: none; top: var(--p); }
   .garland i { animation: none; }
 }
-
-/* «Скачать файл» под «Прислать в чат»: мастер в полном качестве. */
-.player__download { width: 100%; min-height: 44px; margin-top: 8px; }

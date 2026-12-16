@@ -237,7 +237,7 @@ async def build_version(
     from src.pipeline.reedit import render_edit, stage_pictures
 
     if not job.edl:
-        raise JobError("Монтажный лист не сохранился — пересобрать нечем.", "edl_missing")
+        raise JobError("Монтажный лист не сохранился, поэтому пересобрать ролик не получится.", "edl_missing")
     edl = EDL(**job.edl)
     edl.preset = job.preset
     await stage_pictures(edl, work, storage.download)
@@ -644,7 +644,7 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
     cancelled = False
     try:
         if not job.edl:
-            raise JobError("Монтажный лист не сохранился — пересобрать нечем.", "edl_missing")
+            raise JobError("Монтажный лист не сохранился, поэтому пересобрать ролик не получится.", "edl_missing")
         work.mkdir(parents=True, exist_ok=True)
         # У версии из редактора сцен исходник лежит у исходной задачи.
         origin = await source_job(job)

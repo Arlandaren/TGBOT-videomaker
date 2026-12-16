@@ -110,7 +110,7 @@ TEXTS: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------ старт и помощь
     "start.welcome": {
         "ru": (
-            "Привет! Я {brand} — превращаю видео, где вы говорите на камеру, в готовые ролики для Reels.\n\n"
+            "Привет! Я {brand}. Превращаю видео, где вы говорите на камеру, в готовые ролики для Reels.\n\n"
             "✅ Убираю паузы и «эээ»\n"
             "✅ Кадрирую видео под вертикальный формат\n"
             "✅ Добавляю субтитры и графику по смыслу\n\n"
@@ -124,7 +124,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "You'll get the finished reel in this chat. You can fine-tune it in the editor."
         ),
     },
-    "start.trial": {"ru": "🎁 Первый ролик — бесплатно.", "en": "🎁 Your first reel is free."},
+    "start.trial": {"ru": "🎁 Первый ролик бесплатно.", "en": "🎁 Your first reel is free."},
     "btn.try_free": {"ru": "🎁 Попробовать бесплатно", "en": "🎁 Try for free"},
     "btn.channel": {"ru": "Официальный канал", "en": "Official channel"},
     "start.steps": {
@@ -149,15 +149,15 @@ TEXTS: dict[str, dict[str, str]] = {
     # Условия одной строкой под приветствием (`handlers.common.offer_text`).
     # `cost` — цена ролика в токенах, `pack` — самый маленький пакет.
     "start.offer_trial_one": {
-        "ru": "🎁 Первый ролик — бесплатно. Дальше ролик — {cost}, пакеты от {pack}.",
+        "ru": "🎁 Первый ролик бесплатно. Дальше ролик стоит {cost}, пакеты от {pack}.",
         "en": "🎁 Your first reel is free. After that a reel is {cost}, packs from {pack}.",
     },
     "start.offer_trial_many": {
-        "ru": "🎁 Первые {trial} — бесплатно. Дальше ролик — {cost}, пакеты от {pack}.",
+        "ru": "🎁 Первые {trial} бесплатно. Дальше ролик стоит {cost}, пакеты от {pack}.",
         "en": "🎁 Your first {trial} are free. After that a reel is {cost}, packs from {pack}.",
     },
     "start.offer_paid": {
-        "ru": "💳 Ролик — {cost}, пакеты от {pack}.",
+        "ru": "💳 Ролик стоит {cost}, пакеты от {pack}.",
         "en": "💳 A reel is {cost}, packs from {pack}.",
     },
     # «240 токенов за 1290 ₽ (879 ⭐)»: рубли — ориентир, платят звёздами.
@@ -176,15 +176,15 @@ TEXTS: dict[str, dict[str, str]] = {
     "kb.support": {"ru": "Поддержка", "en": "Support"},
     "kb.channel": {"ru": "Наш канал", "en": "Our channel"},
     "menu.channel": {
-        "ru": "Новости, примеры роликов и советы по съёмке — в нашем канале.",
-        "en": "News, example reels and filming tips — in our channel.",
+        "ru": "В нашем канале публикуем новости, примеры роликов и советы по съёмке.",
+        "en": "Find news, example reels and filming tips in our channel.",
     },
-    "menu.channel_soon": {"ru": "Наш канал скоро появится — следите за новостями.", "en": "Our channel is coming soon."},
+    "menu.channel_soon": {"ru": "Наш канал скоро появится. Следите за новостями.", "en": "Our channel is coming soon."},
     "btn.open_channel": {"ru": "Открыть канал", "en": "Open the channel"},
     "kb.ready": {"ru": "Меню внизу 👇", "en": "Menu below 👇"},
     "menu.videos": {
-        "ru": "Ваши ролики — откройте приложение, чтобы посмотреть детали и прогресс монтажа:",
-        "en": "Your reels — open the app to see the details and editing progress:",
+        "ru": "Откройте приложение, чтобы посмотреть свои ролики, их детали и прогресс монтажа:",
+        "en": "Open the app to see your reels, their details and editing progress:",
     },
     # Слово в слово как у Brandly (просьба владельца 19.11.2026: «прям 1в1»),
     # вместе с их неизменяемыми «монтажа» и «роликов» — «1 роликов» тоже так.
@@ -194,17 +194,17 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     "menu.referral": {
         "ru": (
-            "Приглашайте друзей — получайте токены.\n"
+            "Приглашайте друзей и получайте токены.\n"
             "За каждую успешную оплату приглашённого друга получаете {percent}% "
             "от купленных им токенов на баланс.{second}\n\n"
             "Ваша ссылка:\n{link}\n\n"
             "Приглашено: {invited}\n"
             "{second_invited}"
             "Заработано: {earned}\n\n"
-            "Партнёрам — деньгами, а не токенами: нажмите «Стать партнёром»."
+            "Чтобы получать деньги вместо токенов, нажмите «Стать партнёром»."
         ),
         "en": (
-            "Invite friends — earn tokens.\n"
+            "Invite friends and earn tokens.\n"
             "For every successful payment by a friend you invited, you get {percent}% "
             "of the tokens they bought, added to your balance.{second}\n\n"
             "Your link:\n{link}\n\n"
@@ -217,7 +217,7 @@ TEXTS: dict[str, dict[str, str]] = {
     # То же для партнёра: доход деньгами, кнопки «Стать партнёром» уже нет.
     "menu.referral_partner": {
         "ru": (
-            "Вы партнёр — за приглашённых получаете деньги.\n"
+            "Вы партнёр. За приглашённых друзей вы получаете деньги.\n"
             "За каждую успешную оплату приглашённого друга вам начисляется {percent}% "
             "от суммы покупки.{second}\n\n"
             "Ваша ссылка:\n{link}\n\n"
@@ -226,7 +226,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Заработано: {earned}"
         ),
         "en": (
-            "You're a partner — you earn money for the friends you invite.\n"
+            "You're a partner. You earn money for the friends you invite.\n"
             "For every successful payment by a friend you invited, you get {percent}% "
             "of the amount paid.{second}\n\n"
             "Your link:\n{link}\n\n"
@@ -238,7 +238,7 @@ TEXTS: dict[str, dict[str, str]] = {
     # Второй круг (просьба владельца 15.12.2026) — вставка в тексты выше; при
     # выключенном втором круге её нет вовсе. Заработок с него входит в «Заработано».
     "menu.referral_second": {
-        "ru": " С оплат тех, кого пригласят ваши друзья, — ещё {percent}%.",
+        "ru": " Оплаты тех, кого пригласят ваши друзья, принесут вам ещё {percent}%.",
         "en": " Payments by people your friends invite bring you another {percent}%.",
     },
     "menu.referral_second_invited": {
@@ -252,13 +252,13 @@ TEXTS: dict[str, dict[str, str]] = {
     "menu.partner": {
         "ru": (
             "Готово, вы партнёр! Теперь за каждую оплату приглашённых вам начисляется "
-            "{percent}% от суммы — деньгами, а не токенами.{second}\n\n"
-            "Заработок — в «Реф. программе» и в приложении на вкладке «Рефералка». "
+            "{percent}% от суммы деньгами, а не токенами.{second}\n\n"
+            "Сумму заработка можно посмотреть в «Реф. программе» и на вкладке «Рефералка» в приложении. "
             "Для выплаты напишите {contact}."
         ),
         "en": (
             "Done, you're a partner! From now on every payment by the friends you invited "
-            "earns you {percent}% of the amount — in money, not tokens.{second}\n\n"
+            "earns you {percent}% of the amount in money, not tokens.{second}\n\n"
             "See your earnings under “Referrals” and in the app's “Referrals” tab. "
             "To get paid, write to {contact}."
         ),
@@ -271,7 +271,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Условия программы приглашений\n\n"
             "1. Друг открывает бота по вашей ссылке.\n"
             "2. С каждой его успешной оплаты вам на баланс приходит {percent}% "
-            "купленных им токенов, а партнёру — {percent}% от суммы оплаты деньгами.{second}\n"
+            "купленных им токенов. Если вы партнёр, вместо токенов вы получаете {percent}% от суммы оплаты деньгами.{second}\n"
             "3. Друг засчитывается, только если впервые открыл бота по вашей ссылке "
             "и ещё не приглашён кем-то другим.\n"
             "4. Пригласить самого себя нельзя.\n\n"
@@ -294,7 +294,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": (
             "Условия для партнёров\n\n"
             "1. Друг открывает бота по вашей ссылке.\n"
-            "2. С каждой его успешной оплаты вам начисляется {percent}% от суммы покупки — "
+            "2. С каждой его успешной оплаты вам начисляется {percent}% от суммы покупки "
             "деньгами, а не токенами.{second}\n"
             "3. Друг засчитывается, только если впервые открыл бота по вашей ссылке "
             "и ещё не приглашён кем-то другим.\n"
@@ -304,7 +304,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": (
             "Partner terms\n\n"
             "1. Your friend opens the bot through your link.\n"
-            "2. From each of their successful payments you earn {percent}% of the amount — "
+            "2. From each of their successful payments you earn {percent}% of the amount "
             "in money, not tokens.{second}\n"
             "3. A friend counts only if they first opened the bot through your link "
             "and weren't invited by someone else.\n"
@@ -314,7 +314,7 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     # Второй круг в «Условиях» — вставка в пункт 2; при выключенном его нет.
     "menu.ref_terms_second": {
-        "ru": " С оплат тех, кого пригласит он, — ещё {percent}%; дальше по цепочке бонус не идёт.",
+        "ru": " Оплаты тех, кого он пригласит, принесут вам ещё {percent}%. Дальше по цепочке бонус не начисляется.",
         "en": " Payments by people they invite bring you another {percent}%; it goes no further down the chain.",
     },
     "menu.referral_off": {
@@ -325,17 +325,17 @@ TEXTS: dict[str, dict[str, str]] = {
     "menu.support": {
         "ru": (
             "Чем помочь?\n\n"
-            "В FAQ — короткие ответы на частые вопросы: сколько стоит ролик и где смотреть "
+            "В FAQ собраны короткие ответы на частые вопросы: сколько стоит ролик и где смотреть "
             "цены, лимиты видео, как считаются токены и сколько хранятся готовые ролики.\n\n"
             "Если видео не проходит, монтаж завис, списались лишние токены или вопрос "
-            "не из FAQ — пишите оператору, разберёмся."
+            "не из FAQ, напишите оператору. Разберёмся."
         ),
         "en": (
             "How can we help?\n\n"
             "The FAQ has short answers to common questions: what a reel costs and where to see "
             "prices, video limits, how tokens are counted and how long finished reels are kept.\n\n"
             "If a video won't go through, an edit is stuck, extra tokens were charged or your "
-            "question isn't in the FAQ — write to an operator and we'll sort it out."
+            "question isn't in the FAQ, contact an operator and we'll sort it out."
         ),
     },
     "btn.faq": {"ru": "FAQ", "en": "FAQ"},
@@ -343,36 +343,36 @@ TEXTS: dict[str, dict[str, str]] = {
     # Кнопка смены языка под «Поддержкой» — подпись на ДРУГОМ языке.
     "btn.switch_lang": {"ru": "🇬🇧 English", "en": "🇷🇺 Русский"},
     "menu.operator": {
-        "ru": "Напишите {contact} — опишите, что случилось, и мы разберёмся.",
-        "en": "Write to {contact} — tell us what happened and we'll sort it out.",
+        "ru": "Напишите {contact} и опишите, что случилось. Мы разберёмся.",
+        "en": "Contact {contact} and tell us what happened. We'll sort it out.",
     },
     # FAQ собирается из кусков (`menu.faq_text`): цена и сроки берутся из настроек.
     "faq.title": {"ru": "Частые вопросы", "en": "FAQ"},
     "faq.cost_paid": {
-        "ru": "💰 Сколько стоит ролик?\nОдин монтаж — {cost}.{trial} Пакеты токенов и цены — "
-              "в приложении, раздел «Баланс»{pack}.",
+        "ru": "💰 Сколько стоит ролик?\nОдин монтаж стоит {cost}.{trial} Пакеты токенов и цены можно посмотреть "
+              "в разделе «Баланс» приложения{pack}.",
         "en": "💰 What does a reel cost?\nOne edit is {cost}.{trial} Token packs and prices are "
               "in the app, “Balance” section{pack}.",
     },
-    "faq.trial_one": {"ru": " Первый ролик — бесплатно.", "en": " Your first reel is free."},
-    "faq.trial_many": {"ru": " Первые {trial} — бесплатно.", "en": " Your first {trial} are free."},
+    "faq.trial_one": {"ru": " Первый ролик бесплатно.", "en": " Your first reel is free."},
+    "faq.trial_many": {"ru": " Первые {trial} бесплатно.", "en": " Your first {trial} are free."},
     "faq.pack": {"ru": ": пакеты от {pack}", "en": ": packs from {pack}"},
     "faq.limits": {
         "ru": "🎬 Какие видео подходят?\nОт {min_s} с до {max_m} мин, где вы говорите на камеру. "
-              "Горизонтальное тоже подойдёт — кадрирую в 9:16.",
+              "Горизонтальное видео тоже подойдёт. Кадрирую его в 9:16.",
         "en": "🎬 What videos work?\nFrom {min_s} s to {max_m} min of you talking on camera. "
-              "Landscape works too — I'll crop it to 9:16.",
+              "Landscape works too. I'll crop it to 9:16.",
     },
     "faq.tokens": {
-        "ru": "🪙 Как считаются токены?\nТокены списываются, когда запускается монтаж: один ролик — "
+        "ru": "🪙 Как считаются токены?\nТокены списываются при запуске монтажа. Один ролик стоит "
               "{cost}. Если монтаж не удался, токены возвращаются на баланс.",
         "en": "🪙 How are tokens counted?\nTokens are charged when an edit starts: one reel is "
               "{cost}. If an edit fails, the tokens go back to your balance.",
     },
     "faq.storage": {
-        "ru": "🗂 Сколько хранятся готовые ролики?\n{days} — потом исходники и ролики удаляются "
+        "ru": "🗂 Сколько хранятся готовые ролики?\n{days}. После этого исходники и ролики удаляются "
               "с сервера. Сам ролик остаётся у вас в чате.",
-        "en": "🗂 How long are finished reels kept?\n{days} — then the sources and reels are "
+        "en": "🗂 How long are finished reels kept?\n{days}. After that, the source videos and reels are "
               "deleted from the server. The reel itself stays in your chat.",
     },
     "faq.storage_forever": {
@@ -380,15 +380,15 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "🗂 How long are finished reels kept?\nWe don't delete them: they stay in the app and in your chat.",
     },
     "faq.more": {
-        "ru": "Не нашли ответ — нажмите «Оператор».",
+        "ru": "Не нашли ответ? Нажмите «Оператор».",
         "en": "Didn't find your answer? Tap “Operator”.",
     },
     # Контакт поддержки не задан (SUPPORT_CONTACT пуст и у владельца нет
     # @username). Покупателю — без служебных подробностей; владельцу об этом
     # пишет лог (`menu._support_contact`).
     "menu.support_unset": {
-        "ru": "Поддержка скоро ответит здесь. А пока загляните в «Мои ролики» — там статус каждого монтажа.",
-        "en": "Support will reply here soon. Meanwhile, check “My reels” — each edit's status is there.",
+        "ru": "Поддержка скоро ответит здесь. А пока проверьте статус монтажа в разделе «Мои ролики».",
+        "en": "Support will reply here soon. Meanwhile, you can check the status of each edit in “My reels”.",
     },
     "help.text": {
         "ru": (
@@ -397,11 +397,11 @@ TEXTS: dict[str, dict[str, str]] = {
             "2. Решаю, что вырезать и что выделить.\n"
             "3. Режу паузы, кадрирую 9:16, рисую субтитры.\n\n"
             "Команды:\n"
-            "/start — начало и выбор языка\n"
-            "/language — сменить язык\n"
-            "/preset — стиль субтитров\n"
-            "/stats — что уже сделано\n\n"
-            "Если ролик не получился — пришлите его ещё раз, "
+            "/start: начало и выбор языка\n"
+            "/language: сменить язык\n"
+            "/preset: стиль субтитров\n"
+            "/stats: что уже сделано\n\n"
+            "Если ролик не получился, пришлите его ещё раз, "
             "а лучше напишите, что именно не так."
         ),
         "en": (
@@ -410,11 +410,11 @@ TEXTS: dict[str, dict[str, str]] = {
             "2. I decide what to cut and what to highlight.\n"
             "3. I cut the pauses, reframe to 9:16 and draw the captions.\n\n"
             "Commands:\n"
-            "/start — welcome and language\n"
-            "/language — change language\n"
-            "/preset — caption style\n"
-            "/stats — what's been done\n\n"
-            "If a reel didn't turn out right, send it again — "
+            "/start: welcome and language\n"
+            "/language: change language\n"
+            "/preset: caption style\n"
+            "/stats: what's been done\n\n"
+            "If a reel didn't turn out right, send it again "
             "or better, tell us what went wrong."
         ),
     },
@@ -463,30 +463,30 @@ TEXTS: dict[str, dict[str, str]] = {
     "stats.cost_none": {"ru": "\nВызовов модели пока не было.", "en": "\nNo model calls yet."},
 
     "fallback.hint": {
-        "ru": "Пришлите видео, где вы говорите на камеру, — смонтирую ролик. Стиль и настройки — в приложении.",
+        "ru": "Пришлите видео, где вы говорите на камеру. Смонтирую из него ролик. Стиль и настройки можно выбрать в приложении.",
         "en": "Send me a video of you talking on camera and I'll edit it into a reel. Style and settings are in the app.",
     },
     "fallback.keyboard_removed": {
-        "ru": "Кнопки обновились — теперь всё в меню «Монтаж» и в приложении.",
-        "en": "The buttons have changed — everything is now in the “Editor” menu and the app.",
+        "ru": "Кнопки обновились. Теперь всё в меню «Монтаж» и в приложении.",
+        "en": "The buttons have changed. Everything is now in the “Editor” menu and the app.",
     },
 
     # ------------------------------------------------------------ приём видео
     "video.not_video": {"ru": "Это не видео. Пришлите видеофайл.", "en": "That's not a video. Please send a video file."},
     "video.one_in_flight": {
-        "ru": "Один ролик уже в работе. Дождитесь его — и присылайте следующий.",
+        "ru": "Один ролик уже в работе. Дождитесь готового ролика и присылайте следующий.",
         "en": "One reel is already in progress. Wait for it, then send the next one.",
     },
     "video.queue_full": {"ru": "Очередь забита. Попробуйте через несколько минут.", "en": "The queue is full. Try again in a few minutes."},
     "video.too_long": {"ru": "Видео длиннее {max_m} мин. Пришлите кусок покороче.", "en": "The video is longer than {max_m} min. Send a shorter clip."},
     "video.no_balance": {
-        "ru": "На балансе не хватает токенов на ролик ({cost}). Пополнить можно в приложении — кнопка ниже.",
-        "en": "Not enough tokens for a reel ({cost}). You can top up in the app — button below.",
+        "ru": "На балансе не хватает токенов на ролик ({cost}). Пополнить баланс можно в приложении по кнопке ниже.",
+        "en": "Not enough tokens for a reel ({cost}). Use the button below to top up in the app.",
     },
     "video.accepted": {"ru": "Ролик в очереди. Можно прислать следующий.", "en": "Video queued. You can send another one."},
     "video.accepted_app": {"ru": "Ролик из приложения в очереди.", "en": "Your video from the app is queued."},
     "video.too_big": {
-        "ru": "Файл больше {mb} МБ — такие Telegram боту не отдаёт. Загрузите видео через приложение (кнопка ниже) или пришлите его как обычное видео, со сжатием.",
+        "ru": "Файл больше {mb} МБ. Telegram не отдаёт боту такие большие файлы. Загрузите видео через приложение (кнопка ниже) или пришлите его как обычное видео, со сжатием.",
         "en": "The file is over {mb} MB, and Telegram won't hand files that big to a bot. Upload it in the app (button below) or send it as a regular, compressed video.",
     },
     "video.download_failed": {
@@ -501,8 +501,8 @@ TEXTS: dict[str, dict[str, str]] = {
     # Обложка для ролика.
     "cover.accepted": {"ru": "Рисую обложку…", "en": "Making the cover…"},
     "cover.caption": {
-        "ru": "Обложка готова ✨\nФайл в полном размере 1080×1920 — сохраните и поставьте обложкой Reels.",
-        "en": "Your cover is ready ✨\nFull-size 1080×1920 file — save it and set it as the Reels cover.",
+        "ru": "Обложка готова ✨\nСохраните файл в полном размере 1080×1920 и поставьте обложкой Reels.",
+        "en": "Your cover is ready ✨\nSave the full-size 1080×1920 file and set it as the Reels cover.",
     },
     "err.cover_failed": {
         "ru": "Не получилось сделать обложку. Токены вернулись на баланс.",
@@ -519,7 +519,7 @@ TEXTS: dict[str, dict[str, str]] = {
                              "en": "Not enough tokens for a cover."},
     "video.result_lost": {"ru": "Ролик готов, но файл потерялся. Напишите нам.", "en": "The reel is ready, but the file got lost. Please contact us."},
     "video.not_sent": {
-        "ru": "Ролик готов, но в чат не отправился. Он есть в приложении — «Мои ролики».",
+        "ru": "Ролик готов, но в чат не отправился. Он доступен в приложении в разделе «Мои ролики».",
         "en": "The reel is ready but couldn't be sent to the chat. It's in the app under “My reels”.",
     },
     "video.caption_details": {"ru": "Детали:", "en": "Details:"},
@@ -550,8 +550,8 @@ TEXTS: dict[str, dict[str, str]] = {
     "music.instagram_down": {"ru": "Сайт не ответил, попробуйте ещё раз.", "en": "The site didn't respond, try again."},
     "music.too_big": {"ru": "Звук по этой ссылке слишком большой.", "en": "The sound at this link is too large."},
     "music.unsupported": {
-        "ru": "YouTube пока не поддерживается — пришлите ссылку на рилс, TikTok или файл.",
-        "en": "YouTube isn't supported yet — send a reel, TikTok or file link.",
+        "ru": "YouTube пока не поддерживается. Пришлите ссылку на рилс, TikTok или файл.",
+        "en": "YouTube isn't supported yet. Send a reel, TikTok or file link.",
     },
     "music.not_media": {"ru": "По ссылке не аудио и не видео.", "en": "The link isn't an audio or video file."},
     "music.too_many": {
@@ -559,12 +559,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "Too many links in a row, wait a minute",
     },
     "music.dropped": {
-        "ru": "Музыка не успела подготовиться — ролик будет без неё",
-        "en": "The music wasn't ready — the video will have none",
+        "ru": "Музыка не успела подготовиться, поэтому ролик будет без неё",
+        "en": "The music wasn't ready, so the video will have no music",
     },
     "video.caption_chat_copy": {
         "ru": "В чат ролик пришёл сжатым: Telegram берёт от бота файлы до 50 МБ. "
-              "В полном качестве — в приложении: «Мои ролики» → «Скачать файл».",
+              "В полном качестве ролик доступен в приложении: «Мои ролики» → «Скачать файл».",
         "en": "The reel in the chat is compressed: Telegram takes files up to 50 MB from bots. "
               "Full quality is in the app: “My reels” → “Download the file”.",
     },
@@ -575,18 +575,18 @@ TEXTS: dict[str, dict[str, str]] = {
               "send it as a file (📎 → File) or through the app.",
     },
     "video.caption_music_lost": {
-        "ru": "Музыку из рилса подложить не удалось — ролик без неё.",
-        "en": "Couldn't add the reel's music — the video has none.",
+        "ru": "Музыку из рилса добавить не удалось, поэтому ролик без неё.",
+        "en": "We couldn't add the reel's music, so the video has no music.",
     },
     "rerender.no_edl": {"ru": "Исходный монтаж не сохранился", "en": "The original edit wasn't saved"},
     "rerender.purged": {
-        "ru": "Исходник удалён по сроку хранения — пересобрать уже нельзя. Пришлите видео заново.",
+        "ru": "Срок хранения исходника истёк. Пересобрать ролик уже нельзя. Пришлите видео заново.",
         "en": "The source was removed after the storage period, so it can't be rebuilt. Please send the video again.",
     },
-    "rerender.toast": {"ru": "Пересобираю — без повторного распознавания", "en": "Rebuilding — no need to transcribe again"},
+    "rerender.toast": {"ru": "Пересобираю без повторного распознавания", "en": "Rebuilding without transcribing again"},
     "rerender.status": {"ru": "Пересобираю в «{preset}»…", "en": "Rebuilding in “{preset}”…"},
     "rerender.busy": {
-        "ru": "Один ролик уже пересобирается. Дождитесь его — и выбирайте следующую тему.",
+        "ru": "Один ролик уже пересобирается. Дождитесь готового ролика и выбирайте следующую тему.",
         "en": "One reel is already being rebuilt. Wait for it, then pick the next theme.",
     },
 
@@ -610,23 +610,23 @@ TEXTS: dict[str, dict[str, str]] = {
     "err.source_lost": {"ru": "Исходный файл потерялся. Пришлите видео ещё раз.", "en": "The source file got lost. Please send the video again."},
     "err.edit_music_lost": {"ru": "Аудиофайл не загрузился. Добавьте его в редакторе ещё раз.",
                             "en": "The audio file couldn't be loaded. Add it again in the editor."},
-    "err.edl_missing": {"ru": "Монтажный лист не сохранился — пересобрать нечем.", "en": "The edit wasn't saved, so there's nothing to rebuild."},
-    "err.too_short": {"ru": "Видео короче {min_s} с — монтировать нечего.", "en": "The video is shorter than {min_s} s — nothing to edit."},
+    "err.edl_missing": {"ru": "Монтажный лист не сохранился, поэтому пересобрать ролик не получится.", "en": "The edit wasn't saved, so there's nothing to rebuild."},
+    "err.too_short": {"ru": "Видео короче {min_s} с не подходит для монтажа.", "en": "Videos shorter than {min_s} s are too short to edit."},
     "err.too_long": {"ru": "Видео длиннее {max_m} мин. Пришлите кусок покороче.", "en": "The video is longer than {max_m} min. Send a shorter clip."},
-    "err.no_audio": {"ru": "В видео нет звуковой дорожки — субтитры делать не из чего.", "en": "The video has no audio track, so there's nothing to caption."},
+    "err.no_audio": {"ru": "В видео нет звуковой дорожки, поэтому субтитры сделать не получится.", "en": "The video has no audio track, so there's nothing to caption."},
     "err.no_speech": {"ru": "Речь не распознана. Возможно, в ролике только музыка или шум.", "en": "No speech detected. The video may contain only music or noise."},
     "err.unsupported_language": {"ru": "Этот язык пока не поддерживается: субтитры умеем делать на языках с кириллицей и латиницей.", "en": "This language isn't supported yet: we make captions for languages written in Cyrillic or Latin script."},
     "err.edl_invalid": {"ru": "Не удалось собрать монтаж. Попробуйте прислать видео ещё раз.", "en": "Couldn't put the edit together. Please try sending the video again."},
-    "err.cut_broken": {"ru": "Нарезка оборвалась — файл повреждён. Пришлите видео ещё раз.", "en": "Cutting was interrupted and the file is damaged. Please send the video again."},
-    "err.crop_broken": {"ru": "Кадрирование оборвалось — файл повреждён. Пришлите видео ещё раз.", "en": "Reframing was interrupted and the file is damaged. Please send the video again."},
-    "err.worker_lost": {"ru": "Монтаж прервался на нашей стороне — ролик вернулся на баланс. Пришлите видео ещё раз.", "en": "The edit was interrupted on our side — the reel is back on your balance. Please send the video again."},
+    "err.cut_broken": {"ru": "Нарезка прервалась из-за повреждённого файла. Пришлите видео ещё раз.", "en": "Cutting was interrupted and the file is damaged. Please send the video again."},
+    "err.crop_broken": {"ru": "Кадрирование прервалось из-за повреждённого файла. Пришлите видео ещё раз.", "en": "Reframing was interrupted and the file is damaged. Please send the video again."},
+    "err.worker_lost": {"ru": "Монтаж прервался на нашей стороне. Токены вернулись на баланс. Пришлите видео ещё раз.", "en": "The edit was interrupted on our side. The tokens are back in your balance. Please send the video again."},
     "err.failed": {"ru": "Не получилось смонтировать этот ролик. Мы записали ошибку.", "en": "We couldn't edit this video. The error has been logged."},
 
     # ------------------------------------------------------------ оплата
     "pay.bad_payload": {"ru": "Счёт не распознан. Откройте приложение и выберите пакет заново.", "en": "Invoice not recognised. Open the app and pick a package again."},
     "pay.stars_only": {"ru": "Оплата принимается только звёздами.", "en": "Only Telegram Stars are accepted."},
     "pay.price_changed": {"ru": "Цена изменилась. Откройте приложение и выберите пакет заново.", "en": "The price has changed. Open the app and pick a package again."},
-    "pay.unrecognized": {"ru": "Оплата прошла, но пакет не распознан. Напишите нам — зачислим руками.", "en": "Payment went through but the package wasn't recognised. Contact us and we'll credit it manually."},
+    "pay.unrecognized": {"ru": "Оплата прошла, но пакет не распознан. Напишите нам, и мы зачислим токены вручную.", "en": "Payment went through but the package wasn't recognised. Contact us and we'll credit it manually."},
     "pay.credited": {"ru": "Зачислено: {tokens}. На балансе: {balance}.", "en": "Added {tokens}. Balance: {balance}."},
     "pay.invoice_title": {"ru": "{tokens}", "en": "{tokens}"},
     "pay.invoice_description": {
@@ -638,17 +638,17 @@ TEXTS: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------ приложение (ответы API)
     "api.empty_file": {"ru": "Пустой файл.", "en": "The file is empty."},
     "api.too_big": {"ru": "Файл больше {mb} МБ.", "en": "The file is larger than {mb} MB."},
-    "api.upload_not_found": {"ru": "Загрузка не найдена — начните заново.", "en": "Upload not found — please start again."},
-    "api.too_many_clips": {"ru": "В одном ролике — не больше {n} видео.", "en": "One reel takes up to {n} videos."},
+    "api.upload_not_found": {"ru": "Загрузка не найдена. Начните заново.", "en": "Upload not found. Please start again."},
+    "api.too_many_clips": {"ru": "В один ролик можно добавить не больше {n} видео.", "en": "One reel takes up to {n} videos."},
     "api.clips_with_split": {
-        "ru": "В режиме «Два видео» снизу и сверху — по одному видео.",
+        "ru": "В режиме «Два видео» добавьте по одному видео сверху и снизу.",
         "en": "In “Two videos” mode it's one video on top and one below.",
     },
     "api.clip_unreadable": {
         "ru": "Не получилось прочитать видео №{n}. Пришлите mp4 или mov.",
         "en": "Couldn't read video #{n}. Please upload an mp4 or mov.",
     },
-    "api.too_many_uploads": {"ru": "Больше {n} файлов разом загружать нельзя — дождитесь или начните заново.", "en": "You can't upload more than {n} files at once — wait for them or start over."},
+    "api.too_many_uploads": {"ru": "Нельзя загрузить больше {n} файлов за раз. Дождитесь завершения загрузки или начните заново.", "en": "You can't upload more than {n} files at once. Wait for them to upload or start over."},
     "api.no_space": {"ru": "На сервере не хватает места под этот файл. Попробуйте позже или пришлите короче.", "en": "The server is out of space for this file. Try later or send a shorter one."},
     "api.bad_offset": {"ru": "Некорректный сдвиг загрузки.", "en": "Invalid upload offset."},
     "api.chunk_too_far": {"ru": "Кусок выходит за размер файла.", "en": "The chunk goes past the end of the file."},
@@ -667,7 +667,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "This reel can't be opened in the editor.",
     },
     "api.edit_source_gone": {
-        "ru": "Исходное видео удалено с сервера по сроку хранения — собрать новую версию не из чего.",
+        "ru": "Срок хранения исходного видео истёк, и его удалили с сервера. Собрать новую версию не получится.",
         "en": "The source video was removed after the storage period, so a new version can't be built.",
     },
     "api.edit_bad": {"ru": "Правки не применились. Обновите редактор и попробуйте ещё раз.",
@@ -681,15 +681,15 @@ TEXTS: dict[str, dict[str, str]] = {
     "api.edit_music_reupload": {"ru": "Аудиофайл недоступен. Загрузите его ещё раз.",
                                 "en": "The audio file is unavailable. Upload it again."},
     "api.edit_text_long": {"ru": "Текст сцены слишком длинный.", "en": "The scene text is too long."},
-    "api.edit_empty": {"ru": "Так в ролике ничего не останется — оставьте хотя бы одно слово.",
-                       "en": "That would leave nothing in the reel — keep at least one word."},
+    "api.edit_empty": {"ru": "Так в ролике ничего не останется. Оставьте хотя бы одно слово.",
+                       "en": "That would leave nothing in the reel. Keep at least one word."},
     "api.edit_media_close": {
-        "ru": "Картинки стоят слишком близко друг к другу — уберите одну из соседних.",
-        "en": "The pictures are too close together — remove one of the neighbours.",
+        "ru": "Картинки стоят слишком близко друг к другу. Уберите одну из соседних.",
+        "en": "The pictures are too close together. Remove one of the neighbouring pictures.",
     },
     "api.edit_nothing": {"ru": "Вы ничего не поменяли.", "en": "Nothing was changed."},
-    "api.edit_trim_short": {"ru": "Вырезаемый кусок слишком короткий — нужно хотя бы 0.04 с.",
-                            "en": "The piece to cut is too short — it needs at least 0.04 s."},
+    "api.edit_trim_short": {"ru": "Вырезаемый фрагмент должен длиться хотя бы 0.04 с.",
+                            "en": "The piece you cut must be at least 0.04 s long."},
     # Ролик по описанию (`core/wish.py`): строки «понял так».
     "wish.sw.cut": {"ru": "Нарезка пауз", "en": "Cutting pauses"},
     "wish.cut.on": {"ru": "вырезаю паузы", "en": "cutting pauses"},
@@ -736,8 +736,8 @@ TEXTS: dict[str, dict[str, str]] = {
     "wish.sw.backdrop": {"ru": "Смена фона", "en": "Background change"},
     "wish.backdrop.on": {"ru": "фон меняется по смыслу", "en": "background changes to match the words"},
     "wish.backdrop.off": {"ru": "фон не меняется", "en": "background stays as filmed"},
-    "wish.preset": {"ru": "стиль субтитров — «{name}»", "en": "caption style: “{name}”"},
-    "wish.accent": {"ru": "цвет выделения — {name}", "en": "highlight colour: {name}"},
+    "wish.preset": {"ru": "стиль субтитров: «{name}»", "en": "caption style: “{name}”"},
+    "wish.accent": {"ru": "цвет выделения: {name}", "en": "highlight colour: {name}"},
     "wish.note": {"ru": "режиссёру: {text}", "en": "to the editor: {text}"},
     "wish.understood": {"ru": "Понял так: {lines}.", "en": "Got it: {lines}."},
     "wish.refused": {"ru": "Этого пока не умею: {lines}.", "en": "Can't do this yet: {lines}."},

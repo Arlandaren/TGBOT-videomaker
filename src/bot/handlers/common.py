@@ -242,7 +242,7 @@ FUNNEL_DAYS = 30
 
 
 def _share(part: int, whole: int) -> str:
-    return f"{round(100 * part / whole)}%" if whole else "—"
+    return f"{round(100 * part / whole)}%" if whole else "–"
 
 
 async def _funnel_lines(lang: str) -> list[str]:

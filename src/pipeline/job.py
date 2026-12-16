@@ -287,7 +287,7 @@ async def process_video(
 
         if info.duration < cfg.min_video_seconds:
             raise JobError(
-                f"Видео короче {cfg.min_video_seconds:.0f} с — монтировать нечего.", "too_short"
+                f"Видео короче {cfg.min_video_seconds:.0f} с не подходит для монтажа.", "too_short"
             )
         if info.duration > cfg.max_video_seconds:
             raise JobError(
@@ -296,7 +296,7 @@ async def process_video(
                 "too_long",
             )
         if not info.has_audio:
-            raise JobError("В видео нет звуковой дорожки — субтитры делать не из чего.", "no_audio")
+            raise JobError("В видео нет звуковой дорожки, поэтому субтитры сделать не получится.", "no_audio")
 
         # Тяжёлый исходник (4K) пересжимается в лёгкую рабочую копию — в фоне,
         # пока идут распознавание и режиссёр: им нужен только звук. Дальше
@@ -497,7 +497,7 @@ async def process_video(
             # Оборванный ffmpeg (упавший воркер, kill) оставляет mp4 без
             # moov-атома. Дальше он поедет в рендер и упадёт там, где причину
             # уже не видно.
-            raise JobError("Нарезка оборвалась — файл повреждён. Пришлите видео ещё раз.", "cut_broken")
+            raise JobError("Нарезка прервалась из-за повреждённого файла. Пришлите видео ещё раз.", "cut_broken")
         mark("cut", t)
 
         audio_path: str | None = None
@@ -576,7 +576,7 @@ async def process_video(
             )
         lazy_video = await asyncio.to_thread(load_lazy, staged)
         if lazy_video is None and not await asyncio.to_thread(is_playable, staged):
-            raise JobError("Кадрирование оборвалось — файл повреждён. Пришлите видео ещё раз.", "crop_broken")
+            raise JobError("Кадрирование прервалось из-за повреждённого файла. Пришлите видео ещё раз.", "crop_broken")
         mark("crop", t)
 
         # Частота готового ролика (`pipeline/fps.py`): дальше её берут замеры,
@@ -781,7 +781,7 @@ async def process_from_edl(
     else:
         shutil.copy2(footage, cut_path)
     if not is_playable(cut_path):
-        raise JobError("Нарезка оборвалась — файл повреждён.", "cut_broken")
+        raise JobError("Нарезка прервалась из-за повреждённого файла.", "cut_broken")
     mark("cut", t)
 
     # Шрифт берётся из ЛИСТА: здесь нет ни опций задачи, ни пользователя — только
@@ -841,7 +841,7 @@ async def process_from_edl(
         )
     lazy_video = load_lazy(staged)
     if lazy_video is None and not is_playable(staged):
-        raise JobError("Кадрирование оборвалось — файл повреждён.", "crop_broken")
+        raise JobError("Кадрирование прервалось из-за повреждённого файла.", "crop_broken")
     mark("crop", t)
 
     t = time.perf_counter()

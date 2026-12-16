@@ -268,7 +268,7 @@ async def test_the_chat_gets_the_copy_and_is_told_where_the_full_quality_is(tmp_
             return "ok"
 
     await mod._send_video(Bot(), 1, job(), dst, "glass", "ru", squeezed=True)
-    assert "В полном качестве — в приложении" in sent[0]["caption"]
+    assert "В полном качестве ролик доступен в приложении" in sent[0]["caption"]
 
 
 async def test_without_a_copy_the_master_goes_and_the_caption_stays_plain(tmp_path, monkeypatch):

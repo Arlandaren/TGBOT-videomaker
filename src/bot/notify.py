@@ -296,7 +296,7 @@ async def on_notify(message: Message) -> None:
         # Анонимный админ группы приходит не своим id — подсказываем.
         await message.answer(
             "Подключить уведомления может только владелец бота. "
-            "Если вы он — выключите в группе анонимность администратора и повторите."
+            "Если вы владелец, выключите в группе анонимность администратора и повторите."
         )
         return
     state = load_state()
@@ -354,7 +354,7 @@ async def on_stats(message: Message, command: CommandObject) -> None:
         text = await stats.report(command.command)
     except Exception:  # noqa: BLE001 — молчание в ответ на команду хуже ошибки
         log.exception("уведомления: /%s не посчиталась", command.command)
-        text = "⚠ Не получилось посчитать — база не ответила. Попробуйте ещё раз."
+        text = "⚠ Не получилось посчитать: база не ответила. Попробуйте ещё раз."
     await message.answer(text)
     await show_menu(message.bot, message.chat.id)
 

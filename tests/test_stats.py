@@ -110,15 +110,15 @@ def test_summary_names_all_three_and_the_money():
 
 
 def test_each_command_tells_its_own_details():
-    assert "<b>Сегодня</b> — 12 · с роликом 5 · по приглашению 2" in stats.regs_text(ROWS, NOW)
-    assert "<b>Вчера</b> — 0\n" in stats.regs_text(ROWS, NOW)
+    assert "<b>Сегодня</b>: 12 · с роликом 5 · по приглашению 2" in stats.regs_text(ROWS, NOW)
+    assert "<b>Вчера</b>: 0\n" in stats.regs_text(ROWS, NOW)
     pays = stats.pays_text(ROWS, NOW)
-    assert "<b>Сегодня</b> — 3 · платили 2 чел.\n1 498 ⭐ · 1 099 ₽ → 720 токенов" in pays
-    assert pays.rstrip().endswith("<b>Вчера</b> — 0")
+    assert "<b>Сегодня</b>: 3 · платили 2 чел.\n1 498 ⭐ · 1 099 ₽ → 720 токенов" in pays
+    assert pays.rstrip().endswith("<b>Вчера</b>: 0")
     videos = stats.videos_text(ROWS, NOW, running=1, queued=3)
     assert "Сейчас: монтируется 1, в очереди 3" in videos
-    assert "<b>Сегодня</b> — 25 · у 14 чел. · пересборок 4 · не вышло 2" in videos
-    assert "<b>Вчера</b> — 0\n" in videos
+    assert "<b>Сегодня</b>: 25 · у 14 чел. · пересборок 4 · не вышло 2" in videos
+    assert "<b>Вчера</b>: 0\n" in videos
 
 
 class Chat:

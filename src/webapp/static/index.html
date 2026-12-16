@@ -221,7 +221,7 @@
           <button class="studio-hero" type="button" data-nav="edit">
             <span class="studio-hero__text">
               <b class="studio-hero__title" data-i18n="home.new">Новый ролик</b>
-              <span class="studio-hero__sub" data-i18n="studio.new_sub">Из видео — готовый Reels</span>
+              <span class="studio-hero__sub" data-i18n="studio.new_sub">Ролик для Reels из вашего видео</span>
               <span class="pill-btn"><span data-i18n="cta.edit">Смонтировать</span><i class="pill-btn__arrow"><svg width="16" height="16"><use href="#i-arrow"/></svg></i></span>
             </span>
             <!-- Экран телефона: кадр последнего готового ролика, а пока роликов
@@ -284,7 +284,7 @@
           <!-- Шаг 1: видео и нарезка -->
           <div class="step" data-step="1">
             <h2 class="step__title" data-i18n="edit.s1_title">Загрузите видео для ролика</h2>
-            <p class="lead" id="s1-lead" data-i18n="edit.s1_lead">Можно одно или несколько — склеим их в один Reels в том порядке, который вы зададите.</p>
+            <p class="lead" id="s1-lead" data-i18n="edit.s1_lead">Выберите одно или несколько видео. Склеим их в один ролик для Reels в заданном вами порядке.</p>
 
             <div class="seg seg--wide" id="layout-seg" role="radiogroup"></div>
 
@@ -293,7 +293,7 @@
               <input type="file" id="top-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi" hidden />
               <span class="dropzone__empty">
                 <span class="orb"><svg width="26" height="26"><use href="#i-plus"/></svg></span>
-                <b data-i18n="split.top_title">Сверху — что показываем</b>
+                <b data-i18n="split.top_title">Сверху: что показываете</b>
                 <span class="muted" data-i18n="split.top_sub">без звука</span>
               </span>
               <span class="dropzone__file">
@@ -479,7 +479,7 @@
                   <div class="card wish" id="wish-card">
                     <label class="wish__label" for="wish-text" data-i18n="wish.title">Опишите ролик словами</label>
                     <textarea class="ed-area wish__area" id="wish-text" rows="3" maxlength="500" enterkeyhint="done" data-i18n-placeholder="wish.placeholder"></textarea>
-                    <p class="muted small" data-i18n="wish.hint">ИИ сам включит нужные настройки — их видно и можно поправить во вкладке «Вручную».</p>
+                    <p class="muted small" data-i18n="wish.hint">ИИ сам включит нужные настройки. Их можно посмотреть и поправить во вкладке «Вручную».</p>
                     <button class="btn-soft wish__go" id="wish-go" type="button" data-i18n="wish.go">Настроить по описанию</button>
                     <div class="wish__result" id="wish-result" hidden></div>
                   </div>
@@ -611,7 +611,7 @@
                     <span class="cta__title" id="cta-title"></span>
                     <span class="cta__sub" id="cta-sub"></span>
                   </button>
-                  <button class="link-hint link-hint--strong via-chat" type="button" id="via-chat"><svg width="16" height="16"><use href="#i-chat"/></svg><span data-i18n="chat.go">Через чат с ботом — можно свернуть</span></button>
+                  <button class="link-hint link-hint--strong via-chat" type="button" id="via-chat"><svg width="16" height="16"><use href="#i-chat"/></svg><span data-i18n="chat.go">Через чат с ботом (можно свернуть)</span></button>
                   <button class="link-quiet link-quiet--center" type="button" id="to-step1" data-i18n="edit.back_to_video">← Вернуться к видео</button>
                 </div>
               </div>
@@ -669,7 +669,7 @@
                 <button class="btn-soft ed-trim__del" type="button" id="ed-trim-del" disabled data-i18n="ed.trim_delete">Удалить</button>
                 <button class="btn-soft ed-trim__done" type="button" id="ed-trim-done" data-i18n="ed.trim_done">Готово</button>
               </div>
-              <p class="ed-trim__hint muted small" data-i18n="ed.trim_hint">Листайте ленту пальцем. «Разрезать» ставит разрез под белой чертой — разрежьте с двух сторон лишнее, нажмите на него и удалите.</p>
+              <p class="ed-trim__hint muted small" data-i18n="ed.trim_hint">Листайте ленту пальцем. Кнопка «Разрезать» делит видео под белой чертой. Отделите лишний фрагмент с двух сторон, нажмите на него и удалите.</p>
             </div>
             <div class="ed__nav">
               <button class="ed__hist" type="button" id="ed-undo" data-i18n-aria="ed.undo" disabled><svg width="20" height="20"><use href="#i-undo"/></svg></button>

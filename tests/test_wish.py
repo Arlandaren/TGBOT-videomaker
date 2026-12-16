@@ -80,7 +80,7 @@ def test_garbage_from_the_model_changes_nothing(raw):
 def test_the_summary_names_every_change_in_the_persons_language():
     got = settled(answer(switches={"music": "on", "cut": "off"}, preset="glass", accent="amber", note="Начни с цены"))
     assert summary(got, "ru") == [
-        "стиль субтитров — «Крупные субтитры»", "цвет выделения — Янтарь",
+        "стиль субтитров: «Крупные субтитры»", "цвет выделения: Янтарь",
         "паузы не вырезаю", "фоновая музыка", "режиссёру: Начни с цены",
     ]
     assert summary(got, "en")[2:4] == ["not cutting pauses", "background music"]
@@ -177,7 +177,7 @@ async def test_a_caption_under_the_video_changes_only_this_reel(monkeypatch):
     assert options.music is False and options.wish == "Начни с цены" and preset == "glass"
     assert user.settings == {"music": True} and user.preset == "spotlight", "профиль не тронут"
     assert video.wish_reply(got, "ru") == (
-        "Понял так: стиль субтитров — «Крупные субтитры», без музыки, режиссёру: Начни с цены.\n"
+        "Понял так: стиль субтитров: «Крупные субтитры», без музыки, режиссёру: Начни с цены.\n"
         "Этого пока не умею: поменять голос."
     )
 

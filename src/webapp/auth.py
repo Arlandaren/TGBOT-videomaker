@@ -57,9 +57,9 @@ def validate_init_data(
     now: float | None = None,
 ) -> WebAppUser:
     if not init_data:
-        raise AuthError("нет initData — приложение открыто не из Telegram")
+        raise AuthError("Нет initData: приложение открыто не из Telegram.")
     if not bot_token:
-        raise AuthError("у сервера нет токена бота — проверить подпись нечем")
+        raise AuthError("Сервер не может проверить подпись без токена бота.")
 
     fields = dict(parse_qsl(init_data, keep_blank_values=True, strict_parsing=False))
     received = fields.pop("hash", "")
@@ -77,7 +77,7 @@ def validate_init_data(
         raise AuthError("auth_date не число") from e
     age = (time.time() if now is None else now) - auth_date
     if auth_date <= 0 or age > max_age_s:
-        raise AuthError("initData устарела — откройте приложение заново")
+        raise AuthError("initData устарела. Откройте приложение заново.")
 
     try:
         raw = json.loads(fields.get("user", ""))

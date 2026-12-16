@@ -200,11 +200,11 @@ def regs_text(rows: list[Row], now: datetime) -> str:
     lines = [_head("🆕 <b>Регистрации</b>", now), ""]
     for row in rows:
         r = row.regs
-        line = f"<b>{row.period.label}</b> — {num(r.total)}"
+        line = f"<b>{row.period.label}</b>: {num(r.total)}"
         if r.total:
             line += f" · с роликом {num(r.with_reel)} · по приглашению {num(r.invited)}"
         lines.append(line)
-    lines += ["", "«С роликом» — из пришедших за это время уже получили хотя бы один ролик."]
+    lines += ["", "«С роликом» показывает, сколько новых пользователей уже получили хотя бы один ролик."]
     return "\n".join(lines)
 
 
@@ -212,7 +212,7 @@ def pays_text(rows: list[Row], now: datetime) -> str:
     lines = [_head("💰 <b>Оплаты</b>", now)]
     for row in rows:
         p = row.pays
-        lines += ["", f"<b>{row.period.label}</b> — {num(p.count)}"]
+        lines += ["", f"<b>{row.period.label}</b>: {num(p.count)}"]
         if p.count:
             lines[-1] += f" · платили {num(p.payers)} чел."
             lines.append(f"{money(p)} → {num(p.tokens)} токенов")
@@ -228,7 +228,7 @@ def videos_text(rows: list[Row], now: datetime, running: int, queued: int) -> st
     ]
     for row in rows:
         v = row.videos
-        line = f"<b>{row.period.label}</b> — {num(v.done)}"
+        line = f"<b>{row.period.label}</b>: {num(v.done)}"
         if v.done:
             line += f" · у {num(v.makers)} чел."
         if v.rebuilds:
@@ -236,7 +236,7 @@ def videos_text(rows: list[Row], now: datetime, running: int, queued: int) -> st
         if v.failed:
             line += f" · не вышло {num(v.failed)}"
         lines.append(line)
-    lines += ["", "Пересборки — тот же ролик заново из редактора сцен, в счёт не идут."]
+    lines += ["", "Повторная сборка того же ролика из редактора сцен не входит в число новых роликов."]
     return "\n".join(lines)
 
 

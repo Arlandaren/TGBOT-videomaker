@@ -153,7 +153,7 @@ async def render_edit(
     else:
         await asyncio.to_thread(shutil.copy2, footage, cut_path)
     if not await asyncio.to_thread(is_playable, cut_path):
-        raise JobError("Нарезка оборвалась — файл повреждён.", "cut_broken")
+        raise JobError("Нарезка прервалась из-за повреждённого файла.", "cut_broken")
     mark("cut", t)
 
     await say("Свожу звук", 0.35, "audio")
@@ -193,7 +193,7 @@ async def render_edit(
             preset=style, framing=framing, track_out=work / "track.json",
         )
     if not await asyncio.to_thread(is_playable, vertical):
-        raise JobError("Кадрирование оборвалось — файл повреждён.", "crop_broken")
+        raise JobError("Кадрирование прервалось из-за повреждённого файла.", "crop_broken")
     vertical = await asyncio.to_thread(
         to_output_fps, vertical, work / "smooth.mp4",
         info=await asyncio.to_thread(probe, vertical), work_dir=work, cfg=job_cfg,

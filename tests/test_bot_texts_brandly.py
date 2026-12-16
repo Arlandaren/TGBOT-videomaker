@@ -72,7 +72,7 @@ def test_referral_screen():
              second_invited="", earned="0 токенов")
     assert text.endswith(
         "Приглашено: 0 человек\nЗаработано: 0 токенов\n\n"
-        "Партнёрам — деньгами, а не токенами: нажмите «Стать партнёром»."
+        "Чтобы получать деньги вместо токенов, нажмите «Стать партнёром»."
     )
     assert _rows(keyboards.share_keyboard("https://t.me/x?start=1", "ru")) == [
         [("Поделиться", "primary")], [("💼 Стать партнёром", None)], [("Условия программы", None)],
@@ -100,10 +100,10 @@ def test_a_partner_sees_money_and_no_partner_button():
 def test_support_screen():
     assert t("menu.support", "ru") == (
         "Чем помочь?\n\n"
-        "В FAQ — короткие ответы на частые вопросы: сколько стоит ролик и где смотреть цены, "
+        "В FAQ собраны короткие ответы на частые вопросы: сколько стоит ролик и где смотреть цены, "
         "лимиты видео, как считаются токены и сколько хранятся готовые ролики.\n\n"
-        "Если видео не проходит, монтаж завис, списались лишние токены или вопрос не из FAQ — "
-        "пишите оператору, разберёмся."
+        "Если видео не проходит, монтаж завис, списались лишние токены или вопрос не из FAQ, "
+        "напишите оператору. Разберёмся."
     )
     kb = keyboards.support_keyboard("ru")
     assert [[b.text for b in row] for row in kb.inline_keyboard] == [
@@ -120,7 +120,7 @@ def test_faq_takes_its_numbers_from_the_settings(monkeypatch):
     monkeypatch.setattr(s, "tokens_per_video", 23)
     monkeypatch.setattr(s, "storage_retention_days", 7)
     text = menu.faq_text("ru")
-    assert "Один монтаж — 23 токена. Первый ролик — бесплатно." in text
+    assert "Один монтаж стоит 23 токена. Первый ролик бесплатно." in text
     assert "7 дней" in text
     assert f"до {s.max_video_minutes:.0f} мин" in text
 
@@ -189,7 +189,7 @@ async def test_every_inline_button_answers(monkeypatch, action):
     assert answered and msg.sent, action
     if action == "start":
         (text, markup), = msg.sent
-        assert text.endswith("🎁 Первый ролик — бесплатно.")
+        assert text.endswith("🎁 Первый ролик бесплатно.")
         assert _rows(markup) == [[("Приступить", "success")]]
         assert markup.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com"
 
@@ -307,20 +307,20 @@ async def test_the_referral_screen_tells_about_friends_of_friends(monkeypatch):
     """Просьба владельца 15.12.2026: с оплат друзей ваших друзей — ещё 10 %;
     заработок с них входит в «Заработано», а сколько их — отдельной строкой."""
     (text, _), = (await _press_referral(monkeypatch, "referral")).sent
-    assert "30% от купленных им токенов на баланс. С оплат тех, кого пригласят ваши друзья, — ещё 10%." in text
+    assert "30% от купленных им токенов на баланс. Оплаты тех, кого пригласят ваши друзья, принесут вам ещё 10%." in text
     assert "Приглашено: 2 человека\nДрузья друзей: 5 человек\nЗаработано: 6,5 токена" in text
 
     (text, _), = (await _press_referral(monkeypatch, "referral", partner=True)).sent
-    assert "30% от суммы покупки. С оплат тех, кого пригласят ваши друзья, — ещё 10%." in text
+    assert "30% от суммы покупки. Оплаты тех, кого пригласят ваши друзья, принесут вам ещё 10%." in text
     assert text.endswith("Друзья друзей: 5 человек\nЗаработано: 439,60 ₽")
 
     (text, _), = (await _press_referral(monkeypatch, "ref_terms")).sent
-    assert "С оплат тех, кого пригласит он, — ещё 10%; дальше по цепочке бонус не идёт." in text
+    assert "Оплаты тех, кого он пригласит, принесут вам ещё 10%. Дальше по цепочке бонус не начисляется." in text
     (text, _), = (await _press_referral(monkeypatch, "ref_terms", partner=True)).sent
-    assert text.startswith("Условия для партнёров") and "ещё 10%; дальше по цепочке" in text
+    assert text.startswith("Условия для партнёров") and "ещё 10%. Дальше по цепочке" in text
 
     done, _ = (await _press_referral(monkeypatch, "partner")).sent[0]
-    assert "деньгами, а не токенами. С оплат тех, кого пригласят ваши друзья, — ещё 10%." in done
+    assert "деньгами, а не токенами. Оплаты тех, кого пригласят ваши друзья, принесут вам ещё 10%." in done
 
 
 async def test_without_the_second_circle_no_text_mentions_it(monkeypatch):

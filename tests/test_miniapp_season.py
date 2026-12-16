@@ -85,7 +85,8 @@ def test_season_and_theme_controls_are_not_in_the_top_bar():
 
 def test_the_profile_has_a_switch_for_the_mode():
     assert 'id="season-row"' in HTML and 'id="season-switch"' in HTML
-    assert 'data-i18n="profile.season"' in HTML and 'data-i18n="profile.season_sub"' in HTML
+    assert 'data-i18n="profile.season"' in HTML
+    assert 'data-i18n="profile.season_sub"' not in HTML
 
 
 def test_the_profile_switch_is_hidden_out_of_season():

@@ -208,10 +208,10 @@ const I18N = {
     "invite.text": "Монтирую вертикальные ролики за пару минут: субтитры, паузы, кадр 9:16.",
     "profile.noname": "Без имени",
     "profile.language": "Язык", "profile.theme": "Тема",
-    "profile.season": "Новогодний режим", "profile.season_sub": "Снег, гирлянда и праздничные цвета",
+    "profile.season": "Новогодний режим",
     "hero.badge_ny": "С наступающим!", "hero.badge_ny_em": "Видео за 2 минуты",
     "profile.invite": "Пригласить друга", "profile.invite_sub": "{p}% с каждой оплаты — вам на баланс",
-    "profile.login": "Вход и уведомления", "profile.channel": "Официальный канал", "profile.support": "Поддержка",
+    "profile.channel": "Официальный канал", "profile.support": "Поддержка",
     "profile.offer": "Публичная оферта", "profile.privacy": "Политика конфиденциальности",
     "profile.hint_admin": "Вы в списке владельцев: монтаж без списаний. Чтобы проверить оплату как обычный пользователь, уберите свой id из ADMIN_IDS.",
     "blocker.title": "Откройте из Telegram", "blocker.text": "Приложение работает внутри бота: нажмите кнопку «Приложение» в чате.",
@@ -418,10 +418,10 @@ const I18N = {
     "invite.text": "I turn talking-head videos into vertical reels in a couple of minutes: captions, pauses cut, 9:16 frame.",
     "profile.noname": "No name",
     "profile.language": "Language", "profile.theme": "Theme",
-    "profile.season": "New Year mode", "profile.season_sub": "Snow, lights and festive colours",
+    "profile.season": "New Year mode",
     "hero.badge_ny": "Happy holidays!", "hero.badge_ny_em": "A video in 2 minutes",
     "profile.invite": "Invite a friend", "profile.invite_sub": "{p}% of every payment — to your balance",
-    "profile.login": "Sign-in and notifications", "profile.channel": "Official channel", "profile.support": "Support",
+    "profile.channel": "Official channel", "profile.support": "Support",
     "profile.offer": "Public offer", "profile.privacy": "Privacy policy",
     "profile.hint_admin": "You're on the owners list: editing is free. To test payments as a regular user, remove your id from ADMIN_IDS.",
     "blocker.title": "Open from Telegram", "blocker.text": "This app runs inside the bot: tap the “App” button in the chat.",
@@ -4799,7 +4799,6 @@ async function main() {
   $("#bell").addEventListener("click", openNotifications);
   const botChat = () => `https://t.me/${state.boot.bot_username}`;
   const links = () => state.boot.links || {};
-  $("#open-chat").addEventListener("click", () => { haptic(); openTelegram(botChat()); });
   $("#open-channel").addEventListener("click", () => { haptic(); openLink(links().channel); });
   // Без контакта поддержки пишут самому боту: там есть кнопка «Поддержка».
   $("#open-support").addEventListener("click", () => { haptic(); openLink(links().support || botChat()); });

@@ -130,6 +130,76 @@ async def test_two_uploads_at_once_cannot_overdraw_the_balance(user):
 # -------------------------------------------------------------------- возврат
 
 
+async def test_concurrent_submissions_keep_the_shared_queue_limit(user):
+    first = await repo.create_job(1001, **job_args(queue_limit=2))
+    assert await repo.mark_running(first.id)
+
+    results = await asyncio.gather(
+        repo.create_job(1001, **job_args(queue_limit=2)),
+        repo.create_job(1001, **job_args(queue_limit=2)),
+        return_exceptions=True,
+    )
+
+    assert [type(result) for result in results if isinstance(result, Exception)] == [repo.QueueFull]
+    assert await repo.active_jobs_count(1001) == 2
+    assert await balance_of() == COST
+
+
+@pytest.mark.parametrize("worker_started", [False, True])
+async def test_uncertain_queue_write_refunds_only_if_the_worker_did_not_start(user, monkeypatch, worker_started):
+    from src.worker import submission, tasks
+
+    job = await repo.create_job(1001, **job_args())
+
+    class Queue:
+        async def enqueue_job(self, *args, **kwargs):
+            if worker_started:
+                assert await repo.mark_running(job.id)
+            raise TimeoutError("Redis did not confirm enqueue")
+
+        async def close(self):
+            pass
+
+    async def get_queue(*args):
+        return Queue()
+
+    monkeypatch.setattr(tasks, "get_queue", get_queue)
+    if worker_started:
+        await submission.enqueue_processing(job.id)
+        assert (await repo.get_job(job.id)).status == JobStatus.RUNNING
+        assert await balance_of() == 2 * COST
+    else:
+        with pytest.raises(submission.SubmissionError, match="queue"):
+            await submission.enqueue_processing(job.id)
+        failed = await repo.get_job(job.id)
+        assert failed.status == JobStatus.FAILED and not failed.charged
+        assert await balance_of() == 3 * COST
+        assert not await repo.mark_running(job.id)
+        assert not await repo.refund_job(job.id)
+
+
+async def test_a_queue_close_failure_does_not_refund_a_submitted_job(user, monkeypatch):
+    from src.worker import submission, tasks
+
+    job = await repo.create_job(1001, **job_args())
+
+    class Queue:
+        async def enqueue_job(self, name, job_id, **options):
+            assert name == "process_job" and job_id == options["_job_id"] == str(job.id)
+
+        async def close(self):
+            raise OSError("closing Redis failed")
+
+    async def get_queue(*args):
+        return Queue()
+
+    monkeypatch.setattr(tasks, "get_queue", get_queue)
+    await submission.enqueue_processing(job.id)
+    queued = await repo.get_job(job.id)
+    assert queued.status == JobStatus.QUEUED and queued.charged
+    assert await balance_of() == 2 * COST
+
+
 async def test_a_refund_happens_exactly_once(user):
     """Возврат зовут и падение прогона, и сторож зависших задач — иногда оба."""
     job = await repo.create_job(1001, **job_args())

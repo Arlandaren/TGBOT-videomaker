@@ -65,18 +65,24 @@ def test_clips_of_different_shapes_join_into_one_playable_video(tmp_path):
     assert info.duration == pytest.approx(3.5, abs=0.25)
 
 
-async def test_the_worker_joins_parts_once_and_leaves_one_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_the_worker_joins_parts_once_and_leaves_one_source(tmp_path, monkeypatch, legacy):
     """Склейка ложится на место исходника, счётчик кусков обнуляется, куски
     удаляются: перерендер и повтор задачи видят обычный ролик из одного файла."""
     from src.worker import tasks
 
-    job = SimpleNamespace(id="job-1", source_key="sources/job-1/source.mp4", source_parts=2)
+    prefix = "sources/2026/01/01/job-1"
+    job = SimpleNamespace(id="job-1", source_key=f"{prefix}/source.mp4", source_parts=2)
+    dated_keys = [f"{prefix}/part{i}.mp4" for i in (1, 2)]
+    stored_keys = [tasks.part_key(job.id, i) for i in (1, 2)] if legacy else dated_keys
     src = tmp_path / "source.mp4"
     src.write_bytes(b"first")
     calls: dict[str, list] = {"download": [], "upload": [], "delete": [], "update": [], "join": []}
 
     async def download(key, dst):
         calls["download"].append(key)
+        if key not in stored_keys:
+            raise FileNotFoundError(key)
         Path(dst).write_bytes(key.encode())
 
     async def upload(path, key, **_):
@@ -103,9 +109,10 @@ async def test_the_worker_joins_parts_once_and_leaves_one_source(tmp_path, monke
 
     assert got == src and src.read_bytes() == b"joined"
     assert calls["join"] == [["source.mp4", "part1.mp4", "part2.mp4"]], "порядок кусков — порядок выбора"
-    assert calls["upload"] == [(b"joined", "sources/job-1/source.mp4")]
+    assert calls["upload"] == [(b"joined", job.source_key)]
     assert calls["update"] == [{"source_parts": 0}]
-    assert calls["delete"] == [tasks.part_key("job-1", 1), tasks.part_key("job-1", 2)]
+    assert calls["download"][0] == dated_keys[0]
+    assert calls["delete"] == stored_keys
     assert not list(tmp_path.glob("part*.mp4")), "куски не должны оставаться в рабочей папке"
 
     # Обычный ролик: ни скачиваний, ни склейки.

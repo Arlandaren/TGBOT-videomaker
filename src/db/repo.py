@@ -202,6 +202,14 @@ class InsufficientBalance(Exception):
     """На балансе нет ни одного ролика — задачу не создаём."""
 
 
+class QueueFull(Exception):
+    """Все места в очереди заняты — задачу не создаём и ничего не списываем."""
+
+
+# Общий для всех входов ключ транзакционного замка PostgreSQL (REEL).
+_JOB_CAPACITY_LOCK = 0x5245454C
+
+
 async def create_job(
     user_id: int,
     *,
@@ -219,6 +227,7 @@ async def create_job(
     edl: dict[str, Any] | None = None,
     source_duration: float | None = None,
     music_key: str | None = None,
+    queue_limit: int | None = None,
 ) -> Job:
     """Создаёт задачу. С `charge=True` — списывает ролик в ТОЙ ЖЕ транзакции.
 
@@ -233,6 +242,11 @@ async def create_job(
     """
     cost = (default_settings.tokens_per_video if cost is None else max(0, cost)) if charge else 0
     async with session() as s:
+        if queue_limit is not None:
+            # Две одновременные отправки не должны занять одно и то же место.
+            await s.execute(select(func.pg_advisory_xact_lock(_JOB_CAPACITY_LOCK, 1)))
+            if await _active_jobs_count(s) >= queue_limit:
+                raise QueueFull
         if version is None:
             # Номер версии считается в ТОЙ ЖЕ транзакции, что и вставка, под
             # замком строки исходной задачи: два «Собрать» разом (двойной тап,
@@ -333,7 +347,8 @@ async def mark_failed(job_id: uuid.UUID | str, error: str, *, code: str = "faile
 
 
 async def fail_if_still(
-    job_id: uuid.UUID | str, error: str, *, code: str = "failed", expect: JobStatus
+    job_id: uuid.UUID | str, error: str, *, code: str = "failed", expect: JobStatus,
+    refund: bool = False,
 ) -> bool:
     """Помечает задачу упавшей, но только если её статус всё ещё `expect`.
 
@@ -344,7 +359,7 @@ async def fail_if_still(
 
     Обратную сторону гонки (сторож успел раньше воркера) закрывает
     `finish_if_running`: итог пишется с тем же условием, так что из двоих
-    успевает ровно один.
+    успевает ровно один. При `refund=True` статус и возврат пишутся вместе.
     """
     async with session() as s:
         got = (
@@ -360,7 +375,11 @@ async def fail_if_still(
                 .returning(Job.id)
             )
         ).scalar_one_or_none()
-        return got is not None
+        if got is None:
+            return False
+        if refund:
+            await _refund_job(s, got)
+        return True
 
 
 async def finish_if_running(job_id: uuid.UUID | str, **values: Any) -> bool:
@@ -414,14 +433,16 @@ async def mark_done(job_id: uuid.UUID | str, **values: Any) -> None:
     )
 
 
+async def _active_jobs_count(s: AsyncSession, user_id: int | None = None) -> int:
+    q = select(func.count(Job.id)).where(Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]))
+    if user_id is not None:
+        q = q.where(Job.user_id == user_id)
+    return int((await s.execute(q)).scalar_one())
+
+
 async def active_jobs_count(user_id: int | None = None) -> int:
     async with session() as s:
-        q = select(func.count(Job.id)).where(
-            Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])
-        )
-        if user_id is not None:
-            q = q.where(Job.user_id == user_id)
-        return int((await s.execute(q)).scalar_one())
+        return await _active_jobs_count(s, user_id)
 
 
 async def jobs_in_flight() -> list[Job]:
@@ -489,19 +510,23 @@ async def refund_job(job_id: uuid.UUID | str) -> bool:
     упал и задачу разбирают снова) находит `charged = false` и ничего не делает.
     """
     async with session() as s:
-        row = (
-            await s.execute(
-                update(Job)
-                .where(Job.id == uuid.UUID(str(job_id)), Job.charged.is_(True))
-                .values(charged=False)
-                .returning(Job.user_id, Job.cost)
-            )
-        ).one_or_none()
-        if row is None:
-            return False
-        owner, cost = row
-        await s.execute(update(User).where(User.id == owner).values(balance=User.balance + cost))
-        return True
+        return await _refund_job(s, job_id)
+
+
+async def _refund_job(s: AsyncSession, job_id: uuid.UUID | str) -> bool:
+    row = (
+        await s.execute(
+            update(Job)
+            .where(Job.id == uuid.UUID(str(job_id)), Job.charged.is_(True))
+            .values(charged=False)
+            .returning(Job.user_id, Job.cost)
+        )
+    ).one_or_none()
+    if row is None:
+        return False
+    owner, cost = row
+    await s.execute(update(User).where(User.id == owner).values(balance=User.balance + cost))
+    return True
 
 
 async def credit_payment(

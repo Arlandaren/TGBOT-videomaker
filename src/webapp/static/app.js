@@ -214,7 +214,7 @@ const I18N = {
     "profile.channel": "Официальный канал", "profile.support": "Поддержка",
     "profile.offer": "Публичная оферта", "profile.privacy": "Политика конфиденциальности",
     "profile.hint_admin": "Вы в списке владельцев: монтаж без списаний. Чтобы проверить оплату как обычный пользователь, уберите свой id из ADMIN_IDS.",
-    "blocker.title": "Откройте из Telegram", "blocker.text": "Приложение работает внутри бота: нажмите кнопку «Приложение» в чате.",
+    "blocker.title": "Откройте из Telegram", "blocker.text": "Приложение работает внутри бота: нажмите кнопку «Открыть» в чате.",
     "blocker.failed": "Не получилось открыть",
   },
   en: {
@@ -424,7 +424,7 @@ const I18N = {
     "profile.channel": "Official channel", "profile.support": "Support",
     "profile.offer": "Public offer", "profile.privacy": "Privacy policy",
     "profile.hint_admin": "You're on the owners list: editing is free. To test payments as a regular user, remove your id from ADMIN_IDS.",
-    "blocker.title": "Open from Telegram", "blocker.text": "This app runs inside the bot: tap the “App” button in the chat.",
+    "blocker.title": "Open from Telegram", "blocker.text": "This app runs inside the bot: tap the “Open” button in the chat.",
     "blocker.failed": "Couldn't open the app",
   },
 };

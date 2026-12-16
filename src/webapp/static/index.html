@@ -102,7 +102,7 @@
       <!-- Новогодний режим (декабрь — январь, по переключателю): снег и гирлянда.
            Пустые, пока режим выключен; наполняет app.js (`applySeason`). -->
       <div class="snow" id="snow" aria-hidden="true"></div>
-      <!-- Шапка в двух видах. На вкладках — логотип, тема, уведомления и баланс.
+      <!-- Шапка в двух видах. На вкладках — логотип, уведомления и баланс.
            На вложенных экранах (монтаж, тарифы) — «назад», название и баланс. -->
       <header class="topbar">
         <div class="logo topbar__logo" data-brand>…</div>
@@ -112,13 +112,6 @@
           <span class="topbar__step" id="page-step" hidden></span>
         </div>
         <span class="topbar__gap"></span>
-        <button class="icon-btn icon-btn--top" type="button" data-season-toggle data-root-only data-i18n-aria="season" aria-pressed="false" hidden>
-          <svg width="20" height="20"><use href="#i-snow"/></svg>
-        </button>
-        <button class="icon-btn icon-btn--top" type="button" data-theme-toggle data-root-only data-i18n-aria="theme">
-          <svg width="20" height="20" class="i-sun"><use href="#i-sun"/></svg>
-          <svg width="20" height="20" class="i-moon"><use href="#i-moon"/></svg>
-        </button>
         <button class="icon-btn icon-btn--top" type="button" id="bell" data-root-only data-i18n-aria="notif.title">
           <svg width="20" height="20"><use href="#i-bell"/></svg>
           <i class="bell-dot" id="bell-dot" hidden></i>

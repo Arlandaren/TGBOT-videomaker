@@ -1,8 +1,8 @@
 """Новогодний режим Mini App: снег, гирлянда и праздничные цвета по переключателю.
 
 Режим — украшение поверх обычной темы (тёмной или светлой), а не третья тема:
-он включается кнопкой-снежинкой в шапке или строкой в профиле, помнится на
-устройстве и предлагается только в сезон (декабрь и январь по часам телефона).
+он включается в профиле, помнится на устройстве и предлагается только в сезон
+(декабрь и январь по часам телефона).
 По умолчанию выключен. Снег и гирлянда — на всех экранах, монтаж, редактор
 сцен и обложка тоже (просьба владельца 09.12.2026: «на всех страницах»).
 """
@@ -77,15 +77,10 @@ def test_the_choice_is_remembered_on_the_device():
 # ------------------------------------------------------------------ переключатели
 
 
-def test_the_toggle_sits_in_the_top_bar_next_to_the_theme_button():
-    toggle = re.search(r"<button[^>]*data-season-toggle[^>]*>", HTML)
-    assert toggle, "в шапке есть кнопка-снежинка"
-    tag = toggle.group(0)
-    assert "data-root-only" in tag, "как и тема — только на вкладках"
-    assert 'data-i18n-aria="season"' in tag
-    assert "hidden" in tag, "вне сезона кнопки нет; показывает её JS"
+def test_season_and_theme_controls_are_not_in_the_top_bar():
     topbar = HTML[HTML.index('<header class="topbar">'):HTML.index("</header>")]
-    assert topbar.index("data-season-toggle") < topbar.index("data-theme-toggle")
+    assert "data-season-toggle" not in topbar
+    assert "data-theme-toggle" not in topbar
 
 
 def test_the_profile_has_a_switch_for_the_mode():
@@ -93,15 +88,15 @@ def test_the_profile_has_a_switch_for_the_mode():
     assert 'data-i18n="profile.season"' in HTML and 'data-i18n="profile.season_sub"' in HTML
 
 
-def test_root_only_buttons_do_not_show_the_toggle_out_of_season():
-    """renderHeader открывает [data-root-only] на вкладках — снежинку только в сезон."""
-    header = body_of("renderHeader")
-    assert "data-season-toggle" in header or "seasonAvailable" in header
+def test_the_profile_switch_is_hidden_out_of_season():
+    init = body_of("initSeason")
+    assert "const available = inSeason()" in init
+    assert "row.hidden = !available" in init
 
 
-def test_both_switches_say_whether_the_mode_is_on():
+def test_the_profile_switch_reflects_whether_the_mode_is_on():
     apply = body_of("applySeason")
-    assert "aria-pressed" in apply and "#season-switch" in apply
+    assert "#season-switch" in apply and "sw.checked = on" in apply
     assert "dataset.season" in apply
 
 
@@ -161,16 +156,3 @@ def test_the_decoration_exists_only_in_the_mode():
     assert ':root[data-season="ny"] .ny-hide' in CSS
     # Светлая тема тоже празднична: свои токены поверх светлых.
     assert ':root[data-season="ny"][data-theme="light"]' in CSS
-
-
-def test_the_top_bar_still_fits_with_the_extra_button():
-    """Четыре кнопки и баланс не влезали в шапку на 390 px: баланс уезжал за край.
-
-    В сезон шапка на телефоне компактнее, а где не влезает и так — снежинка
-    уходит из шапки (переключатель остаётся в профиле)."""
-    assert 'classList.toggle("has-season"' in body_of("initSeason")
-    compact = re.search(r"@media \(max-width: 4\d\d\.98px\)\s*\{\s*html\.has-season[^@]*", CSS)
-    assert compact and ".icon-btn--top" in compact.group(0) and ".logo" in compact.group(0)
-    fit = body_of("fitSeasonToggle")
-    assert "scrollWidth" in fit and "clientWidth" in fit
-    assert "fitSeasonToggle()" in body_of("renderHeader")

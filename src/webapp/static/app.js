@@ -8,7 +8,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 // Тексты интерфейса. Язык приходит с сервера (`user.lang`) и меняется в шапке и в профиле.
 const I18N = {
   ru: {
-    theme: "Сменить тему", season: "Новогодний режим", back: "Назад", forward: "Вперёд", close: "Закрыть",
+    theme: "Сменить тему", back: "Назад", forward: "Вперёд", close: "Закрыть",
     "nav.home": "Главная", "nav.invite": "Рефералка", "nav.studio": "Студия", "nav.edit": "Монтаж", "nav.videos": "Результаты",
     "nav.tariffs": "Тарифы", "nav.profile": "Профиль", "nav.collapse": "Свернуть панель",
     "title.invite": "Приглашайте друзей", "step": "Шаг {n} из 2",
@@ -218,7 +218,7 @@ const I18N = {
     "blocker.failed": "Не получилось открыть",
   },
   en: {
-    theme: "Toggle theme", season: "New Year mode", back: "Back", forward: "Forward", close: "Close",
+    theme: "Toggle theme", back: "Back", forward: "Forward", close: "Close",
     "nav.home": "Home", "nav.invite": "Referrals", "nav.studio": "Studio", "nav.edit": "Editor", "nav.videos": "Results",
     "nav.tariffs": "Pricing", "nav.profile": "Profile", "nav.collapse": "Collapse sidebar",
     "title.invite": "Invite friends", "step": "Step {n} of 2",
@@ -730,9 +730,6 @@ function snowflakes(count, random) {
 function garlandBulbs(width) {
   return Math.max(4, Math.round(width / 44));
 }
-function seasonAvailable() {
-  return inSeason();
-}
 function fillSnow() {
   const box = $("#snow");
   if (!box || box.childElementCount) return;
@@ -762,7 +759,6 @@ function applySeason(on) {
   if (on) root.dataset.season = "ny";
   else delete root.dataset.season;
   if (on) { fillSnow(); fillGarland(); }
-  for (const btn of $$("[data-season-toggle]")) btn.setAttribute("aria-pressed", on ? "true" : "false");
   const sw = $("#season-switch");
   if (sw) sw.checked = on;
   paintTelegram();
@@ -773,32 +769,18 @@ function setSeason(on) {
   haptic();
 }
 function initSeason() {
-  const available = seasonAvailable();
-  // В сезон в шапке на кнопку больше: на телефоне она поджимается (app.css).
-  document.documentElement.classList.toggle("has-season", available);
+  const available = inSeason();
   const row = $("#season-row");
   if (row) row.hidden = !available;
   if (!available) return;
   let saved = null;
   try { saved = localStorage.getItem(SEASON_KEY); } catch (_) { /* приватный режим */ }
   applySeason(seasonWanted(saved));
-  for (const btn of $$("[data-season-toggle]")) {
-    btn.addEventListener("click", () => setSeason(!document.documentElement.dataset.season));
-  }
   const sw = $("#season-switch");
   if (sw) sw.addEventListener("change", () => setSeason(sw.checked));
   window.addEventListener("resize", () => {
     if (document.documentElement.dataset.season) fillGarland();
-    fitSeasonToggle();
   });
-}
-// Шапка не листается вбок: где снежинка не влезает рядом с балансом (самые
-// узкие телефоны, длинное имя бота), она уходит — переключатель есть в профиле.
-function fitSeasonToggle() {
-  const bar = $(".topbar");
-  const btn = bar && bar.querySelector("[data-season-toggle]");
-  if (!btn || btn.hidden) return;
-  if (bar.scrollWidth > bar.clientWidth) btn.hidden = true;
 }
 
 // ------------------------------------------------------------------ превью субтитров
@@ -4577,7 +4559,7 @@ const TITLES = { home: "nav.home", invite: "title.invite", studio: "nav.studio",
 const isRoot = () => ROOT_SCREENS.includes(state.screen);
 
 function renderHeader() {
-  // Вкладка: логотип, тема, уведомления, баланс. Вложенный экран: «назад»,
+  // Вкладка: логотип, уведомления, баланс. Вложенный экран: «назад»,
   // название (у монтажа ещё шаг) и баланс.
   const root = isRoot();
   document.documentElement.classList.toggle("is-sub", !root);
@@ -4588,9 +4570,6 @@ function renderHeader() {
   $("#ed-build").hidden = !editing;
   $("#topbar-title").hidden = root;
   for (const n of $$("[data-root-only]")) n.hidden = !root;
-  // Снежинка в шапке — только в сезон, как и строка в профиле.
-  for (const n of $$("[data-season-toggle]")) n.hidden = !root || !seasonAvailable();
-  fitSeasonToggle();
   $("#page-title").textContent = tr(TITLES[state.screen] || "nav.home");
   const step = $("#page-step");
   step.hidden = state.screen !== "edit";

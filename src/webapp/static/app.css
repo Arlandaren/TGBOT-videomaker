@@ -1661,17 +1661,6 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
   --ny-wire: #8a9ab3;
 }
 
-/* ---- шапка в сезон: на кнопку-снежинку больше, на телефоне она поджимается */
-@media (max-width: 459.98px) {
-  html.has-season .topbar { gap: 6px; padding: 0 14px; }
-  html.has-season .topbar .logo { font-size: 24px; }
-  html.has-season .icon-btn--top { width: 36px; height: 36px; }
-  html.has-season .balance-pill { height: 38px; padding: 0 12px 0 10px; font-size: 15px; gap: 5px; }
-}
-@media (max-width: 380px) {
-  html.has-season .topbar .logo { font-size: 21px; }
-}
-
 /* ---- снег: поверх экранов, под шапкой (6) и нижней панелью (10), сквозной для пальца */
 .snow { display: none; position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
 :root[data-season="ny"] .snow { display: block; }
@@ -1766,12 +1755,10 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
   50% { box-shadow: 0 10px 34px rgb(214 40 52 / 62%), 0 0 0 6px rgb(245 196 81 / 14%), inset 0 2px 0 rgb(255 255 255 / 25%); }
 }
 
-/* ---- мелочи: плашка героя, снежинка в шапке, подарок у баланса, ёлка в телефоне */
+/* ---- мелочи: плашка героя, снежинка в профиле, подарок у баланса, ёлка в телефоне */
 :root[data-season="ny"] .hero__badge--ny { background: rgb(245 196 81 / 16%); }
 :root[data-season="ny"] .hero__badge--ny svg,
 :root[data-season="ny"] .hero__badge--ny b { color: var(--ny-gold); }
-[data-season-toggle][aria-pressed="true"] { color: var(--ny-ice); }
-[data-season-toggle]:active svg { transform: rotate(60deg) scale(0.86); }
 .tile--season { color: var(--ny-ice, var(--muted)); }
 .balance-box__label { display: inline-flex; align-items: center; gap: 6px; }
 .balance-box__gift { display: inline-flex; color: var(--ny-gold); }

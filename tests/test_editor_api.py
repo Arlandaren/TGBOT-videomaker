@@ -605,7 +605,7 @@ async def test_a_description_becomes_settings_the_app_can_show(stand, wish_model
     assert got["options"]["music"] is True and got["options"]["broll"] is False
     assert got["preset"] == "glass" and got["accent"] == "amber" and got["wish"] == "Начни с цены"
     assert got["options"]["wish"] == "Начни с цены"
-    assert got["summary"][0] == "стиль субтитров — «Крупные субтитры»" and "без картинок" in got["summary"]
+    assert got["summary"][0] == "стиль субтитров: «Крупные субтитры»" and "без картинок" in got["summary"]
     assert got["unsupported"] == ["поменять голос"]
     text, kw = wish_model.calls[0]
     assert text == "без картинок, с музыкой, жёлтый текст" and kw["preset"] == "spotlight"

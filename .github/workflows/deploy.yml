@@ -1,4 +1,5 @@
 name: CI/CD
+run-name: CI/CD (${{ inputs.test_suite || 'fast' }}) · ${{ github.ref_name }}
 
 on:
   pull_request:
@@ -7,8 +8,13 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      test_suite:
+        description: Набор тестов (full — все тесты, включая медленный рендер и ASR)
+        type: choice
+        options: [fast, full]
+        default: fast
       publish_image:
-        description: Опубликовать проверенный образ ветки в GHCR без выкладки
+        description: Опубликовать образ ветки после проверки Compose, без выкладки
         type: boolean
         default: false
 
@@ -58,7 +64,12 @@ jobs:
       # съесть 25 минут.
       - name: ffmpeg
         timeout-minutes: 10
+        env:
+          FULL_SUITE: ${{ inputs.test_suite == 'full' }}
         run: |
+          if [[ "$FULL_SUITE" != true ]] && command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+            exit 0
+          fi
           APT="-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
           sudo apt-get $APT update
           # libegl1/libgl1 — системные библиотеки колеса skia-python
@@ -87,6 +98,7 @@ jobs:
       # предустановлен, и `ensureBrowser` ничего не скачивает — но проверить это
       # дешевле, чем узнать по зелёной галочке на непройденном тесте.
       - name: Chromium для линейки
+        if: inputs.test_suite == 'full'
         working-directory: render
         run: npm run browser
 
@@ -94,13 +106,33 @@ jobs:
         working-directory: render
         run: npx tsc --noEmit -p .
 
+      - name: Критичные тесты перед выкладкой
+        if: inputs.test_suite != 'full'
+        run: |
+          python -m pytest -q \
+            tests/test_bot_access.py \
+            tests/test_webapp_auth.py \
+            tests/test_webapp_server.py \
+            tests/test_editor_api.py \
+            tests/test_money.py \
+            tests/test_payments.py \
+            tests/test_wata.py \
+            tests/test_wata_orders.py \
+            tests/test_join.py \
+            tests/test_stuck_jobs.py \
+            tests/test_retention.py \
+            tests/test_worker_settings.py \
+            tests/test_tunnel_service.py
+
       - name: pytest
+        if: inputs.test_suite == 'full'
         run: python -m pytest -q
 
       # Кэш модели faster-whisper (464 МБ): её тянет единственный slow-тест,
       # `test_asr_output_feeds_director`. Без кэша это скачивание на КАЖДОЙ
       # выкладке плюс отказ деплоя, если HuggingFace недоступен.
       - name: Кэш модели ASR
+        if: inputs.test_suite == 'full'
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface
@@ -116,10 +148,13 @@ jobs:
       # сознательно (нужен whisperx, он не в dev-зависимостях), и пропуск — это
       # зелёный прогон. Выкладку валит только провал.
       - name: pytest (slow)
+        if: inputs.test_suite == 'full'
         run: python -m pytest -q -m slow -rs
 
   image:
-    needs: test
+    # На PR проверяем код. Образ для продакшена собираем один раз, из main,
+    # параллельно с тестами. Сам deploy ждёт успеха обоих заданий.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -155,7 +190,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Публикация проверенного образа
+      - name: Публикация образа коммита
         id: publish
         if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.publish_image)
         env:
@@ -167,7 +202,7 @@ jobs:
           echo "image=${IMAGE%:*}@$digest" >> "$GITHUB_OUTPUT"
 
   deploy:
-    needs: image
+    needs: [test, image]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 65

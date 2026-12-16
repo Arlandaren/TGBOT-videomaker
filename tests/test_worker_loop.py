@@ -578,7 +578,9 @@ async def test_the_rerender_rebuilds_the_sound_and_measures_its_own_frame(tmp_pa
     assert seen["plan"].audio and seen["plan"].audio.endswith("audio.wav")
     assert seen["luma"]["video"] == "vertical.mp4", "фон меряется по кадру ЭТОГО перерендера"
     assert not seen["audio"]["on_loop"] and not seen["luma"]["on_loop"]
-    assert redis.written[tasks.progress_key("job-1:glass")]["stage"] == "done"
+    progress = redis.written[tasks.progress_key("job-1:glass")]
+    assert progress["stage"] == "done"
+    assert progress["duration_seconds"] >= 0
     assert tasks.rerender_lock_key(7) in redis.deleted
 
 

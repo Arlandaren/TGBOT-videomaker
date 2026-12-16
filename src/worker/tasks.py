@@ -616,6 +616,7 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
     from src.pipeline.render import arender_remotion, render_ass
     from src.pipeline.split import stage_split
 
+    started = time.monotonic()
     redis = ctx["redis"]
     job = await repo.get_job(job_id)
     if job is None:
@@ -757,7 +758,12 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
         await upload_result(out, key)
         await redis.set(
             progress_key(f"{job_id}:{preset}"),
-            json.dumps({"stage": "done", "progress": 1.0, "result_key": key}),
+            json.dumps({
+                "stage": "done",
+                "progress": 1.0,
+                "result_key": key,
+                "duration_seconds": time.monotonic() - started,
+            }),
             ex=PROGRESS_TTL,
         )
         return {"job_id": str(job.id), "preset": preset, "result_key": key}

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
 
 from src.bot.handlers import video as mod
+from src.db.models import Job
 
 pytestmark = pytest.mark.anyio
 
@@ -167,8 +172,6 @@ async def _boom(message: str):
 
 
 def _job_for_caption(**over):
-    from types import SimpleNamespace
-
     base = dict(source_duration=30.0, result_duration=25.0, preset="pulse", music_key=None, edl={})
     base.update(over)
     return SimpleNamespace(**base)
@@ -183,6 +186,38 @@ def test_the_caption_says_when_the_reel_music_was_lost():
     used = {"music": {"source": "reel", "track": "reel", "gain_db": 0.0, "duck_db": -12.0}}
     assert lost not in _caption(_job_for_caption(music_key="k", edl=used), "ru")
     assert lost not in _caption(_job_for_caption(), "ru")
+
+
+def test_the_caption_counts_processing_not_time_in_the_queue():
+    created = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    started = created + timedelta(minutes=15)
+    job = Job(
+        created_at=created, started_at=started, finished_at=started + timedelta(seconds=134),
+        source_duration=16, result_duration=15, preset="heavyweight",
+    )
+
+    details = "16 с → 15 с · вырезано 1 с пауз · стиль: Очень крупный"
+    assert mod._caption(job, "ru") == f"Время генерации: 2 мин 14 с\nДетали:\n{details}"
+    assert mod._caption(job, "en").startswith("Generation time: 2 min 14 s\nDetails:\n")
+
+    job.started_at = None
+    assert mod._caption(job, "ru") == details
+
+
+async def test_the_rerender_caption_uses_its_own_time(tmp_path, monkeypatch):
+    job = _job_for_caption(id=uuid.uuid4(), duration_seconds=970)
+    progress = json.dumps({"stage": "done", "result_key": "rerender.mp4", "duration_seconds": 15})
+    queue = SimpleNamespace(get=AsyncMock(return_value=progress), close=AsyncMock())
+    monkeypatch.setattr(mod.settings, "work_dir", tmp_path)
+    monkeypatch.setattr(mod, "get_queue", AsyncMock(return_value=queue))
+    monkeypatch.setattr(mod, "_lang_for_job", AsyncMock(return_value="ru"))
+    monkeypatch.setattr(mod.repo, "get_job", AsyncMock(return_value=job))
+    monkeypatch.setattr(mod, "_fetch_for_chat", AsyncMock(return_value=False))
+    bot = SimpleNamespace(send_video=AsyncMock(), edit_message_text=AsyncMock())
+
+    await mod._watch_rerender(bot, 1, 2, str(job.id), "glass")
+
+    assert bot.send_video.call_args.kwargs["caption"].startswith("Время генерации: 15 с\nДетали:\n")
 
 
 # ------------------------------------------------------------------ мастер и копия для чата
@@ -205,6 +240,17 @@ class Shelf:
             raise FileNotFoundError(key)
         path.write_bytes(self.files[key])
         return path
+
+
+async def test_the_cover_caption_includes_its_generation_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(mod.settings, "work_dir", tmp_path)
+    monkeypatch.setattr(mod, "storage", Shelf(**{"cover.jpg": b"cover"}))
+    job = SimpleNamespace(id=uuid.uuid4(), result_key="cover.jpg", duration_seconds=3.2)
+    bot = SimpleNamespace(send_document=AsyncMock())
+
+    await mod._send_cover(bot, 1, job, "en", tag="deliver")
+
+    assert "Generation time: 3 s" in bot.send_document.call_args.kwargs["caption"]
 
 
 async def test_the_chat_gets_the_copy_and_is_told_where_the_full_quality_is(tmp_path, monkeypatch):

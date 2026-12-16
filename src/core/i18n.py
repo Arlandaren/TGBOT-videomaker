@@ -528,9 +528,18 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "Ролик готов, но в чат не отправился. Он есть в приложении — «Мои ролики».",
         "en": "The reel is ready but couldn't be sent to the chat. It's in the app under “My reels”.",
     },
+    "video.caption_details": {"ru": "Детали:", "en": "Details:"},
     "video.caption_durations": {"ru": "{src} с → {res} с", "en": "{src} s → {res} s"},
     "video.caption_saved": {"ru": "вырезано {n} с пауз", "en": "{n} s of pauses cut"},
     "video.caption_style": {"ru": "стиль: {preset}", "en": "style: {preset}"},
+    "generation.seconds": {
+        "ru": "Время генерации: {seconds} с",
+        "en": "Generation time: {seconds} s",
+    },
+    "generation.minutes_seconds": {
+        "ru": "Время генерации: {minutes} мин {seconds} с",
+        "en": "Generation time: {minutes} min {seconds} s",
+    },
     # Что делают кнопки под роликом, сказано один раз в подписи: названий тем
     # шестнадцать, и «Пересобрать в „X“» на каждой кнопке — это стена текста.
     "video.caption_rebuild": {

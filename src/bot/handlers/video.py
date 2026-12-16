@@ -276,7 +276,9 @@ async def _send_cover(bot: Bot, chat_id: int, job, lang: str | None, *, tag: str
         await bot.send_document(
             chat_id=chat_id,
             document=FSInputFile(dst, filename="cover.jpg"),
-            caption=t("cover.caption", lang),
+            caption=_with_generation_time(
+                t("cover.caption", lang), getattr(job, "duration_seconds", None), lang
+            ),
         )
     finally:
         dst.unlink(missing_ok=True)
@@ -585,6 +587,21 @@ async def _deliver(bot: Bot, chat_id: int, message_id: int, job_id: str, preset:
         dst.with_suffix(".thumb.jpg").unlink(missing_ok=True)
 
 
+def _with_generation_time(
+    caption: str, duration: float | None, lang: str | None, *, show_details: bool = False
+) -> str:
+    if duration is None or duration < 0:
+        return caption
+    minutes, seconds = divmod(max(1, round(duration)), 60)
+    if minutes:
+        line = t("generation.minutes_seconds", lang, minutes=minutes, seconds=seconds)
+    else:
+        line = t("generation.seconds", lang, seconds=seconds)
+    if show_details:
+        return f"{line}\n{t('video.caption_details', lang)}\n{caption}"
+    return f"{caption}\n{line}"
+
+
 def _caption(job, lang: str | None = None) -> str:
     parts = []
     if job.source_duration and job.result_duration:
@@ -596,7 +613,9 @@ def _caption(job, lang: str | None = None) -> str:
         if saved > 0.5:
             parts.append(t("video.caption_saved", lang, n=f"{saved:.0f}"))
     parts.append(t("video.caption_style", lang, preset=theme_label(job.preset, lang, job.preset)))
-    text = " · ".join(parts)
+    text = _with_generation_time(
+        " · ".join(parts), getattr(job, "duration_seconds", None), lang, show_details=True
+    )
     # Версия из редактора сцен называет себя первой строкой.
     version = int(getattr(job, "version", None) or 1)
     if version > 1:
@@ -720,7 +739,8 @@ async def _watch_rerender(bot: Bot, chat_id: int, message_id: int, job_id: str, 
                 return
             if stage == "done":
                 await _deliver_rerender(
-                    bot, chat_id, message_id, job_id, preset, data.get("result_key"), lang
+                    bot, chat_id, message_id, job_id, preset, data.get("result_key"), lang,
+                    duration_seconds=data.get("duration_seconds"),
                 )
                 return
         # Срок вышел, а исхода нет: воркер умер посреди перерендера и не вернулся.
@@ -730,7 +750,8 @@ async def _watch_rerender(bot: Bot, chat_id: int, message_id: int, job_id: str, 
 
 
 async def _deliver_rerender(
-    bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str, key: str | None, lang: str
+    bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str, key: str | None, lang: str,
+    *, duration_seconds: float | None = None,
 ) -> None:
     job = await repo.get_job(job_id)
     if job is None or not key:
@@ -743,7 +764,10 @@ async def _deliver_rerender(
         # стоил бы пользователю всего перерендера, как когда-то стоил монтажа.
         await _send_video(
             bot, chat_id, job, dst, preset, lang,
-            caption=t("video.caption_style", lang, preset=theme_label(preset, lang, preset)),
+            caption=_with_generation_time(
+                t("video.caption_style", lang, preset=theme_label(preset, lang, preset)),
+                duration_seconds, lang, show_details=True,
+            ),
             filename=f"reel-{preset}.mp4", squeezed=squeezed,
         )
         await _safe_edit(bot, chat_id, message_id, t("video.done", lang))

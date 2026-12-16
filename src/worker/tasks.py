@@ -27,7 +27,7 @@ from arq.connections import RedisSettings
 from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError
 
-from src.core.config import CLAIMED_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, settings
+from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, settings
 from src.core.logging import setup_logging
 from src.db import repo
 from src.db.models import JobStatus
@@ -478,7 +478,10 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
                 await publish("Склеиваю видео", 0.02, "join")
                 src_path = await join_source_parts(origin, src_path, work)
             top_path = await fetch_top_source(origin, work / "top.mp4")
-            music_path = await fetch_music(origin, work)
+            has_own_music = bool(getattr(job, "music_key", None))
+            music_path = await fetch_music(job if has_own_music else origin, work)
+            if edited and has_own_music and music_path is None:
+                raise JobError("Аудиофайл не загрузился. Добавьте его в редакторе ещё раз.", "edit_music_lost")
 
             options = JobOptions.from_stored(job.options)
             if edited:
@@ -681,7 +684,7 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
                     build_audio,
                     edl, cut_path, work / "audio.wav", preset=style,
                     apply_cuts=options.cut, sfx=options.sfx, cfg=cfg,
-                    music_file=await fetch_music(origin, work),
+                    music_file=await fetch_music(job if getattr(job, "music_key", None) else origin, work),
                 )
                 if track is not None:
                     audio_path = str(track.path)
@@ -910,8 +913,8 @@ async def cleanup_old_files(ctx: dict[str, Any]) -> int:
             continue  # не папка задачи — чистится пофайлово ниже
         if not child.is_dir():
             continue
-        # Трек из рилса — тот же брошенный приём, если ролик так и не запустили.
-        upload = child.name.startswith((UPLOAD_PREFIX, CLAIMED_PREFIX, MUSIC_PREFIX))
+        # Треки по ссылке и из редактора — такие же временные приёмы.
+        upload = child.name.startswith((UPLOAD_PREFIX, CLAIMED_PREFIX, MUSIC_PREFIX, EDIT_MUSIC_PREFIX))
         if child.stat().st_mtime < (upload_cutoff if upload else cutoff):
             shutil.rmtree(child, ignore_errors=True)
             removed += 1

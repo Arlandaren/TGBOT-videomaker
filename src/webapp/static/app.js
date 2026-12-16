@@ -132,6 +132,7 @@ const I18N = {
     "ed.layout_remove": "Убрать оформление", "ed.layout_keep": "Вернуть оформление", "ed.layout_gone": "оформление убрано",
     "ed.music.title": "Фоновая музыка", "ed.music.current": "Текущий трек", "ed.music.volume": "Громкость при сборке",
     "ed.music.preview": "Прослушать трек", "ed.music.preview_error": "Не удалось воспроизвести трек",
+    "ed.music.upload": "Загрузить свой аудиофайл", "ed.music.uploading": "Загружаем аудио…", "ed.music.own": "Свой аудиофайл",
     "ed.music.quiet": "Тише", "ed.music.keep": "Как сейчас", "ed.music.default": "Обычная", "ed.music.loud": "Громче",
     "ed.music.off": "Без музыки", "ed.music.on": "Вернуть музыку",
     "ed.grade": "Цветокоррекция", "ed.grade.on": "Включена", "ed.grade.off": "Выключена",
@@ -342,6 +343,7 @@ const I18N = {
     "ed.layout_remove": "Remove the layout", "ed.layout_keep": "Bring the layout back", "ed.layout_gone": "layout removed",
     "ed.music.title": "Background music", "ed.music.current": "Current track", "ed.music.volume": "Volume in the finished video",
     "ed.music.preview": "Listen to the track", "ed.music.preview_error": "Couldn't play this track",
+    "ed.music.upload": "Upload your own audio", "ed.music.uploading": "Uploading audio…", "ed.music.own": "Your audio file",
     "ed.music.quiet": "Quieter", "ed.music.keep": "As it is", "ed.music.default": "Default", "ed.music.loud": "Louder",
     "ed.music.off": "No music", "ed.music.on": "Bring the music back",
     "ed.grade": "Colour correction", "ed.grade.on": "On", "ed.grade.off": "Off",
@@ -2903,6 +2905,7 @@ const editor = {
   jobId: null,
   data: null,
   edits: { scenes: {} },
+  musicFiles: new Map(),
   preset: null,
   accent: null,
   grade: true,
@@ -3022,6 +3025,7 @@ function edPatch(n, patch) {
 async function loadEditor() {
   const box = $("#ed-cards");
   editor.edits = { scenes: {} };
+  editor.musicFiles.clear();
   editor.past = [];
   editor.future = [];
   editor.current = 0;
@@ -3120,7 +3124,8 @@ function edChanges() {
   const d = editor.data;
   if (!d) return 0;
   return Object.keys(editor.edits.scenes).length + (editor.edits.title !== undefined ? 1 : 0)
-    + edTrims().length + edDropped().length + (editor.edits.music || editor.edits.music_track ? 1 : 0)
+    + edTrims().length + edDropped().length
+    + (editor.edits.music || editor.edits.music_track || editor.edits.music_upload ? 1 : 0)
     + (editor.preset !== d.preset ? 1 : 0) + (editor.accent !== d.accent ? 1 : 0)
     + (editor.grade !== d.grade ? 1 : 0);
 }
@@ -3679,16 +3684,16 @@ function edMediaSheet(n) {
 
 function edMusicSettings(d) {
   const tracks = d.music_catalog || [];
-  if (!tracks.length && !d.music) return [];
+  if (!tracks.length && !d.music && !d.music_upload) return [];
 
   const current = tracks.find((track) => track.key === d.music?.track);
-  const currentLabel = d.music && !d.music.off ? current?.title || tr("ed.music.current") : tr("ed.music.off");
-  const picker = el("select", { id: "ed-music-track", class: "ed-input" }, [
-    el("option", { value: "", text: currentLabel }),
-    ...tracks.filter((track) => d.music?.off || track !== current).map((track) =>
-      el("option", { value: track.key, text: track.title })),
-  ]);
-  picker.value = editor.edits.music_track || "";
+  const currentTitle = current?.title || tr(d.music?.upload_url ? "ed.music.own" : "ed.music.current");
+  const currentLabel = d.music && !d.music.off ? currentTitle : tr("ed.music.off");
+  const picker = el("select", { id: "ed-music-track", class: "ed-input" });
+  const fileInput = el("input", { type: "file", accept: "audio/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac", hidden: true });
+  const uploadButton = el("button", {
+    class: "btn-soft ed-music-upload", type: "button", text: tr("ed.music.upload"), onclick: () => fileInput.click(),
+  });
   const player = el("audio", {
     class: "ed-music-preview", controls: true, preload: "metadata", "aria-label": tr("ed.music.preview"),
     onplay: () => $("#ed-video").pause(),
@@ -3701,12 +3706,21 @@ function edMusicSettings(d) {
   ]);
 
   function renderTrack() {
-    const added = editor.edits.music_track;
-    const track = added ? tracks.find((t) => t.key === added) : current;
+    const { music_track: libraryKey, music_upload: uploadId } = editor.edits;
+    const added = libraryKey || uploadId;
+    const url = uploadId ? editor.musicFiles.get(uploadId)?.url
+      : libraryKey ? tracks.find((t) => t.key === libraryKey)?.url : current?.url || d.music?.upload_url;
+    picker.replaceChildren(
+      el("option", { value: "", text: currentLabel }),
+      ...tracks.filter((track) => d.music?.off || track !== current).map((track) =>
+        el("option", { value: track.key, text: track.title })),
+      ...Array.from(editor.musicFiles, ([id, file]) => el("option", { value: `upload:${id}`, text: file.name })),
+    );
+    picker.value = uploadId ? `upload:${uploadId}` : libraryKey || "";
     player.pause();
     playbackError.hidden = true;
-    player.hidden = !track;
-    if (track) player.src = track.url;
+    player.hidden = !url;
+    if (url) player.src = url;
     else { player.removeAttribute("src"); player.load(); }
 
     volume.hidden = !added && !d.music;
@@ -3721,8 +3735,10 @@ function edMusicSettings(d) {
 
   picker.addEventListener("change", () => {
     edCommit(() => {
-      if (picker.value) editor.edits.music_track = picker.value;
-      else delete editor.edits.music_track;
+      delete editor.edits.music_upload;
+      delete editor.edits.music_track;
+      if (picker.value.startsWith("upload:")) editor.edits.music_upload = picker.value.slice("upload:".length);
+      else if (picker.value) editor.edits.music_track = picker.value;
       delete editor.edits.music;
     });
     renderTrack();
@@ -3733,10 +3749,35 @@ function edMusicSettings(d) {
       else editor.edits.music = level.value;
     });
   });
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    fileInput.value = "";
+    uploadButton.disabled = picker.disabled = true;
+    uploadButton.textContent = tr("ed.music.uploading");
+    try {
+      const saved = await api(`/api/jobs/${editor.jobId}/music-upload`, { method: "POST", body: file, raw: true });
+      if (!fileInput.isConnected || editor.data !== d || editor.busy) return;
+      editor.musicFiles.set(saved.id, { name: file.name, url: saved.url });
+      edCommit(() => {
+        editor.edits.music_upload = saved.id;
+        delete editor.edits.music_track;
+        delete editor.edits.music;
+      });
+      renderTrack();
+    } catch (e) {
+      if (fileInput.isConnected && editor.data === d) popup(tr("err.title"), e.message);
+    } finally {
+      uploadButton.disabled = picker.disabled = false;
+      uploadButton.textContent = tr("ed.music.upload");
+    }
+  });
   renderTrack();
   return [
-    tracks.length ? el("label", { class: "label ed-music-label", for: "ed-music-track", text: tr("ed.music.title") }) : null,
-    tracks.length ? picker : null,
+    el("label", { class: "label ed-music-label", for: "ed-music-track", text: tr("ed.music.title") }),
+    picker,
+    d.music_upload ? fileInput : null,
+    d.music_upload ? uploadButton : null,
     player, playbackError, volume,
   ].filter(Boolean);
 }

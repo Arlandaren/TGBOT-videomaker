@@ -93,7 +93,7 @@ def money_text(kopecks: int, lang: str | None) -> str:
 ERROR_CODES = (
     "source_lost", "edl_missing", "too_short", "too_long", "no_audio",
     "no_speech", "edl_invalid", "cut_broken", "crop_broken", "worker_lost", "failed",
-    "cover_failed", "unsupported_language",
+    "cover_failed", "unsupported_language", "edit_music_lost",
 )
 
 STAGE_KEYS = ("probe", "asr", "clean", "direct", "broll", "cut", "audio", "crop", "render", "done")
@@ -608,6 +608,8 @@ TEXTS: dict[str, dict[str, str]] = {
 
     # ------------------------------------------------------------ ошибки монтажа
     "err.source_lost": {"ru": "Исходный файл потерялся. Пришлите видео ещё раз.", "en": "The source file got lost. Please send the video again."},
+    "err.edit_music_lost": {"ru": "Аудиофайл не загрузился. Добавьте его в редакторе ещё раз.",
+                            "en": "The audio file couldn't be loaded. Add it again in the editor."},
     "err.edl_missing": {"ru": "Монтажный лист не сохранился — пересобрать нечем.", "en": "The edit wasn't saved, so there's nothing to rebuild."},
     "err.too_short": {"ru": "Видео короче {min_s} с — монтировать нечего.", "en": "The video is shorter than {min_s} s — nothing to edit."},
     "err.too_long": {"ru": "Видео длиннее {max_m} мин. Пришлите кусок покороче.", "en": "The video is longer than {max_m} min. Send a shorter clip."},
@@ -672,6 +674,12 @@ TEXTS: dict[str, dict[str, str]] = {
                      "en": "The edits couldn't be applied. Reopen the editor and try again."},
     "api.edit_music_unavailable": {"ru": "Этот трек недоступен. Выберите другой.",
                                    "en": "This track is unavailable. Choose another."},
+    "api.edit_music_bad_file": {"ru": "Не удалось прочитать аудио. Попробуйте MP3, M4A, WAV или FLAC.",
+                                "en": "Couldn't read the audio. Try MP3, M4A, WAV or FLAC."},
+    "api.edit_music_too_big": {"ru": "Аудиофайл должен быть не больше 25 МБ.",
+                               "en": "The audio file must be 25 MB or smaller."},
+    "api.edit_music_reupload": {"ru": "Аудиофайл недоступен. Загрузите его ещё раз.",
+                                "en": "The audio file is unavailable. Upload it again."},
     "api.edit_text_long": {"ru": "Текст сцены слишком длинный.", "en": "The scene text is too long."},
     "api.edit_empty": {"ru": "Так в ролике ничего не останется — оставьте хотя бы одно слово.",
                        "en": "That would leave nothing in the reel — keep at least one word."},

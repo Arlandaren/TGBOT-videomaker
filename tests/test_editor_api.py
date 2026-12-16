@@ -41,6 +41,7 @@ def done_job(**extra):
         finished_at=datetime(2026, 11, 24, tzinfo=timezone.utc), source_duration=5.0, result_duration=4.9,
         error=None, error_code=None, delivered=True, result_key="results/x/result.mp4",
         files_purged_at=None, edl=json.loads(edl.model_dump_json()), kind="video", root_id=None, version=1,
+        music_key=None,
     )
     fields.update(extra)
     return SimpleNamespace(**fields)
@@ -77,7 +78,7 @@ async def stand(tmp_path, monkeypatch):
         version = 3 if kw.get("version", 1) is None else kw.get("version", 1)
         made = done_job(id=uuid.uuid4(), status=JobStatus.QUEUED, result_key=None, version=version,
                         root_id=kw.get("root_id"), edl=kw.get("edl"), options=kw["options"], preset=kw["preset"],
-                        kind=kw.get("kind", "video"))
+                        kind=kw.get("kind", "video"), music_key=kw.get("music_key"))
         log.jobs[str(made.id)] = made
         return made
 
@@ -171,6 +172,52 @@ async def test_an_unknown_track_cannot_be_played_or_added(stand):
         "edits": {"music_track": "../outside.m4a"},
     })
     assert response.status == 400 and log.created == [] and log.queued == []
+
+
+async def test_uploaded_music_is_private_and_survives_editing_a_version(stand, tmp_path, monkeypatch):
+    from src.core.proc import affmpeg
+    from src.storage.s3 import LocalStorage
+    from src.webapp import server
+
+    client, log = stand
+    local = LocalStorage(Settings(_env_file=None, storage_dir=tmp_path / "storage"))
+    monkeypatch.setattr(server, "storage", local)
+    source = tmp_path / "own.wav"
+    await affmpeg(["-f", "lavfi", "-i", "sine=frequency=900:duration=1", str(source)], timeout=15)
+    route = f"/api/jobs/{JOB_ID}"
+    uploaded = await client.post(route + "/music-upload", headers=auth(), data=source.read_bytes())
+    assert uploaded.status == 200, await uploaded.text()
+    track = await uploaded.json()
+    assert (await client.get(track["url"].split("?")[0])).status == 403
+    preview = await client.get(track["url"], headers={"Range": "bytes=0-15"})
+    assert preview.status == 206 and preview.content_type == "audio/mp4"
+    assert b"ftyp" in await preview.read()
+
+    # Даже тому же человеку ID загрузки нельзя подставить в другой редактор.
+    log.jobs[ROOT_ID] = done_job(id=uuid.UUID(ROOT_ID))
+    edits = {"edits": {"music_upload": track["id"]}}
+    assert (await client.post(f"/api/jobs/{ROOT_ID}/edit", headers=auth(), json=edits)).status == 400
+    response = await client.post(route + "/edit", headers=auth(), json=edits)
+    assert response.status == 200, await response.text()
+    made = log.jobs[(await response.json())["job"]["id"]]
+    assert made.edl["music"]["source"] == "reel" and await local.exists(made.music_key)
+    assert log.jobs[JOB_ID].music_key is None
+
+    made.status = JobStatus.DONE
+    edited_route = f"/api/jobs/{made.id}"
+    data = await (await client.get(edited_route + "/scenes", headers=auth())).json()
+    saved = await client.get(data["music"]["upload_url"])
+    assert saved.status == 200 and b"ftyp" in (await saved.read())[:16]
+    response = await client.post(edited_route + "/edit", headers=auth(), json={"edits": {"music": "quiet"}})
+    assert response.status == 200, await response.text()
+    inherited = log.created[-1]["music_key"]
+    assert inherited != made.music_key and await local.exists(inherited)
+
+
+async def test_non_audio_files_are_rejected_before_editing(stand):
+    client, log = stand
+    response = await client.post(f"/api/jobs/{JOB_ID}/music-upload", headers=auth(), data=b"not audio")
+    assert response.status == 415 and log.created == []
 
 
 async def test_somebody_elses_reel_is_not_found(stand):

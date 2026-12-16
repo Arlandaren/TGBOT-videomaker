@@ -218,6 +218,7 @@ async def create_job(
     version: int | None = 1,
     edl: dict[str, Any] | None = None,
     source_duration: float | None = None,
+    music_key: str | None = None,
 ) -> Job:
     """Создаёт задачу. С `charge=True` — списывает ролик в ТОЙ ЖЕ транзакции.
 
@@ -273,6 +274,7 @@ async def create_job(
             version=version,
             edl=edl,
             source_duration=source_duration,
+            music_key=music_key,
         )
         s.add(job)
         await s.flush()

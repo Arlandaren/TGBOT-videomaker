@@ -26,6 +26,7 @@ import os
 import logging
 import re
 import shutil
+import tempfile
 import time
 import uuid
 import weakref
@@ -40,7 +41,7 @@ from aiogram import Bot
 from aiogram.types import LabeledPrice
 from aiohttp import web
 
-from src.core.config import CLAIMED_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings
+from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings
 from src.core import looks
 from src.core.geometry import load_metrics, metrics_for, space_width
 from src.core.i18n import LANGS, error_text, lang_of, stage_title, t, tokens_text
@@ -1593,6 +1594,7 @@ async def _own_job(request: web.Request, user: WebAppUser) -> Job | None:
 # и в правках принимаются только ключи этого вида — чужой файл не подставить.
 EDIT_MEDIA_PREFIX = "edit-media"
 EDIT_MEDIA_MAX_BYTES = 8 * 1024 * 1024
+EDIT_MUSIC_FILENAME = "edit-music.m4a"
 
 
 def _own_media_key(user_id: int, key: Any) -> bool:
@@ -1676,6 +1678,116 @@ async def edit_music_preview(request: web.Request) -> web.StreamResponse:
     return response
 
 
+def _edit_music_dir(cfg: Settings, upload_id: str) -> Path:
+    return cfg.work_dir / f"{EDIT_MUSIC_PREFIX}{upload_id}"
+
+
+def _owned_edit_track(cfg: Settings, upload_id: Any, user_id: int, job_id: uuid.UUID) -> Path | None:
+    if not isinstance(upload_id, str) or not _UPLOAD_ID.fullmatch(upload_id):
+        return None
+    folder = _edit_music_dir(cfg, upload_id)
+    try:
+        owner = (folder / "owner").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    path = folder / EDIT_MUSIC_FILENAME
+    return path if owner == f"{user_id}:{job_id}" and path.is_file() else None
+
+
+async def edit_music_upload(request: web.Request) -> web.Response:
+    """Свой аудиофайл: ограниченный поток → проверенная дорожка AAC для предпрослушивания."""
+    from src.core.proc import ProcError, affmpeg
+    from src.pipeline.audio_post import _audio_duration
+    from src.pipeline.reel_audio import ALLOWED_FORMATS, REEL_MAX_BYTES
+
+    cfg = request.app[CFG_KEY]
+    got = await _edit_context(request)
+    if isinstance(got, web.Response):
+        return got
+    user, job, _, _ = got
+    if user.is_blocked:
+        return await _fail(request, 403, "api.blocked")
+    if not cfg.audio_post_enabled:
+        return await _fail(request, 409, "api.edit_music_unavailable")
+    if request.content_length is not None and request.content_length > REEL_MAX_BYTES:
+        return await _fail(request, 413, "api.edit_music_too_big")
+    if not _allow_music_check(request.app[MUSIC_CHECKS_KEY], user.id):
+        return await _fail(request, 429, "music.too_many")
+    cfg.work_dir.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(cfg.work_dir).free < DISK_RESERVE_MB * 1024 * 1024 + REEL_MAX_BYTES:
+        return await _fail(request, 507, "api.no_space")
+
+    upload_id = uuid.uuid4().hex
+    folder = _edit_music_dir(cfg, upload_id)
+    folder.mkdir()
+    raw, audio = folder / "input.bin", folder / EDIT_MUSIC_FILENAME
+    owner = folder / "owner"
+    try:
+        size = 0
+        with raw.open("wb") as dst:
+            async for chunk in request.content.iter_chunked(64 * 1024):
+                size += len(chunk)
+                if size > REEL_MAX_BYTES:
+                    return await _fail(request, 413, "api.edit_music_too_big")
+                dst.write(chunk)
+        try:
+            async with _fetch_gate:
+                await affmpeg([
+                    "-protocol_whitelist", "file", "-format_whitelist", ",".join(sorted(ALLOWED_FORMATS)),
+                    "-i", str(raw), "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+                    "-t", str(cfg.max_video_seconds), "-ac", "2", "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart", str(audio),
+                ], timeout=45)
+                duration = await asyncio.to_thread(_audio_duration, audio)
+        except (ProcError, TimeoutError):
+            duration = None
+        if duration is None:
+            return await _fail(request, 415, "api.edit_music_bad_file")
+        owner.write_text(f"{user.id}:{job.id}", encoding="utf-8")
+    finally:
+        raw.unlink(missing_ok=True)
+        if not owner.is_file():
+            shutil.rmtree(folder, ignore_errors=True)
+    token = media_token(f"music-upload:{upload_id}", cfg.bot_token)
+    return web.json_response({"id": upload_id, "url": f"/music-upload/{upload_id}.m4a?t={token}"})
+
+
+async def edit_music_uploaded_preview(request: web.Request) -> web.StreamResponse:
+    cfg = request.app[CFG_KEY]
+    upload_id = request.match_info["upload_id"]
+    if not _UPLOAD_ID.fullmatch(upload_id) or not check_media_token(
+        f"music-upload:{upload_id}", request.query.get("t", ""), cfg.bot_token,
+    ):
+        raise web.HTTPForbidden()
+    return _private_music_file(_edit_music_dir(cfg, upload_id) / EDIT_MUSIC_FILENAME)
+
+
+def _private_music_file(path: Path) -> web.FileResponse:
+    return web.FileResponse(path, headers={"Content-Type": "audio/mp4", "Cache-Control": "private, no-store"})
+
+
+async def edit_music_saved_preview(request: web.Request) -> web.StreamResponse:
+    cfg = request.app[CFG_KEY]
+    job_id = request.match_info["job_id"]
+    if not check_media_token(f"edit-music:{job_id}", request.query.get("t", ""), cfg.bot_token):
+        raise web.HTTPForbidden()
+    job = await repo.get_job(job_id)
+    key = getattr(job, "music_key", None)
+    if not key or Path(key).name != EDIT_MUSIC_FILENAME or job.files_purged_at is not None:
+        raise web.HTTPNotFound()
+    cache = cfg.work_dir / "media-cache" / f"{job.id}.music.m4a"
+    if not cache.is_file():
+        part = cache.with_suffix(f".{uuid.uuid4().hex}.part")
+        try:
+            await storage.download(key, part)
+            part.replace(cache)
+        except FileNotFoundError:
+            raise web.HTTPNotFound() from None
+        finally:
+            part.unlink(missing_ok=True)
+    return _private_music_file(cache)
+
+
 async def job_scenes(request: web.Request) -> web.Response:
     """Сцены ролика для редактора: текст, слова, место и размер текста, картинка."""
     from src.core.edit import MAX_SCENE_TEXT, MAX_TITLE, layouts_of, music_of, scenes_of
@@ -1690,6 +1802,10 @@ async def job_scenes(request: web.Request) -> web.Response:
     music = music_of(edl)
     if music is not None and music["source"] == "asset":
         music["track"] = next((t.key for t in tracks if t.file == edl.music.track), None)
+    music_key = getattr(job, "music_key", None)
+    if music is not None and music["source"] == "reel" and music_key and Path(music_key).name == EDIT_MUSIC_FILENAME:
+        token = media_token(f"edit-music:{job.id}", cfg.bot_token)
+        music["upload_url"] = f"/media/{job.id}.music.m4a?t={token}"
     strip = None
     if job.result_key and job.result_duration:
         # Лента кадров для «Вырезать»: сетка спрайта считается здесь, сам
@@ -1706,6 +1822,7 @@ async def job_scenes(request: web.Request) -> web.Response:
             # Смены раскладки кадра (смена фона, доска, телефон) — их можно убрать.
             "layouts": layouts_of(edl, apply_cuts=options.cut),
             "music": music,
+            "music_upload": cfg.audio_post_enabled,
             "music_catalog": [
                 {"key": t.key, "title": t.title or t.key, "url": f"/music-preview/{t.key}"}
                 for t in tracks
@@ -1767,6 +1884,8 @@ async def job_edit(request: web.Request) -> web.Response:
     """
     from src.bot.handlers.video import watch_job
     from src.core.edit import EditError, apply_edits, changed
+    from src.core.edl import Music
+    from src.pipeline.audio_post import REEL_DUCK_DB
     from src.worker.tasks import QUEUE_CPU, get_queue
 
     cfg = request.app[CFG_KEY]
@@ -1798,6 +1917,14 @@ async def job_edit(request: web.Request) -> web.Response:
     preset = asked_preset if isinstance(asked_preset, str) and asked_preset in available() else job.preset
     accent = asked_accent if isinstance(asked_accent, str) and asked_accent in ACCENTS else options.accent
     music_track = None
+    uploaded = None
+    if "music_upload" in asked:
+        if not cfg.audio_post_enabled or "music_track" in asked:
+            return await _fail(request, 400, "api.edit_bad")
+        uploaded = _owned_edit_track(cfg, asked["music_upload"], user.id, job.id)
+        if uploaded is None:
+            return await _fail(request, 400, "api.edit_music_reupload")
+        music_track = Music(source="reel", track="reel", gain_db=0, duck_db=REEL_DUCK_DB)
     if "music_track" in asked:
         key = asked["music_track"]
         track = next((track for track in _edit_music_catalog(cfg) if track.key == key), None)
@@ -1832,7 +1959,7 @@ async def job_edit(request: web.Request) -> web.Response:
 
     # Цветокоррекция включается и выключается и после сборки (Кирилл 11.12.2026).
     grade = body["grade"] if isinstance(body.get("grade"), bool) else options.grade
-    if not changed(edl, new) and preset == job.preset and accent == options.accent and grade == options.grade:
+    if uploaded is None and not changed(edl, new) and preset == job.preset and accent == options.accent and grade == options.grade:
         log.warning("редактор: в правках ролика %s ничего не меняется: %s", job.id, json.dumps(asked, ensure_ascii=False)[:400])
         return await _fail(request, 400, "api.edit_nothing")
     new.preset = preset
@@ -1842,6 +1969,24 @@ async def job_edit(request: web.Request) -> web.Response:
     if gate is not None:
         return gate
 
+    music_key = None
+    previous_key = getattr(job, "music_key", None)
+    keep_upload = (previous_key and Path(previous_key).name == EDIT_MUSIC_FILENAME
+                   and new.music is not None and new.music.source == "reel")
+    if uploaded is not None or keep_upload:
+        # У каждой версии свой объект: уборка одной не удалит музыку другой.
+        music_key = storage.key_for(SOURCES, uuid.uuid4().hex, EDIT_MUSIC_FILENAME)
+        try:
+            if uploaded is not None:
+                await storage.upload(uploaded, music_key, content_type="audio/mp4")
+            else:
+                with tempfile.TemporaryDirectory(dir=cfg.work_dir) as folder:
+                    copied = Path(folder) / EDIT_MUSIC_FILENAME
+                    await storage.download(previous_key, copied)
+                    await storage.upload(copied, music_key, content_type="audio/mp4")
+        except Exception:
+            log.exception("редактор: не удалось сохранить музыку для версии %s", job.id)
+            return await _fail(request, 503, "api.edit_music_reupload")
     root = getattr(job, "root_id", None) or job.id
     try:
         made = await repo.create_job(
@@ -1858,8 +2003,12 @@ async def job_edit(request: web.Request) -> web.Response:
             version=None,  # номер считает база, в той же транзакции
             edl=json.loads(new.model_dump_json()),
             source_duration=job.source_duration,
+            music_key=music_key,
         )
     except repo.InsufficientBalance:
+        if music_key is not None:
+            with contextlib.suppress(Exception):
+                await storage.delete(music_key)
         log.warning("редактор: человеку %s не хватило токенов на версию ролика %s", user.id, job.id)
         return await _fail(request, 402, "api.no_balance_edit", extra={"balance": user.balance})
     version = int(getattr(made, "version", None) or 2)
@@ -2513,6 +2662,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_get("/legal/{name}", legal_page)
     app[THUMB_LOCK_KEY] = asyncio.Lock()
     app.router.add_get("/media/{job_id}.mp4", media)
+    app.router.add_get("/media/{job_id}.music.m4a", edit_music_saved_preview)
     app.router.add_get("/media/{job_id}.strip.jpg", strip)
     app.router.add_get("/media/{job_id}.jpg", thumb)
     app.router.add_get("/fonts/ui/{name}", font_ui)
@@ -2524,10 +2674,12 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_post("/api/uploads/{upload_id}/finish", upload_finish)
     app.router.add_post("/api/music", music_check)
     app.router.add_get("/music-preview/{key}", edit_music_preview)
+    app.router.add_get("/music-upload/{upload_id}.m4a", edit_music_uploaded_preview)
     app.router.add_get("/api/jobs", jobs_list)
     app.router.add_post("/api/jobs/{job_id}/send", job_send)
     app.router.add_get("/api/jobs/{job_id}/scenes", job_scenes)
     app.router.add_post("/api/jobs/{job_id}/edit", job_edit)
+    app.router.add_post("/api/jobs/{job_id}/music-upload", edit_music_upload)
     app.router.add_post("/api/wish", read_wish)
     app.router.add_post("/api/edit-media", edit_media)
     app.router.add_post("/api/covers", cover_create)

@@ -954,7 +954,8 @@ async def test_bootstrap_sells_token_packages(booted):
     assert [p["save"] for p in packs] == [0, 6, 13]
 
 
-async def test_an_invoice_is_for_tokens_at_the_current_price(booted):
+async def test_an_invoice_is_for_tokens_at_the_current_price(booted, monkeypatch):
+    from src.db import repo
     from src.webapp import server as mod
 
     seen = {}
@@ -972,6 +973,17 @@ async def test_an_invoice_is_for_tokens_at_the_current_price(booted):
 
     r = await booted.post("/api/invoice", json={"tokens": 300}, headers=auth())
     assert r.status == 400
+
+    user = await repo.upsert_user(42)
+    user.is_blocked = True
+
+    async def blocked_user(*args, **kwargs):
+        return user
+
+    monkeypatch.setattr(repo, "upsert_user", blocked_user)
+    seen.clear()
+    r = await booted.post("/api/invoice", json={"tokens": 590}, headers=auth())
+    assert r.status == 403 and not seen
 
 
 # ------------------------------------------------------------------ WATA

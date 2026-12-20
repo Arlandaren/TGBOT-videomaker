@@ -18,7 +18,7 @@ from aiogram.enums import ParseMode
 from aiogram.methods import GetUpdates
 
 from src.bot import notify
-from src.bot.handlers import common, fallback, menu, payments, video
+from src.bot.handlers import admin, common, fallback, menu, payments, video
 from src.bot.keyboards import set_webapp_url
 from src.core.config import settings
 from src.core.i18n import DEFAULT_LANG, t
@@ -225,6 +225,7 @@ async def main() -> None:
     dp = Dispatcher()
     # Первым: сообщения из групп не должны доходить до обработчиков личного чата.
     dp.include_router(notify.router)
+    dp.include_router(admin.router)
     dp.include_router(payments.router)
     dp.include_router(common.router)
     dp.include_router(video.router)

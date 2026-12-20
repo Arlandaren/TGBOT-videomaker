@@ -61,12 +61,14 @@ def check_invoice(payload: str, currency: str, amount: int, packages: dict[int, 
 
 @router.pre_checkout_query()
 async def on_pre_checkout(query: PreCheckoutQuery) -> None:
+    db_user = await repo.get_user(query.from_user.id)
     reason = check_invoice(
         query.invoice_payload, query.currency, query.total_amount, current_packages()
     )
+    if db_user is not None and db_user.is_blocked:
+        reason = "api.blocked"
     if reason:
         log.warning("оплата отклонена (%s): %s", query.from_user.id, reason)
-        db_user = await repo.get_user(query.from_user.id)
         lang = lang_of(db_user) if db_user else lang_of(query.from_user)
         await query.answer(ok=False, error_message=t(reason, lang))
         return

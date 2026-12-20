@@ -100,6 +100,19 @@ class User(Base):
     jobs: Mapped[list["Job"]] = relationship(back_populates="user", lazy="noload")
 
 
+class AdminAction(Base):
+    __tablename__ = "admin_actions"
+
+    request_id: Mapped[str] = mapped_column(String(96), primary_key=True)
+    actor_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    tokens: Mapped[int | None] = mapped_column(Integer)
+    balance_after: Mapped[int | None] = mapped_column(Integer)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class Job(Base):
     __tablename__ = "jobs"
 

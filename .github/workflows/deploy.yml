@@ -110,6 +110,7 @@ jobs:
         if: inputs.test_suite != 'full'
         run: |
           python -m pytest -q \
+            tests/test_admin.py \
             tests/test_bot_access.py \
             tests/test_webapp_auth.py \
             tests/test_webapp_server.py \

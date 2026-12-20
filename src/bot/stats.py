@@ -14,16 +14,20 @@ UTC, где день кончается в три ночи.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.i18n import t
 from src.db import repo
 from src.db.models import Job, JobStatus, Payment, User
 
 MSK = timezone(timedelta(hours=3))
+FUNNEL_DAYS = 30
+log = logging.getLogger(__name__)
 # Команда в группе → раздел. `/stats` — всё сразу, остальные — один раздел подробно.
 COMMANDS = {
     "stats": "Сводка: регистрации, оплаты, ролики",
@@ -179,7 +183,7 @@ def money(pays: Pays) -> str:
     return " · ".join(parts)
 
 
-def summary_text(rows: list[Row], now: datetime) -> str:
+def summary_text(rows: list[Row], now: datetime, *, with_commands: bool = True) -> str:
     lines = [_head("📊 <b>Сводка</b>", now)]
     for row in rows:
         paid = f"💰 Оплат: {num(row.pays.count)}"
@@ -192,7 +196,8 @@ def summary_text(rows: list[Row], now: datetime) -> str:
             paid,
             f"🎬 Роликов: {num(row.videos.done)}",
         ]
-    lines += ["", "Подробнее: /regs · /pays · /videos"]
+    if with_commands:
+        lines += ["", "Подробнее: /regs · /pays · /videos"]
     return "\n".join(lines)
 
 
@@ -240,7 +245,7 @@ def videos_text(rows: list[Row], now: datetime, running: int, queued: int) -> st
     return "\n".join(lines)
 
 
-async def report(command: str, now: datetime | None = None) -> str:
+async def report(command: str, now: datetime | None = None, *, with_commands: bool = True) -> str:
     now = now or datetime.now(timezone.utc)
     rows = await collect(now)
     if command == "regs":
@@ -249,4 +254,27 @@ async def report(command: str, now: datetime | None = None) -> str:
         return pays_text(rows, now)
     if command == "videos":
         return videos_text(rows, now, *await in_work())
-    return summary_text(rows, now)
+    return summary_text(rows, now, with_commands=with_commands)
+
+
+def _share(part: int, whole: int) -> str:
+    return f"{round(100 * part / whole)}%" if whole else "–"
+
+
+async def funnel_lines(lang: str) -> list[str]:
+    """Воронка: кто получил ролик, кто вернулся, кто заплатил."""
+    try:
+        f = await repo.funnel_report(days=FUNNEL_DAYS)
+    except Exception as e:  # noqa: BLE001 — остальная сводка доступна без воронки
+        log.warning("воронка не посчиталась: %s", e)
+        return []
+    users = f["users"]
+    return [
+        t("stats.funnel_head", lang, days=FUNNEL_DAYS),
+        t("stats.funnel_users", lang, n=users),
+        t("stats.funnel_got", lang, n=f["got_reel"], share=_share(f["got_reel"], users)),
+        t("stats.funnel_second", lang, n=f["second_reel"], share=_share(f["second_reel"], f["got_reel"])),
+        t("stats.funnel_paid", lang, n=f["paid"], share=_share(f["paid"], f["got_reel"])),
+        t("stats.funnel_again", lang, n=f["paid_again"], share=_share(f["paid_again"], f["paid"])),
+        t("stats.funnel_stars", lang, n=f["stars"]),
+    ]

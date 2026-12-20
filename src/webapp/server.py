@@ -2184,8 +2184,11 @@ async def _wata_lifecycle(app: web.Application):
 async def invoice(request: web.Request) -> web.Response:
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
-    lang = lang_of(await _db_user(request))
+    db_user = await _db_user(request)
+    lang = lang_of(db_user)
     request[LANG_KEY] = lang
+    if db_user.is_blocked:
+        return await _fail(request, 403, "api.blocked")
     body = await request.json()
     try:
         tokens = int(body.get("tokens"))

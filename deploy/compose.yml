@@ -102,8 +102,8 @@ services:
       interval: 15s
       timeout: 10s
       retries: 4
-    cpus: 5.0
-    mem_limit: 6g
+    cpus: ${REELBOT_WORKER_CPUS:-5.0}
+    mem_limit: ${REELBOT_WORKER_MEMORY:-6g}
     shm_size: 1g
     stop_grace_period: 21m
 

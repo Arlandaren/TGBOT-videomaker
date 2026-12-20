@@ -219,7 +219,7 @@ jobs:
           persist-credentials: false
       - name: SSH
         env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KEY: ${{ secrets.REELBOT_DEPLOY_SSH_KEY }}
         run: |
           test -n "$DEPLOY_SSH_KEY"
           install -m 700 -d ~/.ssh
@@ -227,9 +227,9 @@ jobs:
           chmod 600 ~/.ssh/reelbot
           install -m 600 deploy/known_hosts ~/.ssh/known_hosts
           cat > ~/.ssh/config <<'EOF'
-          Host redstar
-            HostName 77.216.149.12
-            User developer
+          Host reelbot-prod
+            HostName 109.199.115.142
+            User reelbot
             IdentityFile ~/.ssh/reelbot
             IdentitiesOnly yes
             StrictHostKeyChecking yes
@@ -250,7 +250,7 @@ jobs:
           [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9./_-]+@sha256:[a-f0-9]{64}$ ]]
           [[ "$GITHUB_ACTOR" =~ ^[a-zA-Z0-9_-]+(\[bot\])?$ ]]
           release="reelbot-compose/releases/$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          ssh redstar "install -d -m 700 '$release'"
-          scp deploy/compose.yml deploy/deploy.sh deploy/import-legacy.sh "redstar:$release/"
-          printf '%s\n' "$GH_TOKEN" | ssh redstar \
+          ssh reelbot-prod "install -d -m 700 '$release'"
+          scp deploy/compose.yml deploy/deploy.sh deploy/import-legacy.sh "reelbot-prod:$release/"
+          printf '%s\n' "$GH_TOKEN" | ssh reelbot-prod \
             "bash '$release/deploy.sh' \"\$HOME/reelbot-compose\" '$IMAGE' '$GITHUB_ACTOR'"

@@ -1,6 +1,7 @@
 # Продакшен ReelBot
 
-Прод работает на **redstar** под пользователем **developer**. Docker Compose
+Прод работает на **109.199.115.142** под пользователем **reelbot** с домашним
+каталогом `/srv/reelbot`. Docker Compose
 запускает бота и Mini App, воркера монтажа, уборщика, PostgreSQL, Redis и отдельный
 Cloudflare Tunnel. База и очередь не публикуют порты. Файлы, рабочие папки и кеш
 моделей хранятся в Docker volumes. Локальный Compose в корне репозитория
@@ -29,21 +30,21 @@ CI сохраняет PostgreSQL в резервную копию, выполн�
 предыдущий образ. При изменившейся ревизии требуется исправление вперёд
 или явное решение об откате базы.
 
-GitHub использует существующий секрет DEPLOY_SSH_KEY в окружении production.
+GitHub использует отдельный секрет `REELBOT_DEPLOY_SSH_KEY` в окружении `production`.
 Доступ к GHCR выдаёт токен текущего задания GitHub Actions: runner передаёт
 его только на время скачивания образа, постоянный PAT не нужен.
 
 ## Что лежит на сервере
 
-| Путь под home пользователя developer | Содержимое |
+| Путь под `/srv/reelbot` | Содержимое |
 | --- | --- |
 | reelbot-compose/app.env | Настройки приложения, права 600; в GitHub их нет |
-| reelbot-compose/compose.env | Пароль контейнерной базы, права 600 |
+| reelbot-compose/compose.env | Пароль контейнерной базы и лимиты воркера, права 600 |
 | reelbot-compose/current | Манифест и digest активного выпуска |
 | reelbot-compose/previous | Предыдущий успешный выпуск для диагностики/отката |
 | reelbot-compose/backups | Логические копии PostgreSQL перед обновлениями |
 
-Диагностика от имени developer:
+Диагностика от имени reelbot:
 
 ```bash
 export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"

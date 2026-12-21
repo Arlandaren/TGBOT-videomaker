@@ -30,6 +30,7 @@ compose run --rm --no-deps bot sh -euc '
     test "$(id -u)" = 10001
     touch /data/storage/.smoke /data/work/.smoke
     python -c "import av, skia; from src.webapp.server import start_server"
+    python -c "from src.bot.notify import ensure_state; ensure_state()"
     /opt/align/bin/python -c "import torch, torchaudio, transformers"
     node render/render.mjs --ensure-browser
     node render/render.mjs --bundle
@@ -44,5 +45,7 @@ compose run --rm --no-deps bot sh -euc '
     ffprobe -v error -show_streams /tmp/smoke.mp4 >/dev/null
     cloudflared --version
 '
+# A fresh bot container must be able to read the previous one's group binding.
+compose run --rm --no-deps bot python -c 'from src.bot.notify import DEFAULT_CHAT_ID, load_state; state = load_state(); assert state is not None and state.chat_id == DEFAULT_CHAT_ID'
 # The janitor starts against the real Redis and migrated PostgreSQL, without a token.
 compose up -d --wait --wait-timeout 90 --no-deps janitor

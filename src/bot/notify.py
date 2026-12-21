@@ -9,8 +9,8 @@
 пользователя заводят полдюжины обработчиков и Mini App, оплата приходит звёздами
 и через WATA, а таблицы `users` и `payments` видят всё это сразу.
 
-Куда слать и до какого места уже отослано — в файле `data/notify.json`: он
-переживает перезапуск и выкладку (`update.sh` папку `data/` не трогает).
+Куда слать и до какого места уже отослано — в `NOTIFY_STATE_FILE` (локально
+`data/notify.json`, на сервере — на постоянном томе Docker).
 
 Туда же — каждый упавший ролик (с 09.12.2026). До этого о сбое владелец узнавал
 от людей: 06–07.12 у одного человека дважды упал один и тот же файл с iPhone, и
@@ -39,7 +39,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat, Message
 from sqlalchemy import func, select
 
 from src.bot import stats
-from src.core.config import REPO_ROOT, settings
+from src.core.config import settings
 from src.db import repo
 from src.db.models import Job, JobStatus, Payment, User
 
@@ -47,7 +47,7 @@ log = logging.getLogger(__name__)
 router = Router(name="notify")
 router.message.filter(F.chat.type != "private")
 
-STATE_FILE = REPO_ROOT / "data" / "notify.json"
+STATE_FILE = settings.notify_state_file
 # Группа уведомлений владельца (названа им 08.12.2026).
 DEFAULT_CHAT_ID = -5543261360
 POLL_S = 10.0

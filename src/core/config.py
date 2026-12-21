@@ -206,6 +206,8 @@ class Settings(BaseSettings):
     storage_retention_days: int = 7
 
     work_dir: Path = REPO_ROOT / "data" / "work"
+    # В Docker путь должен указывать на том, не на слой контейнера.
+    notify_state_file: Path = REPO_ROOT / "data" / "notify.json"
 
     # ------------------------------------------------------------------ LLM (§4)
     #

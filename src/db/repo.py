@@ -15,6 +15,7 @@ from sqlalchemy.orm import aliased
 
 from src.core.config import Settings, settings as default_settings
 from src.db.models import Base, Job, JobStatus, LLMCall, Payment, User, WataOrder
+from src.db import audit
 from src.llm.client import Usage
 
 log = logging.getLogger(__name__)
@@ -293,6 +294,7 @@ async def create_job(
         s.add(job)
         await s.flush()
         await s.refresh(job)
+        await audit.job_event(s, job, "job_created", "accepted")
         return job
 
 
@@ -303,7 +305,26 @@ async def get_job(job_id: uuid.UUID | str) -> Job | None:
 
 async def update_job(job_id: uuid.UUID | str, **values: Any) -> None:
     async with session() as s:
-        await s.execute(update(Job).where(Job.id == uuid.UUID(str(job_id))).values(**values))
+        stmt = update(Job).where(Job.id == uuid.UUID(str(job_id))).values(**values)
+        events = []
+        if values.get("source_key"):
+            events.append(("source_stored", "accepted"))
+        if values.get("delivered"):
+            events.append(("job_delivered", "done"))
+        terminal = {
+            JobStatus.DONE: ("job_done", "done"),
+            JobStatus.FAILED: ("job_failed", "failed"),
+            JobStatus.CANCELLED: ("job_cancelled", "cancelled"),
+        }.get(values.get("status"))
+        if terminal:
+            events.append(terminal)
+        if not events:
+            await s.execute(stmt)
+            return
+        job = (await s.execute(stmt.returning(Job))).scalar_one_or_none()
+        if job is not None:
+            for action, outcome in events:
+                await audit.job_event(s, job, action, outcome)
 
 
 async def mark_running(job_id: uuid.UUID | str, *, resume: bool = False) -> bool:
@@ -330,9 +351,11 @@ async def mark_running(job_id: uuid.UUID | str, *, resume: bool = False) -> bool
                     started_at=datetime.now(timezone.utc),
                     progress=0.0,
                 )
-                .returning(Job.id)
+                .returning(Job)
             )
         ).scalar_one_or_none()
+        if got is not None:
+            await audit.job_event(s, got, "job_running", "started")
         return got is not None
 
 
@@ -372,13 +395,14 @@ async def fail_if_still(
                     error_code=code[:32],
                     finished_at=datetime.now(timezone.utc),
                 )
-                .returning(Job.id)
+                .returning(Job)
             )
         ).scalar_one_or_none()
         if got is None:
             return False
+        await audit.job_event(s, got, "job_failed", "failed")
         if refund:
-            await _refund_job(s, got)
+            await _refund_job(s, got.id)
         return True
 
 
@@ -407,10 +431,11 @@ async def finish_if_running(job_id: uuid.UUID | str, **values: Any) -> bool:
                     finished_at=datetime.now(timezone.utc),
                     **values,
                 )
-                .returning(Job.id)
+                .returning(Job)
             )
         ).scalar_one_or_none()
         if got is not None:
+            await audit.job_event(s, got, "job_done", "done")
             return True
         now = (
             await s.execute(select(Job.status, Job.result_key).where(Job.id == jid))
@@ -526,6 +551,8 @@ async def _refund_job(s: AsyncSession, job_id: uuid.UUID | str) -> bool:
         return False
     owner, cost = row
     await s.execute(update(User).where(User.id == owner).values(balance=User.balance + cost))
+    await audit.add_safely(s, user_id=owner, source="job", action="job_refund", outcome="refunded",
+                    reference_id=job_id, event_key=f"job:{job_id}:refund")
     return True
 
 
@@ -1068,11 +1095,21 @@ async def set_wata_status(
     if transaction_id is not None:
         values["transaction_id"] = transaction_id[:64]
     async with session() as s:
-        await s.execute(
+        previous = (await s.execute(select(WataOrder.status).where(
+            WataOrder.id == uuid.UUID(str(order_id)), WataOrder.credited.is_(False)
+        ).with_for_update())).scalar_one_or_none()
+        row = (await s.execute(
             update(WataOrder)
             .where(WataOrder.id == uuid.UUID(str(order_id)), WataOrder.credited.is_(False))
             .values(**values)
-        )
+            .returning(WataOrder.user_id)
+        )).scalar_one_or_none()
+        if row is not None and previous != status:
+            await audit.add_safely(s, user_id=row, source="payment", action="wata_status",
+                            outcome={"paid": "done", "declined": "rejected", "mismatch": "failed",
+                                     "expired": "cancelled"}.get(status, "handled"),
+                            reference_id=order_id, error_code=status)
+
 
 
 # Статус, после которого заказ больше не спрашивают: наш mismatch (оплачено не

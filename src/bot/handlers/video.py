@@ -21,7 +21,7 @@ from src.core.config import settings
 from src.core.options import JobOptions, theme_label
 from src.core.i18n import error_text, lang_of, stage_title, t, tokens_text
 from src.core.preset import available
-from src.db import repo
+from src.db import audit, repo
 from src.db.models import JobStatus
 from src.pipeline import fit
 from src.storage.s3 import storage
@@ -145,6 +145,16 @@ async def on_video(message: Message, bot: Bot) -> None:
     media = message.video or message.video_note or message.document
     if media is None:
         return
+    async def rejected(code: str) -> None:
+        kind = "video" if message.video else "video_note" if message.video_note else "document"
+        await audit.record(
+            user_id=user.id, source="bot", action={"video": "video_upload",
+                "video_note": "video_note_upload", "document": "file_upload"}[kind],
+            outcome="rejected", kind=kind, size_bytes=getattr(media, "file_size", None),
+            duration_s=getattr(media, "duration", None), error_code=code,
+            event_key=f"bot:{user.id}:upload:{message.message_id}:rejected",
+        )
+
     db_user = await repo.upsert_user(
         user.id,
         username=user.username,
@@ -156,25 +166,30 @@ async def on_video(message: Message, bot: Bot) -> None:
     # Блокировка проверялась только в Mini App, а прямо боту заблокированный
     # пользователь по-прежнему слал видео и тратил воркер.
     if db_user.is_blocked:
+        await rejected("api.blocked")
         await message.answer(t("api.blocked", lang))
         return
 
     mime = getattr(media, "mime_type", None)
     if message.document is not None and mime and not mime.startswith("video/"):
+        await rejected("video.not_video")
         await message.answer(t("video.not_video", lang))
         return
 
     if await repo.active_jobs_count() >= settings.queue_max_size:
+        await rejected("video.queue_full")
         await message.answer(t("video.queue_full", lang))
         return
 
     duration = getattr(media, "duration", None)
     if duration and duration > settings.max_video_seconds:
+        await rejected("video.too_long")
         await message.answer(t("video.too_long", lang, max_m=f"{settings.max_video_minutes:.0f}"))
         return
 
     size = getattr(media, "file_size", None)
     if not settings.bot_api_url and size and size > CLOUD_BOT_API_MAX_MB * 1024 * 1024:
+        await rejected("video.too_big")
         await message.answer(
             t("video.too_big", lang, mb=CLOUD_BOT_API_MAX_MB), reply_markup=app_keyboard(None, lang)
         )
@@ -193,6 +208,7 @@ async def on_video(message: Message, bot: Bot) -> None:
             source_file_id=media.file_id,
             source_key=None,
             source_size=getattr(media, "file_size", None),
+            source_duration=duration,
             preset=preset,
             chat_id=message.chat.id,
             # Выбор, сделанный в приложении, действует и на ролик из чата: входа
@@ -204,9 +220,11 @@ async def on_video(message: Message, bot: Bot) -> None:
             queue_limit=settings.queue_max_size,
         )
     except repo.QueueFull:
+        await rejected("video.queue_full")
         await message.answer(t("video.queue_full", lang))
         return
     except repo.InsufficientBalance:
+        await rejected("video.no_balance")
         await message.answer(
             t("video.no_balance", lang, cost=tokens_text(settings.tokens_per_video, lang)),
             reply_markup=app_keyboard("balance", lang),

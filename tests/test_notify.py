@@ -57,7 +57,7 @@ async def test_silent_until_a_group_is_connected(stand):
 
 async def test_first_start_points_at_the_owners_group_and_keeps_a_later_choice(stand):
     notify.ensure_state(stand, now=T0)
-    assert notify.load_state(stand) == notify.State(notify.DEFAULT_CHAT_ID, T0, T0)
+    assert notify.load_state(stand) == notify.State(notify.DEFAULT_CHAT_ID, T0, T0, activity_since=T0)
     notify.save_state(notify.State(-100, T0, T0), stand)
     notify.ensure_state(stand, now=NOW)
     assert notify.load_state(stand).chat_id == -100
@@ -151,8 +151,9 @@ def test_failure_text_names_the_person_the_stage_and_the_cause():
     text = notify.failure_text(job, user, 3)
     assert "Кадрирую 9:16" in text and "@k" in text and "58 с, 91 МБ" in text
     assert "упало уже 3" in text
-    assert "кодом 234" in text and "Could not find tag" in text
-    assert "Stream #0:0 " not in text  # середина вывода ffmpeg не нужна
+    assert "Код: failed" in text
+    assert "кодом 234" not in text and "Could not find tag" not in text
+    assert "Stream #0:0 " not in text  # сырые ошибки не отправляются в группу
     assert "<b>x" not in notify.failure_text(
         Job(id=uuid.UUID(int=2), user_id=6, kind="video", version=2, error="<b>x"), None, 1
     )

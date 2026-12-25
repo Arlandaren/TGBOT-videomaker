@@ -40,8 +40,8 @@ from sqlalchemy import func, select
 
 from src.bot import stats
 from src.core.config import settings
-from src.db import repo
-from src.db.models import Job, JobStatus, Payment, User
+from src.db import audit, repo
+from src.db.models import ActivityEvent, Job, JobStatus, Payment, User
 
 log = logging.getLogger(__name__)
 router = Router(name="notify")
@@ -66,17 +66,20 @@ class State:
     payments_since: datetime
     # None — файл записан до уведомлений о сбоях: отсчёт с первого опроса.
     failures_since: datetime | None = None
+    activity_since: datetime | None = None
 
 
 def load_state(path: Path = STATE_FILE) -> State | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         failures = raw.get("failures_since")
+        activity = raw.get("activity_since")
         return State(
             int(raw["chat_id"]),
             datetime.fromisoformat(raw["users_since"]),
             datetime.fromisoformat(raw["payments_since"]),
             datetime.fromisoformat(failures) if failures else None,
+            datetime.fromisoformat(activity) if activity else None,
         )
     except FileNotFoundError:
         return None
@@ -94,6 +97,7 @@ def save_state(state: State, path: Path = STATE_FILE) -> None:
             "users_since": state.users_since.isoformat(),
             "payments_since": state.payments_since.isoformat(),
             **({"failures_since": state.failures_since.isoformat()} if state.failures_since else {}),
+            **({"activity_since": state.activity_since.isoformat()} if state.activity_since else {}),
         }),
         encoding="utf-8",
     )
@@ -105,7 +109,7 @@ def ensure_state(path: Path = STATE_FILE, now: datetime | None = None) -> None:
     if path.exists():
         return
     now = now or datetime.now(timezone.utc)
-    save_state(State(DEFAULT_CHAT_ID, users_since=now, payments_since=now), path)
+    save_state(State(DEFAULT_CHAT_ID, users_since=now, payments_since=now, activity_since=now), path)
 
 
 # ------------------------------------------------------------------ тексты
@@ -144,18 +148,6 @@ def payment_text(payment: Payment, user: User | None, count: int) -> str:
     ])
 
 
-# Сколько строк ошибки показывать: первая называет, что упало, последние —
-# почему (у ffmpeg причина в конце вывода, а между ними — перечень дорожек).
-ERROR_HEAD, ERROR_TAIL, ERROR_LINE = 1, 4, 200
-
-
-def error_excerpt(error: str | None) -> str:
-    lines = [line.strip() for line in (error or "").splitlines() if line.strip()]
-    if len(lines) > ERROR_HEAD + ERROR_TAIL:
-        lines = [*lines[:ERROR_HEAD], "…", *lines[-ERROR_TAIL:]]
-    return "\n".join(line[:ERROR_LINE] for line in lines)
-
-
 def failure_text(job: Job, user: User | None, failed: int) -> str:
     what = {"video": "Ролик", "cover": "Обложка"}.get(job.kind, html.escape(job.kind))
     if job.version > 1:
@@ -170,9 +162,9 @@ def failure_text(job: Job, user: User | None, failed: int) -> str:
     if failed > 1:
         lines.append(f"⚠ У этого человека за неделю упало уже {failed}")
     lines.append(f"Код: {html.escape(job.error_code or '?')} · <code>{job.id}</code>")
-    excerpt = error_excerpt(job.error)
-    if excerpt:
-        lines.append(f"<pre>{html.escape(excerpt)}</pre>")
+    # Exception text may include user file names, provider URLs, request data
+    # or credentials. Group notifications contain only the stable error code
+    # and processing stage; detailed diagnosis stays in restricted server logs.
     return "\n".join(lines)
 
 
@@ -270,17 +262,133 @@ async def poll_once(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None =
     return sent
 
 
+# Keep operational records separate from the legacy timestamp cursors. The DB
+# outbox marks rows only after send; concurrent same-timestamp events are safe.
+# Batches reduce Telegram traffic without collapsing any individual event.
+ACTIVITY_BATCH = 10
+_ACTIVITY_LABELS = {
+    "start": "Открыл бота", "help": "Справка", "language": "Язык", "preset": "Пресет",
+    "balance": "Баланс", "videos": "История роликов", "referral": "Реферальная программа",
+    "support": "Поддержка", "channel": "Канал", "stats": "Статистика",
+    "message": "Сообщение (без текста)", "callback": "Нажатие кнопки",
+    "video_upload": "Получено видео в чате", "file_upload": "Получен файл в чате",
+    "video_note_upload": "Получено видеосообщение", "photo": "Получено изображение",
+    "audio": "Получено аудио", "voice": "Получено голосовое",
+    "invoice": "Запрос платежа", "payment": "Получен сигнал оплаты",
+    "open_app": "Открыл Mini App", "upload_start": "Начал загрузку видео",
+    "upload_finish": "Завершил загрузку / запросил монтаж", "upload_cancel": "Отменил загрузку",
+    "upload_chunk_error": "Сбой загрузки части", "music": "Запрос музыки",
+    "send_video": "Повторная отправка результата", "open_editor": "Открыл редактор",
+    "edit_video": "Запрос новой версии", "music_upload": "Загрузка музыки",
+    "wish": "Изменение пожеланий", "edit_media": "Медиа редактора", "cover": "Запрос обложки",
+    "settings": "Настройки", "partner": "Партнёрство", "payment_history": "История оплат",
+    "wata_order": "Запрос платежа СБП", "wata_status": "Состояние платежа СБП",
+    "job_created": "Задача создана", "source_stored": "Видео загружено в хранилище",
+    "job_running": "Монтаж запущен", "job_done": "Видео сгенерировано",
+    "job_failed": "Задача завершилась ошибкой", "job_cancelled": "Задача отменена",
+    "job_delivered": "Готовый результат доставлен", "job_refund": "Токены возвращены",
+    "rerender": "Запрос перемонтажа", "rerender_running": "Перемонтаж запущен",
+    "rerender_done": "Перемонтаж завершён", "rerender_failed": "Ошибка перемонтажа",
+}
+_ACTIVITY_OUTCOMES = {
+    "attempt": "попытка", "handled": "обработано", "accepted": "принято",
+    "rejected": "отказ", "failed": "ошибка", "done": "готово", "started": "запуск",
+    "cancelled": "отменено", "refunded": "возврат",
+}
+
+
+def prepare_activity_state(path: Path = STATE_FILE, now: datetime | None = None) -> None:
+    """Initialize the legacy file before accepting new chat/Mini App actions."""
+    ensure_state(path=path, now=now)
+    state = load_state(path)
+    if state is not None and state.activity_since is None:
+        state.activity_since = now or datetime.now(timezone.utc)
+        save_state(state, path)
+
+
+def activity_text(event: ActivityEvent) -> str:
+    label = _ACTIVITY_LABELS.get(event.action, "Действие")
+    if event.action == "job_done" and event.kind == "cover":
+        label = "Обложка сгенерирована"
+    outcome = _ACTIVITY_OUTCOMES.get(event.outcome, "событие")
+    icon = "❌" if event.outcome in ("failed", "rejected") else "•"
+    lines = [
+        f"{icon} <b>{html.escape(label)}</b> · {html.escape(outcome)}",
+        f"UTC {event.created_at.strftime('%H:%M:%S')} · ID <code>{int(event.user_id)}</code>"
+        f" · {html.escape(event.source)} · событие <code>{str(event.id)[:12]}</code>",
+    ]
+    details = []
+    if event.reference_id:
+        details.append(f"ID задачи/файла <code>{event.reference_id}</code>")
+    if event.kind == "cover":
+        details.append("обложка")
+    if event.version:
+        details.append(f"версия {event.version}")
+    if event.size_bytes is not None:
+        details.append(f"исходник {event.size_bytes / 1e6:.1f} МБ")
+    if event.duration_s is not None:
+        details.append(f"{event.duration_s:.1f} с")
+    if event.http_status is not None:
+        details.append(f"HTTP {event.http_status}")
+    if event.error_code:
+        details.append(html.escape(event.error_code))
+    if details:
+        lines.append(" · ".join(details))
+    return "\n".join(lines)
+
+
+async def poll_activity(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None = None) -> int:
+    state = load_state(path)
+    if state is None:
+        return 0
+    if state.activity_since is None:
+        # An upgrade or /notify group change must not dump the historical ledger.
+        state.activity_since = now or datetime.now(timezone.utc)
+        save_state(state, path)
+    events = await audit.pending(since=state.activity_since, limit=ACTIVITY_BATCH)
+    if not events:
+        return 0
+    current = load_state(path)
+    if current is None or current.chat_id != state.chat_id or current.activity_since != state.activity_since:
+        return 0
+    text = "📋 <b>Действия Cliply</b>\n\n" + "\n\n".join(activity_text(event) for event in events)
+    try:
+        await bot.send_message(state.chat_id, text)
+    except TelegramMigrateToChat as exc:
+        current = load_state(path)
+        if current is None or current.chat_id != state.chat_id:
+            return 0
+        current.chat_id = exc.migrate_to_chat_id
+        save_state(current, path)
+        await bot.send_message(current.chat_id, text)
+    # At-least-once delivery on crash between Telegram and database write;
+    # individual event IDs let the operators identify duplicates.
+    await audit.published([event.id for event in events])
+    return len(events)
+
+
 async def run(bot: Bot) -> None:
     menu_tried = False
+    purge_after = 0.0
     while True:
         try:
-            ensure_state()
+            prepare_activity_state()
             if not menu_tried:
                 menu_tried = True
                 state = load_state()
                 if state is not None:
                     await show_menu(bot, state.chat_id)
-            await poll_once(bot)
+            tick = asyncio.get_running_loop().time()
+            if tick >= purge_after:
+                try:
+                    await audit.purge()
+                    purge_after = tick + 3600
+                except Exception as exc:
+                    log.warning("операционный журнал: срок хранения не обновлён (%s)", type(exc).__name__)
+            sent = await poll_once(bot)
+            if sent:
+                await asyncio.sleep(PAUSE_S)
+            await poll_activity(bot)
         except Exception as e:  # noqa: BLE001 — уведомления не повод ронять бота
             log.warning("уведомления не ушли: %s", e)
         await asyncio.sleep(POLL_S)
@@ -303,11 +411,12 @@ async def on_notify(message: Message) -> None:
     if state is None or state.chat_id != message.chat.id:
         now = datetime.now(timezone.utc)
         # Отсчёт с этой минуты: прошлые регистрации в группу не вываливаем.
-        save_state(State(message.chat.id, users_since=now, payments_since=now))
+        save_state(State(message.chat.id, users_since=now, payments_since=now, activity_since=now))
         log.info("уведомления: группа %s, подключил %s", message.chat.id, user.id)
     await show_menu(message.bot, message.chat.id)
     await message.answer(
-        "✅ Буду писать сюда о новых регистрациях и успешных оплатах.\n"
+        "✅ Буду писать сюда о регистрациях, оплатах и технических действиях (без файлов и текста).\n"
+        "Группа должна быть закрытой для посторонних; включите автоудаление сообщений через 7 дней.\n"
         "Цифры по запросу: /stats · /regs · /pays · /videos"
     )
 

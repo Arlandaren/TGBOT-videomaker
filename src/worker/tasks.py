@@ -29,7 +29,7 @@ from sqlalchemy.exc import DBAPIError
 
 from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, settings
 from src.core.logging import setup_logging
-from src.db import repo
+from src.db import audit, repo
 from src.db.models import JobStatus
 from src.core.options import JobOptions, apply_accent, apply_font, apply_grade, job_settings
 from src.llm.client import LLMClient, Usage
@@ -638,8 +638,12 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
     job = await repo.get_job(job_id)
     if job is None:
         await _rerender_failed(redis, job_id, preset, "failed")
+        await audit.record(user_id=job.user_id, source="worker", action="rerender_failed",
+                           outcome="failed", reference_id=job.id, error_code="failed")
         raise RuntimeError(f"задача {job_id} не найдена")
 
+    await audit.record(user_id=job.user_id, source="worker", action="rerender_running",
+                       outcome="started", reference_id=job.id)
     work = Path(settings.work_dir) / f"{job.id}-rerender"
     cancelled = False
     try:
@@ -783,6 +787,8 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
             }),
             ex=PROGRESS_TTL,
         )
+        await audit.record(user_id=job.user_id, source="worker", action="rerender_done",
+                           outcome="done", reference_id=job.id)
         return {"job_id": str(job.id), "preset": preset, "result_key": key}
     except asyncio.CancelledError:
         # Выкладка перезапускает воркер: arq поставит перерендер заново, поэтому
@@ -792,6 +798,8 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
     except JobError as e:
         log.warning("перерендер %s в «%s» отклонён: %s", job.id, preset, e)
         await _rerender_failed(redis, job_id, preset, e.code)
+        await audit.record(user_id=job.user_id, source="worker", action="rerender_failed",
+                           outcome="failed", reference_id=job.id, error_code=e.code)
         raise
     except Exception:  # noqa: BLE001 — поломка обязана дойти до чата, а не только до лога
         log.exception("перерендер %s в «%s» упал", job.id, preset)

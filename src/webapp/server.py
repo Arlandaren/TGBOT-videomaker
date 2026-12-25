@@ -49,7 +49,7 @@ from src.core.options import ACCENTS, FONTS, JobOptions, available_switches, the
 from src.core.preset import available, load_preset
 from src.core.ui_font import unicode_range
 from src.core.referral import code_of
-from src.db import repo
+from src.db import audit, repo
 from src.db.models import Job, JobStatus
 from src.payments import wata as wata_mod
 from src.pipeline.music import Track, load_catalog, music_spec
@@ -66,6 +66,7 @@ BOT_KEY = web.AppKey("bot", Bot)
 CFG_KEY = web.AppKey("cfg", Settings)
 USER_KEY = web.RequestKey("webapp_user", WebAppUser)
 LANG_KEY = web.RequestKey("webapp_lang", str)
+ACTIVITY_KEY = web.RequestKey("activity_metadata", dict)
 
 
 # ------------------------------------------------------------------ вспомогательное
@@ -95,6 +96,7 @@ async def _fail(request: web.Request, status: int, key: str, *, extra: dict[str,
     # 87, и по журналу нельзя было сказать, отказывал ли ему сервер или куски
     # просто перестали приходить: отказы не писались никуда.
     user = request.get(USER_KEY)
+    request.setdefault(ACTIVITY_KEY, {})["error_code"] = key
     log.info("api: %s %s → %d %s (пользователь %s)", request.method, request.path, status, key,
              getattr(user, "id", "?"))
     return _json_error(status, t(key, await _lang(request), **params), **(extra or {}))
@@ -467,6 +469,63 @@ async def auth_middleware(request: web.Request, handler):
         return _json_error(401, str(e))
     request[USER_KEY] = user
     return await handler(request)
+
+
+# Only explicit user-facing operations, never the polling GETs, raw paths, query
+# strings, HTTP headers, body (including video/authorization) or exception text.
+_ACTIVITY_ROUTES = {
+    ("GET", "/api/bootstrap"): "open_app",
+    ("POST", "/api/uploads"): "upload_start",
+    ("POST", "/api/uploads/{upload_id}/finish"): "upload_finish",
+    ("DELETE", "/api/uploads/{upload_id}"): "upload_cancel",
+    ("PUT", "/api/uploads/{upload_id}"): "upload_chunk_error",
+    ("POST", "/api/music"): "music",
+    ("POST", "/api/jobs/{job_id}/send"): "send_video",
+    ("GET", "/api/jobs/{job_id}/scenes"): "open_editor",
+    ("POST", "/api/jobs/{job_id}/edit"): "edit_video",
+    ("POST", "/api/jobs/{job_id}/music-upload"): "music_upload",
+    ("POST", "/api/wish"): "wish",
+    ("POST", "/api/edit-media"): "edit_media",
+    ("POST", "/api/covers"): "cover",
+    ("POST", "/api/invoice"): "invoice",
+    ("POST", "/api/wata/orders"): "wata_order",
+    ("POST", "/api/language"): "language",
+    ("POST", "/api/settings"): "settings",
+    ("GET", "/api/referrals"): "referral",
+    ("POST", "/api/partner"): "partner",
+    ("GET", "/api/payments"): "payment_history",
+}
+
+
+@web.middleware
+async def activity_middleware(request: web.Request, handler):
+    user = request.get(USER_KEY)
+    resource = request.match_info.route.resource
+    action = _ACTIVITY_ROUTES.get((request.method, resource.canonical if resource else ""))
+    if user is None or action is None:
+        return await handler(request)
+
+    async def emit(status: int):
+        # Individual successful chunks can number in the hundreds for one file;
+        # record the upload itself at start/finish, but retain rejected chunks.
+        if action == "upload_chunk_error" and status < 400:
+            return
+        await audit.record(
+            user_id=user.id, source="webapp", action=action,
+            outcome="failed" if status >= 500 else "rejected" if status >= 400 else "accepted",
+            http_status=status, **request.get(ACTIVITY_KEY, {}),
+        )
+
+    try:
+        response = await handler(request)
+    except web.HTTPException as exc:
+        await emit(exc.status)
+        raise
+    except Exception:
+        await emit(500)
+        raise
+    await emit(response.status)
+    return response
 
 
 async def _db_user(request: web.Request):
@@ -951,6 +1010,7 @@ async def upload_start(request: web.Request) -> web.Response:
     user: WebAppUser = request[USER_KEY]
     body = await request.json()
     size = int(body.get("size") or 0)
+    request.setdefault(ACTIVITY_KEY, {}).update(size_bytes=size, kind="video")
     if size <= 0:
         return await _fail(request, 400, "api.empty_file")
     if size > cfg.webapp_max_upload_mb * 1024 * 1024:
@@ -985,6 +1045,7 @@ async def upload_start(request: web.Request) -> web.Response:
         return await _fail(request, 507, "api.no_space")
 
     upload_id = uuid.uuid4().hex
+    request.setdefault(ACTIVITY_KEY, {})["reference_id"] = upload_id
     folder = _upload_dir(cfg, upload_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "data").touch()
@@ -1026,6 +1087,9 @@ async def _own_upload(
         return await _fail(request, 404, "api.upload_not_found")
     if meta.get("user_id") != user.id:
         return await _fail(request, 404, "api.upload_not_found")
+    event_meta = request.setdefault(ACTIVITY_KEY, {})
+    if "reference_id" not in event_meta:
+        event_meta.update(reference_id=upload_id, size_bytes=meta.get("size"), kind="video")
     return folder, meta
 
 
@@ -1331,6 +1395,8 @@ async def upload_finish(request: web.Request) -> web.Response:
         for extra_folder in extra_folders:
             shutil.rmtree(extra_folder, ignore_errors=True)
 
+    request.setdefault(ACTIVITY_KEY, {}).update(reference_id=job.id, duration_s=job.source_duration,
+                                                kind=job.kind, version=job.version)
     log.info("приём %s: принят, пользователь %s → ролик %s", folder.name[len(CLAIMED_PREFIX):], user.id, job.id)
     try:
         # Выбор из приложения действует и на следующий ролик из чата.
@@ -1557,6 +1623,8 @@ async def _own_job(request: web.Request, user: WebAppUser) -> Job | None:
         return None
     if job is None or job.user_id != user.id:
         return None
+    request.setdefault(ACTIVITY_KEY, {}).update(
+        reference_id=job.id, kind=getattr(job, "kind", None), version=getattr(job, "version", None))
     return job
 
 
@@ -2060,6 +2128,7 @@ async def wata_order(request: web.Request) -> web.Response:
         order = await repo.create_wata_order(
             user_id=user.id, tokens=package.tokens, rub=package.rub, amount_minor=amount,
         )
+    request.setdefault(ACTIVITY_KEY, {})["reference_id"] = order.id
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=cfg.wata_link_minutes)
     try:
         link = await client.create_link(
@@ -2611,7 +2680,7 @@ async def no_cache_static(request: web.Request, handler):
 def create_app(bot: Bot, cfg: Settings) -> web.Application:
     # Кусок загрузки плюс запас на заголовки; целиком файл сюда не приходит никогда.
     app = web.Application(
-        middlewares=[auth_middleware, no_cache_static],
+        middlewares=[auth_middleware, activity_middleware, no_cache_static],
         client_max_size=(cfg.webapp_chunk_mb + 1) * 1024 * 1024,
     )
     app[BOT_KEY] = bot

@@ -20,6 +20,7 @@ from aiogram.methods import GetUpdates
 from src.bot import notify
 from src.bot.handlers import admin, common, fallback, menu, payments, video
 from src.bot.keyboards import set_webapp_url
+from src.bot.middlewares.audit import OperationalAudit
 from src.core.config import settings
 from src.core.i18n import DEFAULT_LANG, t
 from src.core.logging import setup_logging
@@ -223,6 +224,8 @@ async def main() -> None:
     await sync_bot_name(bot, me.first_name)
 
     dp = Dispatcher()
+    dp.message.outer_middleware(OperationalAudit())
+    dp.callback_query.outer_middleware(OperationalAudit())
     # Первым: сообщения из групп не должны доходить до обработчиков личного чата.
     dp.include_router(notify.router)
     dp.include_router(admin.router)
@@ -237,6 +240,11 @@ async def main() -> None:
     # Последним: подбирает текст, который не взял никто, включая старые кнопки.
     dp.include_router(fallback.router)
 
+    # Start audit cursor before both user-facing entry points accept actions.
+    try:
+        notify.prepare_activity_state()
+    except OSError as exc:
+        log.warning("уведомления: не удалось подготовить состояние (%s)", type(exc).__name__)
     runner, tunnel = await start_webapp(bot)
     try:
         await bot.delete_webhook(drop_pending_updates=True)

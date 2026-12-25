@@ -10,12 +10,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
-from src.db import repo
+from src.db import audit, repo
 from src.payments.wata import Transaction
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,16 @@ async def settle(order: Any, transactions: Sequence[Transaction], *,
     if order.credited or order.status in repo.WATA_CLOSED:
         return done(order.status)
     mine = [t for t in transactions if t.order_id == str(order.id) and t.kind == "Payment"]
+    # One durable operational event per rejected attempt, even if the order
+    # remains declined across polls or the user retries the same live link.
+    # Neither payment processing nor the number of WATA requests changes.
+    for tx in mine:
+        if tx.status == "Declined":
+            digest = hashlib.sha256(tx.id.encode("utf-8")).hexdigest()
+            await audit.record(user_id=order.user_id, source="payment", action="wata_decline",
+                               outcome="rejected", reference_id=order.id,
+                               error_code=tx.error_code or "declined",
+                               event_key=f"wata:decline:{order.id}:{digest}")
     paid = [t for t in mine if t.status == "Paid"]
     if paid:
         tx = paid[0]

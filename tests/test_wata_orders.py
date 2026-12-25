@@ -40,9 +40,9 @@ async def new_order(link_id: str = "link-1", *, expires_in: timedelta = timedelt
 
 
 def tx(order, status: str = "Paid", *, tid: str = "t-1", amount: int = 109900, currency: str = "RUB",
-       kind: str = "Payment") -> Transaction:
+       kind: str = "Payment", error_code: str | None = None) -> Transaction:
     return Transaction(id=tid, order_id=str(order.id), status=status, kind=kind,
-                       amount_minor=amount, currency=currency)
+                       amount_minor=amount, currency=currency, error_code=error_code)
 
 
 async def test_a_paid_order_credits_its_tokens_once(user):
@@ -183,3 +183,18 @@ async def test_orders_are_counted_per_user(user):
     since = datetime.now(timezone.utc) - timedelta(minutes=10)
     assert await repo.count_wata_orders(1001, since=since) == 3
     assert await repo.count_wata_orders(1002, since=since) == 0
+
+async def test_each_declined_attempt_is_audited_once_even_when_order_stays_declined(user):
+    from sqlalchemy import select
+    from src.db.models import ActivityEvent
+    order = await new_order()
+    attempt = tx(order, "Declined", tid="declined-one", error_code="wata.payment.tra_2999")
+    await orders.settle(order, [attempt])
+    await orders.settle(await repo.get_wata_order(order.id), [attempt])
+    second = tx(order, "Declined", tid="declined-two", error_code="wata.payment.tra_2002")
+    await orders.settle(await repo.get_wata_order(order.id), [attempt, second])
+    async with repo.session() as session:
+        codes = (await session.execute(select(ActivityEvent.error_code).where(
+            ActivityEvent.reference_id == order.id, ActivityEvent.action == "wata_decline"))).scalars().all()
+    assert sorted(codes) == ["wata.payment.tra_2002", "wata.payment.tra_2999"]
+    assert await balance_of() == 0

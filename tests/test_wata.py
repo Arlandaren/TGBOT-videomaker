@@ -80,7 +80,8 @@ async def test_transactions_are_read_in_one_request_since_a_moment():
              "amount": 1099.0, "currency": "RUB", "creationTime": "2026-12-13T18:01:00Z"},
             # Строкой сумма тоже бывает (так она записана в таблице доки).
             {"id": "t2", "orderId": "ord-2", "status": "Declined", "kind": "Payment",
-             "amount": "2799.00", "currency": "RUB"},
+             "amount": "2799.00", "currency": "RUB", "errorCode": "Payment:TRA_2999",
+             "errorDescription": "private provider text"},
             # Чужая оплата без номера заказа (ссылка из кабинета) — не наша.
             {"id": "t3", "orderId": None, "status": "Paid", "kind": "Payment", "amount": 10, "currency": "RUB"},
         ]})
@@ -93,7 +94,7 @@ async def test_transactions_are_read_in_one_request_since_a_moment():
         wata.Transaction(id="t1", order_id="ord-1", status="Paid", kind="Payment",
                          amount_minor=109900, currency="RUB"),
         wata.Transaction(id="t2", order_id="ord-2", status="Declined", kind="Payment",
-                         amount_minor=279900, currency="RUB"),
+                         amount_minor=279900, currency="RUB", error_code="wata.payment.tra_2999"),
     ]
 
 
@@ -152,3 +153,8 @@ def test_a_poll_faster_than_the_wata_limit_is_a_config_error():
 def test_an_http_return_url_is_a_config_error():
     with pytest.raises(ValueError):
         Settings(_env_file=None, wata_return_url="http://example.com")
+
+def test_wata_error_code_validation():
+    assert wata.normalize_error_code("Payment:TRA_1019") == "wata.payment.tra_1019"
+    assert wata.normalize_error_code("unsafe arbitrary description") is None
+    assert wata.normalize_error_code(None) is None

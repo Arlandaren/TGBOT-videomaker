@@ -60,6 +60,17 @@ class Transaction:
     kind: str  # Payment или Refund
     amount_minor: int
     currency: str
+    error_code: str | None = None  # safe WATA error identifier, not errorDescription
+
+
+def normalize_error_code(value: Any) -> str | None:
+    # WATA publishes identifiers such as Payment:TRA_2999. Never retain the
+    # arbitrary provider description, payer data, or response body in audit.
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,20}:[A-Za-z]{2,10}_[0-9]{1,8}", value):
+        code = "wata." + value.lower().replace(":", ".")
+        if len(code) <= 48:
+            return code
+    return None
 
 
 def enabled(cfg: Settings) -> bool:
@@ -166,6 +177,7 @@ class WataClient:
                     id=str(item["id"]), order_id=str(item["orderId"]),
                     status=str(item["status"]), kind=str(item.get("kind") or "Payment"),
                     amount_minor=_minor(item["amount"]), currency=str(item["currency"]),
+                    error_code=normalize_error_code(item.get("errorCode")),
                 ))
             except (KeyError, TypeError, ValueError) as e:
                 raise WataError("bad_response", f"транзакция без полей: {e}") from e

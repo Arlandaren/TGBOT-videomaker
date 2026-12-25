@@ -173,6 +173,29 @@ _ERROR_REASONS = {
     "api.no_balance_edit": ("Недостаточно токенов для новой версии.", "Баланс и стоимость перемонтажа."),
     "api.no_balance_cover": ("Недостаточно токенов для обложки.", "Баланс и стоимость обложки."),
     "api.pay_failed": ("Платёжная система не смогла создать счёт.", "Доступность платёжного API и ответ провайдера в логах."),
+    "declined": ("WATA отклонила попытку оплаты; точный код не предоставлен.",
+                 "Статус в кабинете WATA; если ссылка действует, клиент может повторить оплату."),
+    "mismatch": ("Сумма или валюта подтверждённого платежа не совпала с заказом.",
+                 "Сверить операцию в кабинете WATA; не начислять токены до сверки."),
+    "expired": ("Срок платёжной ссылки истёк без подтверждённой оплаты.",
+                "Создать новую ссылку только после проверки отсутствия поздней оплаты."),
+    # Fixed meanings from WATA's published error code reference.
+    "wata.payment.tra_1005": ("Недопустимая сумма транзакции.", "Настройки суммы и лимиты терминала."),
+    "wata.payment.tra_1006": ("Недопустимая валюта.", "Валюту заказа и терминала."),
+    "wata.payment.tra_1013": ("Выбранный способ оплаты не подключён или не поддерживается терминалом.", "Настройки СБП в WATA."),
+    "wata.payment.tra_1019": ("WATA не получила ожидаемый ответ предоплатного вебхука.", "Настройки предоплатного вебхука терминала и его доступность."),
+    "wata.payment.tra_2002": ("Недостаточно средств для платежа.", "Клиенту проверить доступный баланс."),
+    "wata.payment.tra_2004": ("Платёж отклонён проверкой безопасности.", "Уточнить у WATA или банка; не обходить ограничения."),
+    "wata.payment.tra_2006": ("Банк-эмитент отклонил операцию.", "Клиенту обратиться в свой банк."),
+    "wata.payment.tra_2009": ("Платёжная сеть отклонила операцию или неверен CVV.", "Уточнить у WATA согласно фактическому методу оплаты."),
+    "wata.payment.tra_2012": ("Плательщик отказался от операции.", "Если хочет оплатить, повторить попытку."),
+    "wata.payment.tra_2013": ("Некорректно сформирована операция на стороне эквайера.", "Сверить детали операции в WATA."),
+    "wata.payment.tra_2020": ("Ограничение банка по карте.", "Клиенту уточнить ограничение у банка."),
+    "wata.payment.tra_2021": ("Банк не разрешил операцию.", "Клиенту уточнить причину у банка."),
+    "wata.payment.tra_2022": ("Превышен лимит суммы операции.", "Уточнить лимит банка."),
+    "wata.payment.tra_2024": ("Превышен лимит операций.", "Уточнить лимит банка."),
+    "wata.payment.tra_2999": ("WATA не смогла провести платёж; более конкретная причина не указана.",
+                              "Детали операции в кабинете WATA или поддержка провайдера."),
     "api.resend_failed": ("Telegram не принял повторную отправку результата.", "Доступ бота к чату и доступность Telegram."),
     "render_disk_full": ("На рабочем томе закончилось место при перемонтаже.", "Свободное место и рабочие файлы."),
     "render_timeout": ("Перемонтаж превысил тайм-аут.", "Нагрузку и этапы воркера в логах."),
@@ -436,6 +459,7 @@ _ACTIVITY_LABELS = {
     "wish": "Изменение пожеланий", "edit_media": "Медиа редактора", "cover": "Запрос обложки",
     "settings": "Настройки", "partner": "Партнёрство", "payment_history": "История оплат",
     "wata_order": "Запрос платежа СБП", "wata_status": "Состояние платежа СБП",
+    "wata_decline": "Попытка платежа отклонена WATA",
     "job_created": "Задача создана", "source_stored": "Видео загружено в хранилище",
     "job_running": "Монтаж запущен", "job_done": "Видео сгенерировано",
     "job_failed": "Задача завершилась ошибкой", "job_cancelled": "Задача отменена",
@@ -509,7 +533,8 @@ def activity_text(event: ActivityEvent, username: str | None = None,
     ]
     details = []
     if event.reference_id:
-        details.append(f"ID задачи/файла <code>{event.reference_id}</code>")
+        reference_label = "ID заказа" if event.action.startswith("wata_") else "ID задачи/файла"
+        details.append(f"{reference_label} <code>{event.reference_id}</code>")
     if event.kind == "cover":
         details.append("обложка")
     if event.version:
@@ -521,7 +546,11 @@ def activity_text(event: ActivityEvent, username: str | None = None,
     if event.http_status is not None:
         details.append(f"HTTP {event.http_status}")
     if event.error_code:
-        details.append(html.escape(event.error_code))
+        code = event.error_code
+        match = re.fullmatch(r"wata\.([a-z][a-z0-9]{1,20})\.([a-z]{2,10}_[0-9]{1,8})", code)
+        if match:
+            code = f"WATA {match.group(1).capitalize()}:{match.group(2).upper()}"
+        details.append(html.escape(code))
     if details:
         lines.append(" · ".join(details))
     if event.outcome in ("failed", "rejected"):

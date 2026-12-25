@@ -28,6 +28,7 @@ import html
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -306,15 +307,33 @@ def prepare_activity_state(path: Path = STATE_FILE, now: datetime | None = None)
         save_state(state, path)
 
 
-def activity_text(event: ActivityEvent) -> str:
+async def activity_usernames(events: list[ActivityEvent]) -> dict[int, str | None]:
+    """Look up current public Telegram handles at delivery time, not in the ledger."""
+    user_ids = {event.user_id for event in events}
+    if not user_ids:
+        return {}
+    try:
+        async with repo.session() as session:
+            rows = await session.execute(select(User.id, User.username).where(User.id.in_(user_ids)))
+            return dict(rows.all())
+    except Exception as exc:
+        # A username lookup is optional; never delay an event over a missing handle.
+        log.warning("activity username lookup failed: %s", type(exc).__name__)
+        return {}
+
+
+def activity_text(event: ActivityEvent, username: str | None = None) -> str:
     label = _ACTIVITY_LABELS.get(event.action, "Действие")
     if event.action == "job_done" and event.kind == "cover":
         label = "Обложка сгенерирована"
     outcome = _ACTIVITY_OUTCOMES.get(event.outcome, "событие")
     icon = "❌" if event.outcome in ("failed", "rejected") else "•"
+    # Telegram usernames contain only letters, digits and underscores. Invalid or
+    # absent handles fall back to ID; never interpolate arbitrary profile text.
+    handle = f"@{username} · " if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", username) else ""
     lines = [
         f"{icon} <b>{html.escape(label)}</b> · {html.escape(outcome)}",
-        f"UTC {event.created_at.strftime('%H:%M:%S')} · ID <code>{int(event.user_id)}</code>"
+        f"UTC {event.created_at.strftime('%H:%M:%S')} · {handle}ID <code>{int(event.user_id)}</code>"
         f" · {html.escape(event.source)} · событие <code>{str(event.id)[:12]}</code>",
     ]
     details = []
@@ -351,7 +370,14 @@ async def poll_activity(bot: Bot, *, path: Path = STATE_FILE, now: datetime | No
     current = load_state(path)
     if current is None or current.chat_id != state.chat_id or current.activity_since != state.activity_since:
         return 0
-    text = "📋 <b>Действия Cliply</b>\n\n" + "\n\n".join(activity_text(event) for event in events)
+    usernames = await activity_usernames(events)
+    # A group change during the lookup must not publish events to the old group.
+    current = load_state(path)
+    if current is None or current.chat_id != state.chat_id or current.activity_since != state.activity_since:
+        return 0
+    text = "📋 <b>Действия Cliply</b>\n\n" + "\n\n".join(
+        activity_text(event, usernames.get(event.user_id)) for event in events
+    )
     try:
         await bot.send_message(state.chat_id, text)
     except TelegramMigrateToChat as exc:

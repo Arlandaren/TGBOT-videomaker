@@ -128,8 +128,13 @@ async def test_group_send_failure_retries_same_events_and_group_move_drops_backl
     async def mark(ids):
         published.extend(ids)
 
+    async def usernames(events):
+        assert [item.user_id for item in events] == [42]
+        return {42: "tester_42"}
+
     monkeypatch.setattr(audit, "pending", pending)
     monkeypatch.setattr(audit, "published", mark)
+    monkeypatch.setattr(notify, "activity_usernames", usernames)
     with pytest.raises(RuntimeError, match="offline"):
         await notify.poll_activity(FakeBot(fail=True), path=path)
     assert published == []
@@ -138,6 +143,7 @@ async def test_group_send_failure_retries_same_events_and_group_move_drops_backl
     assert published == [event.id]
     assert bot.sent[0][0] == -100
     assert "Видео сгенерировано" in bot.sent[0][1]
+    assert "@tester_42" in bot.sent[0][1] and "ID <code>42</code>" in bot.sent[0][1]
     assert str(event.reference_id) in bot.sent[0][1]
     assert await notify.poll_activity(bot, path=path) == 0
     published.clear()
@@ -151,7 +157,7 @@ async def test_group_send_failure_retries_same_events_and_group_move_drops_backl
 async def test_db_job_transitions_are_durable_and_idempotent(db):
     from sqlalchemy import select
 
-    await repo.upsert_user(42, first_name="Private")
+    await repo.upsert_user(42, first_name="Private", username="known_user")
     job = await repo.create_job(42, source_file_id="tg-secret", source_key=None,
                                 source_size=12345, preset="pulse")
     await repo.update_job(job.id, source_key="private-storage-key", source_duration=15.0)
@@ -173,7 +179,14 @@ async def test_db_job_transitions_are_durable_and_idempotent(db):
     got = [row.action for row in rows]
     assert got == ["job_created", "source_stored", "job_running", "job_running",
                    "job_done", "job_delivered", "job_created", "job_failed"]
-    messages = "\n".join(notify.activity_text(row) for row in rows)
+    handles = await notify.activity_usernames(rows)
+    assert handles == {42: "known_user"}
+    messages = "\n".join(notify.activity_text(row, handles.get(row.user_id)) for row in rows)
+    assert messages.count("@known_user") == len(rows)
+    assert "ID <code>42</code>" in messages
+    assert "@known_user" not in notify.activity_text(rows[0])
+    assert "<script>" not in notify.activity_text(rows[0], "<script>")
+    assert "ID <code>42</code>" in notify.activity_text(rows[0], "<script>")
     assert not any(x in messages for x in ("Private", "tg-secret", "private-storage-key",
                                            "private-result-key", "sensitive exception"))
     pending = await audit.pending(since=datetime.now(timezone.utc)-timedelta(minutes=1))

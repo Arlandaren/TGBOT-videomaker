@@ -97,7 +97,9 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
  const accent=PALETTE[scene.accent??"rose"]??PALETTE.rose,headline=short(scene.headline,64),subtitle=short(scene.subtitle,72);
  const items=(scene.items??[]).slice(0,3).map(s=>short(s,34)).filter(Boolean);
  const side=scene.placement==="left"||scene.placement==="right",bottom=scene.placement==="bottom",edge=unit*.058;
- const boxWidth=side?Math.min(width*.36,unit*.77):Math.min(width-2*edge,unit*(portrait?1:1.52));
+ const panel=scene.template==="cards"||scene.template==="chart"||scene.template==="compare";
+ const lowerPanel=portrait&&panel;
+ const boxWidth=side?Math.min(width*(lowerPanel?.66:.36),unit*.77):Math.min(width-2*edge,unit*(portrait?1:1.52));
  const maskBlock=scene.behind&&scene.template==="hero"?eligible.find(b=>b.behind&&b.behind.first<=Math.round(scene.start*fps)&&b.behind.last>=Math.round(scene.end*fps)-1&&masks[b.behind.dir]?.length):undefined;
  const mask=maskBlock?behindStyle(maskBlock,frame,masks,camera):{};
  const duplicate=Boolean(maskBlock?.lines.flat().map(w=>w.text).join(" ").trim()===headline.trim());
@@ -106,19 +108,19 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
  // A mask is needed before allowing large lettering to intrude into the subject zone.
  // Otherwise honor the planner's explicit edge and keep graphics inside its addressable band.
  const base:React.CSSProperties={position:"absolute",pointerEvents:"none",fontFamily:font,width:boxWidth,color:ink,boxSizing:"border-box",opacity,
- transform:`translateY(${(1-q)*unit*.024*(bottom?1:-1)}px)`,...(side?{[scene.placement==="right"?"right":"left"]:edge,top:height*.14}:
- {left:(width-boxWidth)/2,[bottom?"bottom":"top"]:bottom?unit*.13:height*(masked?.145:.052)})};
+ transform:`translateY(${(1-q)*unit*.024*(bottom?1:-1)}px)`,...(side?{[scene.placement==="right"?"right":"left"]:edge,...(lowerPanel?{bottom:height*.16}:{top:height*.14})}:
+ {left:(width-boxWidth)/2,...(lowerPanel?{bottom:height*.145}:{[bottom?"bottom":"top"]:bottom?unit*.13:height*(masked?.022:.052)})})};
  const subLabel=fitWords(subtitle,boxWidth,unit*.032,unit*.024);
- const sub=<div style={{fontSize:subLabel.size,fontWeight:800,lineHeight:1.12,marginTop:unit*.016,color:bottom?paper:ink,...titleStroke(unit,bottom),...wordWrap}}>{subLabel.text}</div>;
- const maxType=side?.082:.108;
+ const sub=<div style={{fontSize:subLabel.size,fontWeight:800,lineHeight:1.12,marginTop:unit*.016,color:(bottom||lowerPanel)?paper:ink,...titleStroke(unit,bottom||lowerPanel),...wordWrap}}>{subLabel.text}</div>;
+ const maxType=side?(lowerPanel?.095:.082):.108;
  const ctaLabel=fitWords(items[0]??"",boxWidth-unit*.22,unit*.043,unit*.028);
  return <AbsoluteFill style={{pointerEvents:"none",...mask}}><div style={base}>
   {scene.template==="hero"&&<>
-   {!duplicate&&<Type text={headline} unit={unit} width={boxWidth} accent={accent} max={masked?.185:side?.105:.144} force={masked} align="center" progress={q}/>}
+   {!duplicate&&<Type text={headline} unit={unit} width={boxWidth} accent={accent} max={masked?.155:side?.105:.144} force={masked} align="center" progress={q}/>}
    <Strokes color={accent} width={boxWidth} unit={unit} progress={q}/>{subtitle&&sub}
   </>}
   {scene.template==="cards"&&<>
-   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={maxType} progress={q}/>
+   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={maxType} dark={lowerPanel} progress={q}/>
    {items.length>0&&<div style={{display:"flex",flexDirection:side?"column":"row",justifyContent:"space-between",alignItems:side?"flex-start":"flex-end",gap:unit*.014,marginTop:unit*.030}}>
     {items.map((s,i)=><div key={i} style={{zIndex:i===1?2:1,transform:`translate(${side?(i%2)*unit*.017:0}px,${i%2===0?unit*.015:-unit*.008}px)`}}>
      <FloatCard accent={accent} unit={unit} index={i} text={s} reveal={step(i+1)} width={side?boxWidth-unit*.028:(boxWidth-unit*.028)/Math.max(2,items.length)}/>
@@ -126,11 +128,11 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
    </div>}
   </>}
   {scene.template==="chart"&&<>
-   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={maxType} progress={q}/>
+   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={maxType} dark={lowerPanel} progress={q}/>
    <Chart accent={accent} unit={unit} width={boxWidth} reveal={step(1)} items={items}/>
   </>}
   {scene.template==="compare"&&<>
-   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={maxType} progress={q}/>
+   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={maxType} dark={lowerPanel} progress={q}/>
    <Compare items={items} accent={accent} unit={unit} width={boxWidth} progress={step(1)} side={side}/>
   </>}
   {scene.template==="cta"&&<>

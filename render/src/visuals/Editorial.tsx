@@ -16,19 +16,28 @@ const smooth=(t:number)=>1-Math.pow(1-Math.max(0,Math.min(1,t)),3);
 const short=(s:string|undefined,n:number)=>Array.from(s??"").slice(0,n).join("");
 const chars=(s:string)=>Array.from(s).length;
 const shadow="0 10px 25px rgba(14,20,34,.25)";
-const titleStroke=(unit:number):React.CSSProperties=>({WebkitTextStroke:`${unit*.0017}px ${paper}`,paintOrder:"stroke fill",textShadow:"0 3px 10px #0003"});
-function linesOf(text:string):string[]{
+const titleStroke=(unit:number,dark=false):React.CSSProperties=>({WebkitTextStroke:`${unit*(dark?.004:.0017)}px ${dark?ink:paper}`,paintOrder:"stroke fill",textShadow:dark?"0 3px 12px #0008":"0 3px 10px #0003"});
+// Montserrat bold Cyrillic can be wide; reserve a conservative glyph width.
+// Keep words intact; only an unavoidably long token gets an explicit ellipsis.
+export function fitWords(text:string,width:number,max:number,min:number){
+ const words=text.trim().split(/\s+/).filter(Boolean);
+ const size=Math.max(Math.min(min,max),Math.min(max,width/(Math.max(1,...words.map(chars))*.88)));
+ const capacity=Math.max(2,Math.floor(width/(size*.88)));
+ return {size,text:words.map(w=>chars(w)>capacity?Array.from(w).slice(0,capacity-1).join("")+"…":w).join(" ")};
+}
+const wordWrap:React.CSSProperties={overflowWrap:"normal",wordBreak:"normal",hyphens:"none"};
+function linesOf(text:string,force=false):string[]{
   const words=text.trim().split(/\s+/);
-  if(words.length<2||chars(text)<15)return [text];
+  if(words.length<2||(!force&&chars(text)<15))return [text];
   let pivot=1;
   for(let i=2;i<words.length;i++)if(Math.abs(chars(words.slice(0,i).join(" "))-chars(text)/2)<Math.abs(chars(words.slice(0,pivot).join(" "))-chars(text)/2))pivot=i;
   return [words.slice(0,pivot).join(" "),words.slice(pivot).join(" ")];
 }
-function Type({text,unit,width,accent,max=.10,align="left",progress=1}:{text:string;unit:number;width:number;accent:string;max?:number;align?:"left"|"center"|"right";progress?:number}){
- const lines=linesOf(text);
- const px=Math.min(unit*max,width/(Math.max(...lines.map(chars),1)*.69));
- return <div style={{fontSize:px,fontFamily:font,fontWeight:900,lineHeight:.94,letterSpacing:"-.055em",textAlign:align,...titleStroke(unit)}}>
- {lines.map((l,i)=><div key={i} style={{color:i===lines.length-1?accent:ink,clipPath:`inset(0 ${(1-progress)*100}% 0 0)`,overflowWrap:"anywhere"}}>{l}</div>)}
+function Type({text,unit,width,accent,max=.10,align="left",progress=1,force=false,dark=false}:{text:string;unit:number;width:number;accent:string;max?:number;align?:"left"|"center"|"right";progress?:number;force?:boolean;dark?:boolean}){
+ const lines=linesOf(text,force);
+ const px=Math.min(unit*max,width/(Math.max(...lines.map(chars),1)*.80));
+ return <div style={{fontSize:px,fontFamily:font,fontWeight:900,lineHeight:.94,letterSpacing:"-.055em",textAlign:align,...titleStroke(unit,dark)}}>
+ {lines.map((l,i)=><div key={i} style={{color:dark?paper:i===lines.length-1?accent:ink,whiteSpace:"nowrap",clipPath:`inset(0 ${(1-progress)*100}% 0 0)`,...wordWrap}}>{l}</div>)}
  </div>;
 }
 function Strokes({color,width,unit,progress}:{color:string;width:number;unit:number;progress:number}){
@@ -42,18 +51,19 @@ function Mark({color,size}:{color:string;size:number}){
 }
 function FloatCard({accent,unit,index,text,reveal,width}:{accent:string;unit:number;index:number;text:string;reveal:number;width:number}){
  const q=smooth(reveal),dark=index===1,fill=dark?accent:paper;
+ const label=fitWords(text,width-unit*.048-4,unit*.046,unit*.027);
  return <div style={{width,minWidth:0,position:"relative",boxSizing:"border-box",background:fill,color:dark?paper:ink,
  border:`1px solid ${dark?accent:"#FFFFFF"}`,borderRadius:unit*.026,padding:unit*.024,boxShadow:shadow,
  transform:`translateY(${(1-q)*unit*.055}px) rotate(${[-5,3,-2][index]}deg) scale(${.92+.08*q})`,opacity:q}}>
    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:unit*.025,fontWeight:800,color:dark?paper:accent}}>
      <span>{String(index+1).padStart(2,"0")}</span><span style={{display:"block",width:unit*.033,height:unit*.033,borderRadius:"50%",border:"2px solid currentColor"}}/>
    </div>
-   <div style={{marginTop:unit*.018,fontSize:Math.min(unit*.046,width/(Math.max(8,Math.min(16,chars(text)))*.64)),fontWeight:800,lineHeight:1.02,overflowWrap:"anywhere"}}>{text}</div>
+   <div style={{marginTop:unit*.018,fontSize:label.size,fontWeight:800,lineHeight:1.03,...wordWrap}}>{label.text}</div>
    <div style={{height:unit*.007,width:"50%",background:dark?paper:accent,marginTop:unit*.025,borderRadius:unit*.01,opacity:.72}}/>
  </div>;
 }
 function Chart({accent,unit,width,reveal,items}:{accent:string;unit:number;width:number;reveal:number;items:string[]}){
- const q=smooth(reveal);
+ const q=smooth(reveal),stack=width<unit*.64;
  return <div style={{position:"relative",marginTop:unit*.018,background:ink,color:paper,padding:unit*.018,borderRadius:unit*.025,boxShadow:shadow}}>
    <svg aria-hidden width="100%" height={Math.min(unit*.15,width*.28)} viewBox="0 0 400 116" preserveAspectRatio="none" style={{display:"block"}}>
       <path d="M10 28H390M10 58H390M10 88H390" stroke={paper} opacity=".15" strokeDasharray="5 7"/>
@@ -61,8 +71,8 @@ function Chart({accent,unit,width,reveal,items}:{accent:string;unit:number;width
       <path d="M26 85 C90 80 100 25 167 45 S239 87 288 50 S337 24 375 25" stroke={accent} strokeWidth="9" fill="none" strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100*(1-q)}/>
       <circle cx="26" cy="85" r="5" fill={paper}/><circle cx="375" cy="25" r="6" fill={paper} opacity={q}/>
    </svg>
-   {items.length>0&&<div style={{display:"flex",justifyContent:"space-between",gap:unit*.01,borderTop:"1px solid #ffffff33",paddingTop:unit*.012}}>
-   {items.map((s,i)=><span key={i} style={{fontSize:unit*.025,fontWeight:700,minWidth:0,overflowWrap:"anywhere",opacity:q}}>{s}</span>)}</div>}
+   {items.length>0&&<div style={{display:"flex",flexDirection:stack?"column":"row",justifyContent:"space-between",gap:unit*.012,borderTop:"1px solid #ffffff33",paddingTop:unit*.012}}>
+   {items.map((s,i)=>{const label=fitWords(s,(width-unit*.05)/(stack?1:Math.max(1,items.length)),unit*(stack?.039:.034),unit*.026);return <span key={i} style={{fontSize:label.size,fontWeight:700,minWidth:0,...wordWrap,opacity:q}}>{label.text}</span>;})}</div>}
  </div>;
 }
 function Compare({items,accent,unit,width,progress,side}:{items:string[];accent:string;unit:number;width:number;progress:number;side:boolean}){
@@ -72,7 +82,7 @@ function Compare({items,accent,unit,width,progress,side}:{items:string[];accent:
    transform:`translateY(${(i%2)*unit*.022}px)`}}>
    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:unit*.01,marginBottom:unit*.016}}>
      <span style={{fontSize:unit*.03,fontWeight:800,opacity:.82}}>{String(i+1).padStart(2,"0")}</span><Mark size={unit*.042} color={i===0?paper:accent}/>
-   </div><div style={{fontSize:Math.min(unit*.043,width/(Math.max(10,chars(s))*(side?.55:1.05))),lineHeight:1.08,fontWeight:800,overflowWrap:"anywhere"}}>{s}</div>
+   </div><div style={{fontSize:fitWords(s,(side?width:width/Math.max(1,items.length))-unit*.047,unit*.043,unit*.027).size,lineHeight:1.08,fontWeight:800,...wordWrap}}>{fitWords(s,(side?width:width/Math.max(1,items.length))-unit*.047,unit*.043,unit*.027).text}</div>
  </div>)}</div>;
 }
 
@@ -97,12 +107,14 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
  // Otherwise honor the planner's explicit edge and keep graphics inside its addressable band.
  const base:React.CSSProperties={position:"absolute",pointerEvents:"none",fontFamily:font,width:boxWidth,color:ink,boxSizing:"border-box",opacity,
  transform:`translateY(${(1-q)*unit*.024*(bottom?1:-1)}px)`,...(side?{[scene.placement==="right"?"right":"left"]:edge,top:height*.14}:
- {left:(width-boxWidth)/2,[bottom?"bottom":"top"]:bottom?unit*.13:height*(masked?.125:.052)})};
- const sub=<div style={{fontSize:unit*.032,fontWeight:800,lineHeight:1.12,marginTop:unit*.016,color:ink,...titleStroke(unit),overflowWrap:"anywhere"}}>{subtitle}</div>;
+ {left:(width-boxWidth)/2,[bottom?"bottom":"top"]:bottom?unit*.13:height*(masked?.145:.052)})};
+ const subLabel=fitWords(subtitle,boxWidth,unit*.032,unit*.024);
+ const sub=<div style={{fontSize:subLabel.size,fontWeight:800,lineHeight:1.12,marginTop:unit*.016,color:bottom?paper:ink,...titleStroke(unit,bottom),...wordWrap}}>{subLabel.text}</div>;
  const maxType=side?.082:.108;
+ const ctaLabel=fitWords(items[0]??"",boxWidth-unit*.22,unit*.043,unit*.028);
  return <AbsoluteFill style={{pointerEvents:"none",...mask}}><div style={base}>
   {scene.template==="hero"&&<>
-   {!duplicate&&<Type text={headline} unit={unit} width={boxWidth} accent={accent} max={masked?.185:side?.105:.144} align="center" progress={q}/>}
+   {!duplicate&&<Type text={headline} unit={unit} width={boxWidth} accent={accent} max={masked?.185:side?.105:.144} force={masked} align="center" progress={q}/>}
    <Strokes color={accent} width={boxWidth} unit={unit} progress={q}/>{subtitle&&sub}
   </>}
   {scene.template==="cards"&&<>
@@ -122,13 +134,13 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
    <Compare items={items} accent={accent} unit={unit} width={boxWidth} progress={step(1)} side={side}/>
   </>}
   {scene.template==="cta"&&<>
-   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={side?.085:.125} align="center" progress={q}/>
+   <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={side?.085:.125} align="center" dark={bottom} progress={q}/>
    {subtitle&&sub}
    {items[0]&&<div style={{display:"flex",alignItems:"center",background:paper,border:`2px solid ${accent}`,borderRadius:unit*.064,
       padding:unit*.018,gap:unit*.016,marginTop:unit*.025,boxShadow:shadow}}>
      <svg aria-hidden width={unit*.051} height={unit*.051} viewBox="0 0 48 48" fill="none"><path d="M7 9h34v24H21L11 41v-8H7z" stroke={accent} strokeWidth="3.5" strokeLinejoin="round"/></svg>
-     <div style={{flex:1,minWidth:0,fontWeight:800,fontSize:unit*.043,overflowWrap:"anywhere",color:accent}}>
-       {Array.from(items[0]).slice(0,Math.ceil(chars(items[0])*Math.min(1,elapsed/(fps*.65)))).join("")}
+     <div style={{flex:1,minWidth:0,fontWeight:800,fontSize:ctaLabel.size,...wordWrap,color:accent}}>
+       {Array.from(ctaLabel.text).slice(0,Math.ceil(chars(ctaLabel.text)*Math.min(1,elapsed/(fps*.65)))).join("")}
        <span style={{display:"inline-block",width:3,height:unit*.036,marginLeft:3,background:accent,opacity:Math.floor(elapsed/Math.max(1,Math.round(fps*.24)))%2===0?1:0}}/>
      </div><div style={{display:"grid",placeItems:"center",width:unit*.071,height:unit*.071,background:accent,color:paper,borderRadius:"50%",fontSize:unit*.043,flexShrink:0}}>↗</div>
    </div>}

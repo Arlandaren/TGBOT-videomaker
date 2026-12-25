@@ -1310,7 +1310,7 @@ async def test_orders_sent_all_at_once_still_respect_the_limit(paying, monkeypat
 
 # ------------------------------------------------------------ музыка из рилса
 
-REEL_URL = "https://www.instagram.com/reel/DfXkZV0Sbuu/?igsh=x"
+REEL_URL = "https://cdn.example.com/own-audio.m4a"
 
 
 @pytest.fixture
@@ -1340,32 +1340,44 @@ def reel_fetch(monkeypatch):
         path.write_bytes(b"m4a!")
         return ReelTrack(path=path, duration=36.155)
 
-    async def fake_file(url, dst_dir, client=None):
+    async def fake_file(url, dst_dir, client=None, authorized_only=False):
+        assert authorized_only
         seen["files"].append(url)
+        if seen["fail"]:
+            raise ReelAudioError(seen["fail"])
         path = Path(dst_dir) / "track.bin"
         path.write_bytes(b"mp3!")
         return ReelTrack(path=path, duration=12.0)
 
+    async def normalize(cfg, raw, audio):
+        assert raw.is_file()
+        audio.write_bytes(b"m4a!")
+        return 12.0
+
+    from src.webapp import server as mod
+    monkeypatch.setattr(mod, "_normalize_music", normalize)
     monkeypatch.setattr(reel_audio, "fetch_reel_audio", fake_fetch)
     monkeypatch.setattr(reel_audio, "fetch_file_audio", fake_file)
     return seen
 
 
 async def _music(client, url=REEL_URL, user_id=42):
-    return await client.post("/api/music", json={"url": url}, headers=auth(user_id))
+    return await client.post("/api/music", json={"url": url, "rights_confirmed": True}, headers=auth(user_id))
 
 
-async def test_a_reel_link_gives_a_music_id(client, reel_fetch):
+async def test_an_authorized_file_link_gives_a_music_id(client, reel_fetch):
     from src.webapp import server as mod
 
     r = await _music(client)
     assert r.status == 200
     body = await r.json()
-    assert body["duration"] == pytest.approx(36.155)
+    assert body["duration"] == pytest.approx(12.0)
     folder = mod._music_dir(client.server.app[mod.CFG_KEY], body["music_id"])
     assert (folder / "track.m4a").read_bytes() == b"m4a!"
     assert json.loads((folder / "meta.json").read_text())["user_id"] == 42
-    assert reel_fetch["urls"] == ["https://www.instagram.com/reel/DfXkZV0Sbuu/"]
+    assert reel_fetch["files"] == [REEL_URL] and reel_fetch["urls"] == []
+    assert (await client.get(body["url"].split("?")[0])).status == 403
+    assert (await client.get(body["url"])).status == 200
 
 
 @pytest.mark.parametrize("url", ["ftp://example.com/a.mp3", "file:///etc/passwd", "https://example.com"])
@@ -1587,17 +1599,17 @@ async def test_a_slow_earlier_check_does_not_delete_the_newer_track(client, reel
 
     release_a = asyncio.Event()
 
-    async def fake_fetch(url, dst_dir, extractors="Instagram"):
+    async def fake_fetch(url, dst_dir, **kwargs):
         if "AAAAAAA" in url:
             await release_a.wait()
-        path = Path(dst_dir) / "track.m4a"
+        path = Path(dst_dir) / "track.bin"
         path.write_bytes(b"m4a!")
         return ReelTrack(path=path, duration=10.0)
 
-    monkeypatch.setattr(reel_audio, "fetch_reel_audio", fake_fetch)
-    slow = asyncio.ensure_future(_music(client, "https://www.instagram.com/reel/AAAAAAA/"))
+    monkeypatch.setattr(reel_audio, "fetch_file_audio", fake_fetch)
+    slow = asyncio.ensure_future(_music(client, "https://cdn.example.com/AAAAAAA.m4a"))
     await asyncio.sleep(0.05)
-    b = (await (await _music(client, "https://www.instagram.com/reel/BBBBBBB/")).json())["music_id"]
+    b = (await (await _music(client, "https://cdn.example.com/BBBBBBB.m4a")).json())["music_id"]
     release_a.set()
     assert (await slow).status == 200
     assert mod._music_dir(client.server.app[mod.CFG_KEY], b).exists(), "медленная A снесла свежую B"
@@ -1611,11 +1623,17 @@ async def test_typing_a_link_does_not_use_up_the_limit(client, reel_fetch):
 
 
 
-async def test_a_tiktok_link_runs_the_tiktok_extractors(client, reel_fetch):
-    r = await _music(client, "https://www.tiktok.com/@audible/video/7537416115673173278?lang=ru")
-    assert r.status == 200
-    assert reel_fetch["urls"] == ["https://www.tiktok.com/@audible/video/7537416115673173278"]
-    assert reel_fetch["extractors"] == ["TikTok,vm.tiktok"]
+@pytest.mark.parametrize("url", [
+    "https://www.tiktok.com/@example/video/7537416115673173278",
+    "https://www.instagram.com/reel/AAAAAAA/",
+    "https://music.yandex.ru/album/1/track/2",
+    "http://cdn.example.com/track.mp3",
+])
+async def test_social_streaming_and_non_https_links_do_not_fetch_audio(client, reel_fetch, url):
+    r = await _music(client, url)
+    assert r.status == 422
+    assert reel_fetch["urls"] == reel_fetch["files"] == []
+
 
 
 async def test_a_direct_file_link_is_fetched_by_our_own_downloader(client, reel_fetch):
@@ -2080,3 +2098,40 @@ def test_legal_markdown_escapes_html_and_keeps_only_https_links():
     assert "<strong>Жирно</strong>" in body
     assert '<a href="https://t.me/x">бот</a>' in body
     assert "javascript:" in body and 'href="javascript' not in body
+
+
+
+async def test_direct_music_requires_authorization_before_fetch(client, reel_fetch):
+    r = await client.post("/api/music", json={"url": REEL_URL}, headers=auth())
+    assert r.status == 400
+    assert reel_fetch["files"] == reel_fetch["urls"] == []
+
+
+async def test_own_music_file_upload_preview_and_volume_submit(client, finish_ok, tmp_path):
+    from src.core.proc import affmpeg
+    source = tmp_path / "synthetic.wav"
+    await affmpeg(["-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(source)], timeout=15)
+    bad = await client.post("/api/music-upload", headers=auth(), data=b"not audio")
+    assert bad.status == 415
+    r = await client.post("/api/music-upload", headers=auth(), data=source.read_bytes())
+    assert r.status == 200, await r.text()
+    data = await r.json()
+    preview = await client.get(data["url"], headers={"Range": "bytes=0-15"})
+    assert preview.status == 206 and b"ftyp" in await preview.read()
+    bottom = await _uploaded(client, b"abcd")
+    r = await client.post(f"/api/uploads/{bottom}/finish",
+        json={"preset": "glass", "options": {"music": False, "music_volume": 37}, "music_id": data["music_id"]},
+        headers=auth())
+    assert r.status == 200, await r.text()
+    assert finish_ok["created"][0]["options"]["music_volume"] == 37
+    assert finish_ok["updates"]["music_key"].endswith("/music.m4a")
+    assert not (await r.json()).get("music_dropped")
+
+
+async def test_invalid_volume_does_not_consume_video_upload(client, finish_ok):
+    bottom = await _uploaded(client, b"abcd")
+    path = f"/api/uploads/{bottom}/finish"
+    r = await client.post(path, json={"preset": "glass", "options": {"music_volume": 101}}, headers=auth())
+    assert r.status == 400 and not finish_ok["created"]
+    r = await client.post(path, json={"preset": "glass", "options": {"music_volume": 20, "music": True}}, headers=auth())
+    assert r.status == 200 and finish_ok["created"][0]["options"]["music_volume"] == 20

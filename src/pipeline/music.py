@@ -42,7 +42,8 @@ from typing import Any, Literal, Sequence
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.core.config import Settings, settings as default_settings
-from src.core.edl import Music
+from src.core.edl import EDL, Music
+from src.core.preset import Preset
 from src.llm.client import LLMBadOutput, LLMClient, LLMUnavailable
 
 log = logging.getLogger(__name__)
@@ -112,7 +113,10 @@ def _read_catalog(path: str, mtime: float) -> tuple[Track, ...]:
         if track.key in seen:
             log.warning("каталог музыки: ключ %s повторяется — взят первый", track.key)
             continue
-        if not (root / track.file).is_file():
+        # A catalog entry is an approved local asset, never an arbitrary
+        # path or symlink escaping the catalog directory.
+        if (Path(track.file).name != track.file or (root / track.file).resolve().parent != root.resolve()
+                or not (root / track.file).is_file()):
             log.warning("каталог музыки: у %s нет файла %s", track.key, track.file)
             continue
         seen.add(track.key)
@@ -234,3 +238,15 @@ def music_spec(track: Track, *, target_lufs: float) -> Music:
 
     gain = (target_lufs - REEL_MUSIC_BELOW_VOICE_DB) - LIBRARY_LUFS
     return Music(source="asset", track=track.file, gain_db=round(gain, 1), duck_db=REEL_DUCK_DB)
+
+
+def auto_music_spec(edl: EDL, *, cfg: Settings, preset: Preset) -> Music | None:
+    """Editor automatic choice: deterministic, local and license-checked.
+
+    The initial worker has the optional LLM-based picker. For existing edits,
+    use the same fallback and the stored transcript without another paid call.
+    """
+    if not cfg.audio_post_enabled:
+        return None
+    track = fallback_track(" ".join(word.text for word in edl.words), load_catalog(cfg))
+    return music_spec(track, target_lufs=preset.audio.target_lufs) if track is not None else None

@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 
 from src.core import looks
 from src.core.config import Settings, settings as default_settings
-from src.core.edl import EDL, validate_edl
+from src.core.edl import EDL, Music, set_music_volume, validate_edl
 from src.core.options import (
     JobOptions,
     apply_accent,
@@ -42,7 +42,7 @@ from src.pipeline.asr import (
     unify_script,
     unreadable_share,
 )
-from src.pipeline.audio_post import build_audio
+from src.pipeline.audio_post import REEL_DUCK_DB, build_audio
 from src.pipeline.crop import autocrop, framing_spans
 from src.pipeline.fps import to_output_fps
 from src.pipeline.cut import apply_cuts
@@ -513,6 +513,13 @@ async def process_video(
                 await asyncio.shield(dressing)
             t = time.perf_counter()
             try:
+                # Persist the initial absolute volume in EDL so edited and
+                # rerendered versions play the same chosen mix.
+                if options.music_volume is not None:
+                    if music_file is not None:
+                        edl.music = Music(source="reel", track="reel", gain_db=0.0, duck_db=REEL_DUCK_DB)
+                    if edl.music is not None:
+                        set_music_volume(edl.music, options.music_volume)
                 track = await asyncio.to_thread(
                     build_audio,
                     edl, cut_path, work / "audio.wav", preset=style,

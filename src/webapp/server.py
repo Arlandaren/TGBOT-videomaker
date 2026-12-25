@@ -301,68 +301,150 @@ def _drop_older_tracks(cfg: Settings, user_id: int, *, keep: Path, started: floa
             shutil.rmtree(folder, ignore_errors=True)
 
 
-async def music_check(request: web.Request) -> web.Response:
-    """Ссылка на рилс → звук у нас в папке → `music_id` для `finish`.
-
-    Проверка сразу, а не в монтаже: человек видит «нет звука» или «закрыт»,
-    пока ещё на экране оформления, и может вставить другую ссылку.
-    """
-    from src.pipeline import reel_audio
+async def _music_preflight(request: web.Request, user_id: int):
+    """Общий предел проверок, места и включённой обработки звука."""
+    from src.pipeline.reel_audio import REEL_MAX_BYTES
 
     cfg = request.app[CFG_KEY]
-    user: WebAppUser = request[USER_KEY]
+    if not cfg.audio_post_enabled:
+        return await _fail(request, 409, "api.edit_music_unavailable")
+    if not _allow_music_check(request.app[MUSIC_CHECKS_KEY], user_id):
+        return await _fail(request, 429, "music.too_many")
+    cfg.work_dir.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(cfg.work_dir).free < DISK_RESERVE_MB * 1024 * 1024 + 2 * REEL_MAX_BYTES:
+        return await _fail(request, 507, "api.no_space")
+    return None
+
+
+async def _authorized_link(request: web.Request):
+    from src.pipeline import reel_audio
+
     try:
         body = await request.json()
     except ValueError:
         body = {}
-    db_user = await _db_user(request)
-    if db_user.is_blocked:
-        return await _fail(request, 403, "api.blocked")
-    link = reel_audio.parse_link(str((body or {}).get("url") or "")[:2000])
-    if link is None:
-        # До лимита: недописанная ссылка, пока её набирают, — не поход в
-        # сеть, и съедать ею проверки настоящей ссылки нельзя.
+    raw = str(body.get("url") or "")[:2000] if isinstance(body, dict) else ""
+    parsed = reel_audio.parse_link(raw)
+    if parsed is None:
         return await _fail(request, 400, "music.bad_link")
-    if link.kind == "youtube":
-        # YouTube не пускает серверы без входа в Google-аккаунт (проверено
-        # 16.11.2026) — честно говорим сразу, а не после минуты ожидания.
+    link = reel_audio.authorized_file_link(raw)
+    if link is None:
         return await _fail(request, 422, "music.unsupported")
-    if not _allow_music_check(request.app[MUSIC_CHECKS_KEY], user.id):
-        return await _fail(request, 429, "music.too_many")
-    # Тот же запас диска, что у приёма видео: под базу и монтаж место остаётся
-    # при любом потоке ссылок.
-    free = shutil.disk_usage(cfg.work_dir).free - DISK_RESERVE_MB * 1024 * 1024
-    if free < reel_audio.REEL_MAX_BYTES:
-        return await _fail(request, 507, "api.no_space")
+    if body.get("rights_confirmed") is not True:
+        return await _fail(request, 400, "music.rights_required")
+    return link
+
+
+async def _normalize_music(cfg: Settings, raw: Path, audio: Path) -> float | None:
+    """Безопасно извлекает обычную AAC-дорожку для плеера и сведения."""
+    from src.core.proc import ProcError, affmpeg
+    from src.pipeline.audio_post import _audio_duration
+    from src.pipeline.reel_audio import ALLOWED_FORMATS, REEL_MAX_BYTES
+
+    try:
+        await affmpeg([
+            "-protocol_whitelist", "file", "-format_whitelist", ",".join(sorted(ALLOWED_FORMATS)),
+            "-i", str(raw), "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+            "-t", str(cfg.max_video_seconds), "-ac", "2", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", str(audio),
+        ], timeout=45)
+        if audio.stat().st_size <= REEL_MAX_BYTES:
+            return await asyncio.to_thread(_audio_duration, audio)
+    except (ProcError, TimeoutError, OSError):
+        return None
+    return None
+
+
+async def _read_audio_upload(request: web.Request, raw: Path) -> web.Response | None:
+    from src.pipeline.reel_audio import REEL_MAX_BYTES
+
+    if request.content_length is not None and request.content_length > REEL_MAX_BYTES:
+        return await _fail(request, 413, "api.edit_music_too_big")
+    size = 0
+    with raw.open("wb") as dst:
+        async for chunk in request.content.iter_chunked(64 * 1024):
+            size += len(chunk)
+            if size > REEL_MAX_BYTES:
+                return await _fail(request, 413, "api.edit_music_too_big")
+            dst.write(chunk)
+    return None
+
+
+async def _initial_music(request: web.Request, *, from_link: bool) -> web.Response:
+    from src.pipeline import reel_audio
+
+    cfg = request.app[CFG_KEY]
+    user_id = request[USER_KEY].id
+    user = await _db_user(request)
+    if user.is_blocked:
+        return await _fail(request, 403, "api.blocked")
+    link = await _authorized_link(request) if from_link else None
+    if isinstance(link, web.Response):
+        return link
+    if not from_link and request.content_length is not None and request.content_length > reel_audio.REEL_MAX_BYTES:
+        return await _fail(request, 413, "api.edit_music_too_big")
+    denied = await _music_preflight(request, user_id)
+    if denied is not None:
+        return denied
     music_id = uuid.uuid4().hex
     folder = _music_dir(cfg, music_id)
     started = time.time()
+    audio = folder / "track.m4a"
+    raw = folder / "input.bin"
+    success = False
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        async with _fetch_gate:
-            if link.kind == "file":
-                track = await reel_audio.fetch_file_audio(link.url, folder)
-            else:
-                url = link.url
-                if link.kind == "instagram_share":
-                    url = (await reel_audio.resolve_share(reel_audio.ReelLink("share", url))).url
-                platform = "tiktok" if link.kind == "tiktok" else "instagram"
-                track = await reel_audio.fetch_reel_audio(
-                    url, folder, extractors=reel_audio.EXTRACTORS[platform])
+        folder.mkdir()
+        if from_link:
+            async with _fetch_gate:
+                track = await reel_audio.fetch_file_audio(link.url, folder, authorized_only=True)
+                # Downloader сохраняет track.bin; для работы и браузера нужен AAC.
+                raw = track.path
+                if raw == audio:
+                    raw = raw.rename(folder / "input.bin")
+                duration = await _normalize_music(cfg, raw, audio)
+        else:
+            too_large = await _read_audio_upload(request, raw)
+            if too_large is not None:
+                return too_large
+            async with _fetch_gate:
+                duration = await _normalize_music(cfg, raw, audio)
+        if duration is None:
+            return await _fail(request, 415, "api.edit_music_bad_file")
+        raw.unlink(missing_ok=True)
         (folder / "meta.json").write_text(
-            json.dumps({"user_id": user.id, "duration": track.duration, "started": started}),
-            encoding="utf-8",
+            json.dumps({"user_id": user_id, "duration": duration, "started": started}), encoding="utf-8",
         )
-        _drop_older_tracks(cfg, user.id, keep=folder, started=started)
-    except reel_audio.ReelAudioError as e:
-        shutil.rmtree(folder, ignore_errors=True)
-        # Не 502: Cloudflare подменяет ответ 502 своей страницей, и приложение
-        # показывало «HTTP 502» вместо нашего текста.
-        return await _fail(request, _MUSIC_STATUS.get(e.code, 503), f"music.{e.code}")
-    except Exception:
-        shutil.rmtree(folder, ignore_errors=True)
-        raise
-    return web.json_response({"music_id": music_id, "duration": track.duration})
+        _drop_older_tracks(cfg, user_id, keep=folder, started=started)
+        success = True
+    except reel_audio.ReelAudioError as exc:
+        return await _fail(request, _MUSIC_STATUS.get(exc.code, 503), f"music.{exc.code}")
+    finally:
+        if not success:
+            shutil.rmtree(folder, ignore_errors=True)
+    token = media_token(f"music-input:{music_id}", cfg.bot_token)
+    return web.json_response({"music_id": music_id, "duration": duration,
+                              "url": f"/music-input/{music_id}.m4a?t={token}"})
+
+
+async def music_check(request: web.Request) -> web.Response:
+    return await _initial_music(request, from_link=True)
+
+
+async def music_upload(request: web.Request) -> web.Response:
+    return await _initial_music(request, from_link=False)
+
+
+async def initial_music_preview(request: web.Request) -> web.StreamResponse:
+    cfg = request.app[CFG_KEY]
+    music_id = request.match_info["music_id"]
+    if not _UPLOAD_ID.fullmatch(music_id) or not check_media_token(
+        f"music-input:{music_id}", request.query.get("t", ""), cfg.bot_token,
+    ):
+        raise web.HTTPForbidden()
+    path = _music_dir(cfg, music_id) / "track.m4a"
+    if not path.is_file():
+        raise web.HTTPNotFound()
+    return _private_music_file(path)
 
 
 def _max_clips() -> int:
@@ -482,6 +564,8 @@ _ACTIVITY_ROUTES = {
     ("DELETE", "/api/uploads/{upload_id}"): "upload_cancel",
     ("PUT", "/api/uploads/{upload_id}"): "upload_chunk_error",
     ("POST", "/api/music"): "music",
+    ("POST", "/api/music-upload"): "music_upload",
+    ("POST", "/api/jobs/{job_id}/music-link"): "music_upload",
     ("POST", "/api/jobs/{job_id}/send"): "send_video",
     ("GET", "/api/jobs/{job_id}/scenes"): "open_editor",
     ("POST", "/api/jobs/{job_id}/edit"): "edit_video",
@@ -709,6 +793,7 @@ async def bootstrap(request: web.Request) -> web.Response:
             # Какие переключатели эффектов показывать: только те, что на этом
             # сервере что-то меняют (`options.available_switches`).
             "switches": available_switches(cfg),
+            "music_upload": cfg.audio_post_enabled,
             "retention_days": cfg.storage_retention_days,
             # Экран «Обложка»: стили, цена, предел длины надписи.
             "cover": _cover_view(cfg, is_admin=user.is_admin, lang=lang),
@@ -1239,6 +1324,14 @@ async def upload_finish(request: web.Request) -> web.Response:
         received = (folder / "data").stat().st_size
         return await _fail(request, 409, "api.incomplete", extra={"received": received})
     body = await request.json()
+    if not isinstance(body, dict):
+        return await _fail(request, 400, "api.edit_bad")
+    requested_options = body.get("options") or {}
+    if not isinstance(requested_options, dict):
+        return await _fail(request, 400, "api.edit_bad")
+    volume = requested_options.get("music_volume")
+    if volume is not None and (type(volume) is not int or not 0 <= volume <= 100):
+        return await _fail(request, 400, "api.edit_bad")
     # Трек «Музыки из рилса» отказов не порождает: монтаж мог быть запущен, пока
     # ссылка ещё проверялась, или папку трека уже убрали. Тогда ролик просто
     # без музыки, а приложение об этом скажет. Отказ здесь стоил бы человеку
@@ -1312,6 +1405,8 @@ async def upload_finish(request: web.Request) -> web.Response:
         if preset not in available():
             return await _fail(request, 400, "api.unknown_style")
         options = JobOptions.for_new_job(body.get("options") or {})
+        if want_music:
+            options = options.model_copy(update={"music": False})
 
         user = await _db_user(request)
         lang = lang_of(user)
@@ -1736,11 +1831,8 @@ def _owned_edit_track(cfg: Settings, upload_id: Any, user_id: int, job_id: uuid.
     return path if owner == f"{user_id}:{job_id}" and path.is_file() else None
 
 
-async def edit_music_upload(request: web.Request) -> web.Response:
-    """Свой аудиофайл: ограниченный поток → проверенная дорожка AAC для предпрослушивания."""
-    from src.core.proc import ProcError, affmpeg
-    from src.pipeline.audio_post import _audio_duration
-    from src.pipeline.reel_audio import ALLOWED_FORMATS, REEL_MAX_BYTES
+async def _edit_music_input(request: web.Request, *, from_link: bool) -> web.Response:
+    from src.pipeline import reel_audio
 
     cfg = request.app[CFG_KEY]
     got = await _edit_context(request)
@@ -1749,49 +1841,51 @@ async def edit_music_upload(request: web.Request) -> web.Response:
     user, job, _, _ = got
     if user.is_blocked:
         return await _fail(request, 403, "api.blocked")
-    if not cfg.audio_post_enabled:
-        return await _fail(request, 409, "api.edit_music_unavailable")
-    if request.content_length is not None and request.content_length > REEL_MAX_BYTES:
+    link = await _authorized_link(request) if from_link else None
+    if isinstance(link, web.Response):
+        return link
+    if not from_link and request.content_length is not None and request.content_length > reel_audio.REEL_MAX_BYTES:
         return await _fail(request, 413, "api.edit_music_too_big")
-    if not _allow_music_check(request.app[MUSIC_CHECKS_KEY], user.id):
-        return await _fail(request, 429, "music.too_many")
-    cfg.work_dir.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(cfg.work_dir).free < DISK_RESERVE_MB * 1024 * 1024 + REEL_MAX_BYTES:
-        return await _fail(request, 507, "api.no_space")
-
+    denied = await _music_preflight(request, user.id)
+    if denied is not None:
+        return denied
     upload_id = uuid.uuid4().hex
     folder = _edit_music_dir(cfg, upload_id)
     folder.mkdir()
     raw, audio = folder / "input.bin", folder / EDIT_MUSIC_FILENAME
     owner = folder / "owner"
     try:
-        size = 0
-        with raw.open("wb") as dst:
-            async for chunk in request.content.iter_chunked(64 * 1024):
-                size += len(chunk)
-                if size > REEL_MAX_BYTES:
-                    return await _fail(request, 413, "api.edit_music_too_big")
-                dst.write(chunk)
-        try:
+        if from_link:
             async with _fetch_gate:
-                await affmpeg([
-                    "-protocol_whitelist", "file", "-format_whitelist", ",".join(sorted(ALLOWED_FORMATS)),
-                    "-i", str(raw), "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
-                    "-t", str(cfg.max_video_seconds), "-ac", "2", "-c:a", "aac", "-b:a", "128k",
-                    "-movflags", "+faststart", str(audio),
-                ], timeout=45)
-                duration = await asyncio.to_thread(_audio_duration, audio)
-        except (ProcError, TimeoutError):
-            duration = None
+                track = await reel_audio.fetch_file_audio(link.url, folder, authorized_only=True)
+                raw = track.path
+                duration = await _normalize_music(cfg, raw, audio)
+        else:
+            too_large = await _read_audio_upload(request, raw)
+            if too_large is not None:
+                return too_large
+            async with _fetch_gate:
+                duration = await _normalize_music(cfg, raw, audio)
         if duration is None:
             return await _fail(request, 415, "api.edit_music_bad_file")
         owner.write_text(f"{user.id}:{job.id}", encoding="utf-8")
+    except reel_audio.ReelAudioError as exc:
+        return await _fail(request, _MUSIC_STATUS.get(exc.code, 503), f"music.{exc.code}")
     finally:
         raw.unlink(missing_ok=True)
         if not owner.is_file():
             shutil.rmtree(folder, ignore_errors=True)
     token = media_token(f"music-upload:{upload_id}", cfg.bot_token)
-    return web.json_response({"id": upload_id, "url": f"/music-upload/{upload_id}.m4a?t={token}"})
+    return web.json_response({"id": upload_id, "url": f"/music-upload/{upload_id}.m4a?t={token}",
+                              "duration": duration})
+
+
+async def edit_music_upload(request: web.Request) -> web.Response:
+    return await _edit_music_input(request, from_link=False)
+
+
+async def edit_music_link(request: web.Request) -> web.Response:
+    return await _edit_music_input(request, from_link=True)
 
 
 async def edit_music_uploaded_preview(request: web.Request) -> web.StreamResponse:
@@ -1815,7 +1909,7 @@ async def edit_music_saved_preview(request: web.Request) -> web.StreamResponse:
         raise web.HTTPForbidden()
     job = await repo.get_job(job_id)
     key = getattr(job, "music_key", None)
-    if not key or Path(key).name != EDIT_MUSIC_FILENAME or job.files_purged_at is not None:
+    if not key or Path(key).name not in (EDIT_MUSIC_FILENAME, "music.m4a") or job.files_purged_at is not None:
         raise web.HTTPNotFound()
     cache = cfg.work_dir / "media-cache" / f"{job.id}.music.m4a"
     if not cache.is_file():
@@ -1845,7 +1939,7 @@ async def job_scenes(request: web.Request) -> web.Response:
     if music is not None and music["source"] == "asset":
         music["track"] = next((t.key for t in tracks if t.file == edl.music.track), None)
     music_key = getattr(job, "music_key", None)
-    if music is not None and music["source"] == "reel" and music_key and Path(music_key).name == EDIT_MUSIC_FILENAME:
+    if music is not None and music["source"] == "reel" and music_key and Path(music_key).name in (EDIT_MUSIC_FILENAME, "music.m4a"):
         token = media_token(f"edit-music:{job.id}", cfg.bot_token)
         music["upload_url"] = f"/media/{job.id}.music.m4a?t={token}"
     strip = None
@@ -1865,6 +1959,7 @@ async def job_scenes(request: web.Request) -> web.Response:
             "layouts": layouts_of(edl, apply_cuts=options.cut),
             "music": music,
             "music_upload": cfg.audio_post_enabled,
+            "music_auto": bool(tracks),
             "music_catalog": [
                 {"key": t.key, "title": t.title or t.key, "url": f"/music-preview/{t.key}"}
                 for t in tracks
@@ -1958,6 +2053,7 @@ async def job_edit(request: web.Request) -> web.Response:
     from src.core.edit import EditError, apply_edits, changed
     from src.core.edl import Music
     from src.pipeline.audio_post import REEL_DUCK_DB
+    from src.pipeline.music import auto_music_spec
 
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
@@ -1989,6 +2085,16 @@ async def job_edit(request: web.Request) -> web.Response:
     accent = asked_accent if isinstance(asked_accent, str) and asked_accent in ACCENTS else options.accent
     music_track = None
     uploaded = None
+    if "music_auto" in asked and asked["music_auto"] is not True:
+        return await _fail(request, 400, "api.edit_bad")
+    if sum(k in asked for k in ("music_auto", "music_track", "music_upload")) > 1:
+        return await _fail(request, 400, "api.edit_bad")
+    if asked.get("music_auto"):
+        if not cfg.audio_post_enabled:
+            return await _fail(request, 400, "api.edit_music_unavailable")
+        music_track = auto_music_spec(edl, cfg=cfg, preset=load_preset(preset))
+        if music_track is None:
+            return await _fail(request, 400, "api.edit_music_unavailable")
     if "music_upload" in asked:
         if not cfg.audio_post_enabled or "music_track" in asked:
             return await _fail(request, 400, "api.edit_bad")
@@ -2034,7 +2140,11 @@ async def job_edit(request: web.Request) -> web.Response:
         log.warning("редактор: в правках ролика %s ничего не меняется: %s", job.id, json.dumps(asked, ensure_ascii=False)[:400])
         return await _fail(request, 400, "api.edit_nothing")
     new.preset = preset
-    fresh = options.model_copy(update={"cut": cut_on, "accent": accent, "grade": grade})
+    fresh = options.model_copy(update={
+        "cut": cut_on, "accent": accent, "grade": grade,
+        "music": new.music is not None and new.music.source == "asset",
+        "music_volume": new.music.volume if new.music is not None else None,
+    })
 
     gate = await _new_job_gate(request, user, cfg)
     if gate is not None:
@@ -2042,7 +2152,7 @@ async def job_edit(request: web.Request) -> web.Response:
 
     music_key = None
     previous_key = getattr(job, "music_key", None)
-    keep_upload = (previous_key and Path(previous_key).name == EDIT_MUSIC_FILENAME
+    keep_upload = (previous_key and Path(previous_key).name in (EDIT_MUSIC_FILENAME, "music.m4a")
                    and new.music is not None and new.music.source == "reel")
     if uploaded is not None or keep_upload:
         # У каждой версии свой объект: уборка одной не удалит музыку другой.
@@ -2327,7 +2437,13 @@ async def save_settings(request: web.Request) -> web.Response:
     preset = str(body.get("preset") or "")
     if preset not in available():
         return await _fail(request, 400, "api.unknown_style")
-    options = JobOptions.for_new_job(body.get("options") or {})
+    requested_options = body.get("options") or {}
+    if not isinstance(requested_options, dict):
+        return await _fail(request, 400, "api.edit_bad")
+    volume = requested_options.get("music_volume")
+    if volume is not None and (type(volume) is not int or not 0 <= volume <= 100):
+        return await _fail(request, 400, "api.edit_bad")
+    options = JobOptions.for_new_job(requested_options)
     user = await _db_user(request)
     await repo.set_user_preset(user.id, preset)
     await repo.set_user_settings(user.id, accent=options.accent, font=options.font, **options.remembered())
@@ -2738,6 +2854,8 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_delete("/api/uploads/{upload_id}", upload_cancel)
     app.router.add_post("/api/uploads/{upload_id}/finish", upload_finish)
     app.router.add_post("/api/music", music_check)
+    app.router.add_post("/api/music-upload", music_upload)
+    app.router.add_get("/music-input/{music_id}.m4a", initial_music_preview)
     app.router.add_get("/music-preview/{key}", edit_music_preview)
     app.router.add_get("/music-upload/{upload_id}.m4a", edit_music_uploaded_preview)
     app.router.add_get("/api/jobs", jobs_list)
@@ -2745,6 +2863,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_get("/api/jobs/{job_id}/scenes", job_scenes)
     app.router.add_post("/api/jobs/{job_id}/edit", job_edit)
     app.router.add_post("/api/jobs/{job_id}/music-upload", edit_music_upload)
+    app.router.add_post("/api/jobs/{job_id}/music-link", edit_music_link)
     app.router.add_post("/api/wish", read_wish)
     app.router.add_post("/api/edit-media", edit_media)
     app.router.add_get("/api/edit-media", edit_media_preview)

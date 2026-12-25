@@ -214,6 +214,8 @@ class JobOptions(BaseModel):
     # остальных, и появляться в нём без спроса не должна. Свой трек по ссылке
     # главнее подобранного.
     music: bool = Field(default=False, description="фоновая музыка, подобранная под смысл ролика")
+    # None keeps older jobs at their original nominal mix. New sliders send 0..100.
+    music_volume: int | None = Field(default=None, strict=True, ge=0, le=100)
     # Субтитры целиком (просьба владельца 04.12.2026). Выключены — блоки снимаются
     # с листа (`apply_captions`): ролик идёт с нарезкой, звуком и графикой, но
     # без текста речи. Заголовок-титр — отдельная галочка `title`.
@@ -278,9 +280,12 @@ class JobOptions(BaseModel):
         raw.setdefault("transitions", raw.get("camera", True))
         return cls.model_validate(raw)
 
-    def remembered(self) -> dict[str, bool]:
-        """Переключатели, которые запоминаются между роликами (`users.settings`)."""
-        return {name: bool(getattr(self, name)) for name in REMEMBERED}
+    def remembered(self) -> dict[str, bool | int]:
+        """Переключатели и выбранная громкость между роликами (`users.settings`)."""
+        values: dict[str, bool | int] = {name: bool(getattr(self, name)) for name in REMEMBERED}
+        if self.music_volume is not None:
+            values["music_volume"] = self.music_volume
+        return values
 
 
 # Что из галочек помнится между роликами — рядом с цветом выделения. Нарезки

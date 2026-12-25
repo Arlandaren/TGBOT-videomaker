@@ -168,7 +168,11 @@ def test_every_switch_has_a_toggle_and_texts_in_the_app():
     html = (static / "index.html").read_text(encoding="utf-8")
     app = (static / "app.js").read_text(encoding="utf-8")
     toggles = set(re.findall(r'data-option="(\w+)"', html))
-    assert toggles == set(REMEMBERED), toggles ^ set(REMEMBERED)
+    assert toggles == set(REMEMBERED) - {"music"}, toggles ^ (set(REMEMBERED) - {"music"})
+    assert set(re.findall(r'data-music-mode="(\w+)"', html)) == {"off", "auto", "own"}
+    assert 'id="music-volume"' in html
+    for key in ('"opt.music"', '"help.music"'):
+        assert app.count(key) == 2
     assert toggles <= set(JobOptions.model_fields)
     for name in toggles:
         assert f'data-help="{name}"' in html, name
@@ -462,3 +466,17 @@ def test_letters_the_theme_font_lacks_switch_the_reel_to_a_font_that_has_them():
     for name in themes:
         font = readable_font(load_preset(name), "theme", tajik)
         assert readable_font(load_preset(name), font, tajik) == font, name
+
+
+def test_new_music_volume_is_strict_and_backward_compatible():
+    from pydantic import ValidationError
+
+    assert JobOptions.from_stored({}).music_volume is None
+    for level in (0, 20, 100):
+        assert JobOptions.for_new_job({"music_volume": level}).music_volume == level
+        saved = JobOptions(music_volume=level).remembered()
+        assert saved["music_volume"] == level
+        assert JobOptions.for_new_job(saved).music_volume == level
+    for invalid in (-1, 101, True, "20", 20.5):
+        with pytest.raises(ValidationError):
+            JobOptions.for_new_job({"music_volume": invalid})

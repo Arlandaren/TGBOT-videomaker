@@ -490,7 +490,7 @@ def test_music_switched_off_stays_in_the_list_and_comes_back_at_its_default():
 
     off, _ = apply_edits(_with_music(source="reel", gain=-6.0), {"music": "off"}, apply_cuts=True)
     assert off.music is not None and off.music.gain_db == MUSIC_MUTE_DB
-    assert music_of(off) == {"source": "reel", "off": True}
+    assert music_of(off) == {"source": "reel", "off": True, "volume": 0}
     back, _ = apply_edits(off, {"music": "on"}, apply_cuts=True)
     assert back.music.gain_db == MUSIC_DEFAULT_DB["reel"]
     assert music_of(edl9()) is None
@@ -593,3 +593,31 @@ def test_six_photo_series_has_ordered_contiguous_windows_and_roundtrips():
     assert all(a.end == b.start for a, b in zip(plan.broll, plan.broll[1:]))
     with pytest.raises(EditError):
         apply_edits(edl9(), {"scenes": {"1": {"media": {"op": "set", "keys": keys + ["extra"]}}}}, apply_cuts=True)
+
+
+@pytest.mark.parametrize("source,base", [("asset", -14.0), ("reel", 0.0)])
+def test_absolute_music_volume_persists_and_is_not_cumulative(source, base):
+    from src.core.edl import EDL, music_gain_db, music_muted
+    from src.core.edit import music_of
+
+    original = _with_music(source=source, gain=base)
+    assert music_of(original)["volume"] == 20
+    quiet, _ = apply_edits(original, {"music_volume": 10}, apply_cuts=True)
+    assert music_gain_db(quiet.music) == pytest.approx(base - 6.02, abs=.01)
+    loud, _ = apply_edits(quiet, {"music_volume": 100}, apply_cuts=True)
+    assert music_gain_db(loud.music) == pytest.approx(base + 13.98, abs=.01)
+    repeated, _ = apply_edits(loud, {"music_volume": 100}, apply_cuts=True)
+    assert music_gain_db(repeated.music) == music_gain_db(loud.music)
+    muted, _ = apply_edits(loud, {"music_volume": 0}, apply_cuts=True)
+    assert music_muted(muted.music)
+    resumed, _ = apply_edits(EDL.model_validate(muted.model_dump()), {"music_volume": 20}, apply_cuts=True)
+    assert not music_muted(resumed.music)
+    assert music_gain_db(resumed.music) == base
+    assert music_of(resumed)["volume"] == 20
+    assert original.music.volume is None
+
+
+@pytest.mark.parametrize("invalid", [-1, 101, True, "20", 20.5, None])
+def test_music_volume_input_is_strict(invalid):
+    with pytest.raises(EditError):
+        apply_edits(_with_music(), {"music_volume": invalid}, apply_cuts=True)

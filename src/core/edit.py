@@ -61,6 +61,10 @@ from src.core.edl import (
     EDL,
     MUSIC_DEFAULT_DB,
     MUSIC_MUTE_DB,
+    MUSIC_VOLUME_DEFAULT,
+    music_gain_db,
+    music_muted,
+    set_music_volume,
     LIST_MIN_ITEMS,
     Broll,
     BrollAnim,
@@ -254,7 +258,9 @@ def music_of(edl: EDL) -> dict[str, Any] | None:
     """Музыка версии для «Общих»: есть ли она и не выключена ли. `None` — нет."""
     if edl.music is None:
         return None
-    return {"source": edl.music.source, "off": edl.music.gain_db <= MUSIC_MUTE_DB}
+    off = music_muted(edl.music)
+    return {"source": edl.music.source, "off": off,
+            "volume": 0 if off else (edl.music.volume if edl.music.volume is not None else MUSIC_VOLUME_DEFAULT)}
 
 
 def _tokens(text: Any, limit: int) -> list[str]:
@@ -611,15 +617,26 @@ def _apply_edits(
             raise EditError("edit_bad", f"музыка {level!r}")
         if new.music is None:
             raise EditError("edit_bad", "в ролике нет музыки")
-        muted = new.music.gain_db <= MUSIC_MUTE_DB
-        base = MUSIC_DEFAULT_DB[new.music.source] if muted else new.music.gain_db
+        muted = music_muted(new.music)
+        base = (MUSIC_DEFAULT_DB[new.music.source] if new.music.gain_db <= MUSIC_MUTE_DB
+                else new.music.gain_db if muted else music_gain_db(new.music))
         if level == "off":
             new.music.gain_db = MUSIC_MUTE_DB
+            new.music.volume = None
         elif level == "on":
-            new.music.gain_db = base
+            # Preserve an absolute slider level if the track is already on.
+            if muted:
+                new.music.gain_db = base
+                new.music.volume = None
         else:
             step = MUSIC_STEP_QUIET if level == "quiet" else MUSIC_STEP_LOUD
             new.music.gain_db = round(min(MUSIC_GAIN_MAX, max(MUSIC_GAIN_MIN, base + step)), 1)
+            new.music.volume = None
+
+    if "music_volume" in edits:
+        if new.music is None:
+            raise EditError("edit_bad", "в ролике нет музыки")
+        set_music_volume(new.music, edits["music_volume"])
 
     if trimmed:
         for block in new.captions:

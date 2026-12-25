@@ -299,6 +299,28 @@ def parse_link(raw: str) -> AnyLink | None:
     return None
 
 
+# Публичные страницы/стриминги не являются прямыми ссылками на файл.
+# Принимаем только прямой HTTPS-файл, который человек вправе использовать.
+_NO_MUSIC_SERVICES = ("instagram.com", "cdninstagram.com", "fbcdn.net", "facebook.com",
+                      "tiktok.com", "tiktokcdn.com", "tiktokcdn-us.com", "youtube.com",
+                      "youtu.be", "googlevideo.com", "spotify.com", "scdn.co",
+                      "soundcloud.com", "sndcdn.com", "music.yandex.ru", "music.yandex.com",
+                      "music.apple.com", "deezer.com")
+
+
+def authorized_file_link(raw: str) -> AnyLink | None:
+    link = parse_link(raw)
+    if link is None or link.kind != "file":
+        return None
+    parts = urlsplit(link.url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme.lower() != "https" or parts.port not in (None, 443):
+        return None
+    if any(host == service or host.endswith("." + service) for service in _NO_MUSIC_SERVICES):
+        return None
+    return link
+
+
 # Форматы, которые пускаем дальше ffprobe. Без списка ffprobe/ffmpeg угадывают
 # формат сами, и HLS-плейлист под видом «видео» заставил бы их читать файлы
 # сервера и ходить по ссылкам из плейлиста.
@@ -387,7 +409,8 @@ async def _check_public(url: str) -> None:
         raise ReelAudioError("bad_link", "непубличный адрес")
 
 
-async def fetch_file_audio(url: str, dst_dir: Path, *, client: httpx.AsyncClient | None = None) -> ReelTrack:
+async def fetch_file_audio(url: str, dst_dir: Path, *, client: httpx.AsyncClient | None = None,
+                           authorized_only: bool = False) -> ReelTrack:
     """Прямая ссылка на аудио или видео → `dst_dir/track.<ext>`, со своими проверками.
 
     Переходы по редиректам — вручную, каждый адрес проходит `_check_public`.
@@ -403,6 +426,8 @@ async def fetch_file_audio(url: str, dst_dir: Path, *, client: httpx.AsyncClient
     try:
         async with asyncio.timeout(REEL_FETCH_TIMEOUT_S):
             for _ in range(FILE_HOPS + 1):
+                if authorized_only and authorized_file_link(url) is None:
+                    raise ReelAudioError("unsupported", "нужен прямой HTTPS-файл")
                 await _check_public(url)
                 async with client.stream("GET", url, follow_redirects=False) as resp:
                     _check_peer(resp)
@@ -414,8 +439,16 @@ async def fetch_file_audio(url: str, dst_dir: Path, *, client: httpx.AsyncClient
                     ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
                     if not ctype.startswith(_MEDIA_TYPES):
                         raise ReelAudioError("not_media", ctype or "без типа")
-                    if int(resp.headers.get("content-length") or 0) > REEL_MAX_BYTES:
-                        raise ReelAudioError("too_big", "по заголовку")
+                    length = resp.headers.get("content-length")
+                    if length:
+                        try:
+                            declared = int(length)
+                        except ValueError:
+                            raise ReelAudioError("not_media", "неверный размер файла") from None
+                        if declared < 0:
+                            raise ReelAudioError("not_media", "неверный размер файла")
+                        if declared > REEL_MAX_BYTES:
+                            raise ReelAudioError("too_big", "по заголовку")
                     got = 0
                     with dst.open("wb") as fh:
                         async for chunk in resp.aiter_bytes():

@@ -292,6 +292,12 @@ class Settings(BaseSettings):
     # (размышления считаются в выход), ожидаемая цена — $0.05-0.10 за ролик;
     # на gpt-6-luna было ~$0.001.
     visuals_max_cost_usd: float = 0.6
+    # Original Editorial Pop pilot. Explicitly selected style only; both
+    # feature and sampled-frame vision QA are OFF unless operator enables.
+    editorial_enabled: bool = False
+    editorial_qa_enabled: bool = False
+    editorial_max_cost_usd: float = Field(default=0.08, ge=0.0, le=0.08)
+    editorial_max_seconds: int = Field(default=60, ge=10, le=90)
     # Размышления входят в этот потолок вместе с ответом.
     visuals_max_tokens: int = 16000
     # Переходы на склейках, началах мыслей и ударных словах (`core/transitions.py`):

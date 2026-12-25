@@ -42,11 +42,16 @@ from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Collection, Literal, Sequence
 
+from pydantic import ValidationError
+
 from src.core import seat
 from src.core.anchor import fallbacks, follow_offsets
 from src.core.behind import BehindDecision
 from src.core.config import Settings, settings as default_settings
 from src.core.edl import EDL, LIST_MIN_ITEMS, Emphasis, Timeline, broll_window, list_runs
+from src.core.editorial import (
+    MAX_SCENES, MAX_SCENE_SECONDS, MIN_SCENE_SECONDS, EditorialScene,
+)
 from src.core.geometry import (
     CAPTION_POSITIONS,
     FontMetrics,
@@ -279,6 +284,60 @@ def has_alpha(path: str | None) -> bool:
         return False
 
 
+def _editorial_for_plan(
+    scenes: Sequence[EditorialScene] | list[Any],
+    *,
+    preset_name: str | None,
+    duration: float,
+    fps: int,
+) -> list[EditorialScene]:
+    """Validate editorial scenes at the Python→renderer boundary, fail safely.
+
+    Rounding matches Math.round in the renderer. The end frame is exclusive, so
+    an interval shorter than a frame or one outside the video cannot make a
+    stale layer. Overlapping scenes never cover each other.
+    """
+    if preset_name != "editorial-pop" or not math.isfinite(duration) or duration <= 0 or fps <= 0:
+        return []
+    if not isinstance(scenes, (list, tuple)):
+        return []
+    valid: list[EditorialScene] = []
+    # RenderPlan already serializes duration with three decimals. Canonicalize
+    # both ends to that precision so a round trip keeps frame boundaries.
+    rendered_duration = round(duration, 3)
+    total = max(1, math.floor(rendered_duration * fps + 0.5))
+    for raw in scenes:
+        try:
+            item = EditorialScene.model_validate(raw.model_dump() if isinstance(raw, EditorialScene) else raw)
+        except (ValidationError, TypeError, ValueError):
+            continue
+        if (not math.isfinite(item.start) or not math.isfinite(item.end)
+                or item.start < 0 or item.end <= item.start
+                or item.end > max(duration, rendered_duration)
+                or getattr(item, "behind", False)):
+            continue
+        item = item.model_copy(update={"start": round(item.start, 3), "end": round(item.end, 3)})
+        length = round(item.end - item.start, 3)
+        if not MIN_SCENE_SECONDS <= length <= MAX_SCENE_SECONDS:
+            continue
+        if item.end > rendered_duration:
+            continue
+        first = math.floor(item.start * fps + 0.5)
+        last = math.floor(item.end * fps + 0.5)
+        if not 0 <= first < last <= total:
+            continue
+        valid.append(item)
+    valid.sort(key=lambda scene: (scene.start, scene.end))
+    disjoint: list[EditorialScene] = []
+    for scene in valid:
+        if disjoint and scene.start < disjoint[-1].end:
+            continue
+        disjoint.append(scene)
+        if len(disjoint) >= MAX_SCENES:
+            break
+    return disjoint
+
+
 @dataclass(slots=True)
 class RenderPlan:
     version: int
@@ -292,6 +351,13 @@ class RenderPlan:
     broll: list[PlanBroll] = field(default_factory=list)
     audio: str | None = None
     meta: dict[str, Any] = field(default_factory=dict)
+    editorial_scenes: list[EditorialScene] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.editorial_scenes = _editorial_for_plan(
+            self.editorial_scenes, preset_name=self.preset.get("name"),
+            duration=self.duration, fps=self.fps,
+        )
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RenderPlan":
@@ -341,9 +407,14 @@ class RenderPlan:
                 for x in data.get("broll", [])
             ],
             meta=data.get("meta", {}),
+            editorial_scenes=data.get("editorial_scenes", []),
         )
 
     def to_dict(self) -> dict[str, Any]:
+        scenes = _editorial_for_plan(
+            self.editorial_scenes, preset_name=self.preset.get("name"),
+            duration=self.duration, fps=self.fps,
+        )
         return {
             "version": self.version,
             "fps": self.fps,
@@ -390,6 +461,7 @@ class RenderPlan:
                 for x in self.broll
             ],
             "meta": self.meta,
+            **({"editorial_scenes": [scene.model_dump(mode="json") for scene in scenes]} if scenes else {}),
         }
 
 
@@ -1145,6 +1217,16 @@ def build_plan(
 
     tl = edl.timeline() if apply_cuts else Timeline([], edl.source_duration)
     duration = tl.duration
+    editorial_scenes = _editorial_for_plan(
+        edl.editorial_for_timeline(tl), preset_name=ps.name, duration=duration, fps=fps,
+    ) if cfg.render_backend != "ass" else []
+    if editorial_scenes:
+        # Pilot intentionally has no speaker segmentation/mask. Its typography
+        # uses the foreground only. Suppress incidental ordinary b-roll before
+        # calculating caption geometry, so nothing reserves its now-empty slot.
+        behind = None
+        if edl.broll:
+            edl = edl.model_copy(update={"broll": []})
     by_idx = {w.idx: w for w in edl.words}
     frame = (width, height)
 
@@ -2139,6 +2221,7 @@ def build_plan(
         audio=audio_path,
         preset=plan_preset.model_dump(),
         blocks=blocks,
-        broll=broll,
+        broll=[] if editorial_scenes else broll,
         meta=meta or {},
+        editorial_scenes=editorial_scenes,
     )

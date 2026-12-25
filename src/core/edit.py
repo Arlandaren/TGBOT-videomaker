@@ -706,6 +706,14 @@ def _apply_edits(
         if item.word_idx not in gone:
             new.broll.append(item)
     new.broll.sort(key=lambda b: b.word_idx)
+    if new.editorial_scenes and (
+        dropped or trim_holes or [w.text for w in new.words] != [w.text for w in edl.words]
+        or new.title != edl.title or custom
+    ):
+        # Editorial scenes refer to exact output seconds and the source speech.
+        # Without re-planning, a trim would put old text on the wrong moment;
+        # custom user media should also take priority over the pilot graphics.
+        new.clear_editorial_scenes()
     # Звуковые акценты (whoosh на входе картинки, swish на укрупнении) стоят на
     # словах. Сменились картинки или резы — расстановка устарела: убранная
     # картинка оставила бы свой whoosh, а своя появилась бы беззвучно. Пустой

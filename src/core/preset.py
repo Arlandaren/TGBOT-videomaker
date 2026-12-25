@@ -969,8 +969,18 @@ class Preset(BaseModel):
         return clone
 
 
-def available() -> list[str]:
-    return sorted(p.stem for p in PRESETS_DIR.glob("*.json"))
+EDITORIAL_PRESET = "editorial-pop"
+
+
+def available(*, include_disabled: bool = False, cfg=None) -> list[str]:
+    """Only enabled themes are offered to new jobs; stored themes still load."""
+    from src.core.config import settings
+
+    visible = cfg or settings
+    return sorted(
+        p.stem for p in PRESETS_DIR.glob("*.json")
+        if p.stem != EDITORIAL_PRESET or include_disabled or visible.editorial_enabled
+    )
 
 
 @lru_cache(maxsize=32)

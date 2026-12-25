@@ -70,6 +70,7 @@ THEME_LABELS: dict[str, dict[str, str]] = {
     "boardwalk": {"ru": "Афиша", "en": "Poster"},
     "deco_line": {"ru": "Тонкие заглавные", "en": "Thin caps"},
     "editorial": {"ru": "Газетный", "en": "Editorial"},
+    "editorial-pop": {"ru": "Editorial Pop · дизайн ИИ", "en": "Editorial Pop · AI design"},
     "feather": {"ru": "Лёгкий", "en": "Light"},
     "nouveau": {"ru": "Винтажный", "en": "Vintage"},
     "modernist": {"ru": "Строгий", "en": "Clean caps"},

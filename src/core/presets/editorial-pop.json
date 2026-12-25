@@ -1,0 +1,95 @@
+{
+  "name": "editorial-pop",
+  "title": "Editorial Pop",
+  "order": 2,
+  "font": {
+    "family": "Montserrat ExtraBold",
+    "file": "Montserrat-ExtraBold.ttf",
+    "weight": 800,
+    "size": 64,
+    "uppercase": false,
+    "letter_spacing": -0.012
+  },
+  "colors": {
+    "active": "#FFF7F4",
+    "past": "#FFF7F4",
+    "ghost": "#FFF7F4",
+    "past_opacity": 1.0,
+    "ghost_opacity": 0.0,
+    "accent": "#FF91BA",
+    "shout": "#FFC67A",
+    "outline": "#05070A",
+    "shadow": "#291A30"
+  },
+  "panel": {
+    "enabled": true,
+    "color": "#241B2C",
+    "opacity": 0.76,
+    "blur": 0,
+    "radius": 20,
+    "padding_x": 18,
+    "padding_y": 12,
+    "border_color": "#FFFFFF",
+    "border_opacity": 0.0,
+    "border_width": 1,
+    "glass_color": "#FFFFFF",
+    "glass_opacity": 0.0
+  },
+  "caption": {
+    "position": "bottom",
+    "margin": 250,
+    "line_height": 1.16,
+    "align": "center",
+    "max_lines": 2,
+    "min_word_scale": 0.4,
+    "fill_max_scale": 1.1,
+    "pinned": true,
+    "follow_speaker": false,
+    "quiet": {
+      "enabled": false
+    },
+    "title_card": {
+      "enabled": false
+    }
+  },
+  "contrast": {
+    "enabled": false,
+    "min_ratio": 4.5,
+    "luma_dark": 0.2,
+    "luma_light": 0.8,
+    "panel_opacity_dark": 0.0,
+    "panel_opacity_light": 0.0,
+    "text_dark": "#FDFAF2",
+    "text_light": "#FDFAF2"
+  },
+  "animation": {
+    "pop_scale": 1.0,
+    "pop_ms": 160,
+    "spring_damping": 12.0,
+    "spring_stiffness": 190.0,
+    "spring_mass": 0.7,
+    "block_in_ms": 110,
+    "block_out_ms": 100,
+    "block_gap_ms": 100,
+    "block_in_zoom": 0.0,
+    "block_shift_px": 0,
+    "block_leave_px": 0,
+    "block_leave_scale": 1.0,
+    "accent_scale": 1.1,
+    "shout_scale": 1.18,
+    "shout_rotate": 0.0,
+    "word_in_ms": 100,
+    "word_rise_px": 0,
+    "broll_overshoot": 0.03,
+    "leak_ms": 0,
+    "leak_hue": 0.0
+  },
+  "background": "#000000",
+  "grade": {
+    "enabled": true,
+    "contrast": 1.035,
+    "saturation": 1.04,
+    "gamma": 1.0,
+    "vignette": 0.22
+  }
+}

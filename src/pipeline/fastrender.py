@@ -165,6 +165,11 @@ def _span(start: float, end: float, fps: float, total: int, tail: int = TAIL_FRA
     return range(first, last + 1)
 
 
+def _editorial_span(start: float, end: float, fps: float, total: int) -> range:
+    """Editorial scene visibility is an exact half-open frame interval."""
+    return range(max(0, _js_round(start * fps)), min(total, _js_round(end * fps)))
+
+
 def _frosted(plan: RenderPlan, b: Any) -> bool:
     """Размывает ли блок видео под собой — условие `backdropFilter` в
     `Captions.tsx` (`glass && p.blur > 0`), где `p` — панель РЕГИСТРА блока.
@@ -282,6 +287,14 @@ def _changing(plan: RenderPlan, blocks: tuple[int, ...], total: int,
     for item in plan.broll:
         if item.asset:
             span(_js_round(item.start * fps) - LEAD_FRAMES, _js_round(item.end * fps) + BROLL_TAIL_FRAMES)
+    for scene in plan.editorial_scenes:
+        # Treat the entire scene as animated: never deduplicate moving charts,
+        # cards or typography. The first frame after the scene also changes
+        # if an ordinary caption/overlay is still visible there.
+        out.update(_editorial_span(scene.start, scene.end, fps, total))
+        end = _js_round(scene.end * fps)
+        if 0 <= end < total:
+            out.add(end)
     return out
 
 
@@ -316,6 +329,8 @@ def browser_work(
         if _frosted(plan, plan.blocks[i]):
             under.update(_span(plan.blocks[i].start, plan.blocks[i].end, fps, total))
     overlay: set[int] = set()
+    for scene in plan.editorial_scenes:
+        overlay.update(_editorial_span(scene.start, scene.end, fps, total))
     for item in plan.broll:
         if item.asset:  # без картинки `Broll.tsx` не рисует ничего
             overlay.update(_span(item.start, item.end, fps, total, tail=BROLL_TAIL_FRAMES))

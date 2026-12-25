@@ -259,7 +259,7 @@ def test_every_theme_has_its_own_plain_label():
     from src.core.options import THEME_LABELS, theme_label
     from src.core.preset import available
 
-    assert set(THEME_LABELS) == set(available())
+    assert set(THEME_LABELS) == set(available(include_disabled=True))
     for lang in ("ru", "en"):
         labels = [theme_label(name, lang) for name in available()]
         assert all(labels) and len(set(labels)) == len(labels), lang

@@ -19,6 +19,7 @@ from typing import Any, Iterable, Literal, Sequence
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.core.config import settings as default_settings
+from src.core.editorial import EditorialScene
 from src.core.overlay_models import Visuals
 
 # Потолок b-roll: не чаще одной картинки на BROLL_WINDOW секунд и не больше
@@ -477,6 +478,11 @@ class EDL(BaseModel):
     # `core/overlays.py`. `None` — графики нет, ролик прежний. В листе, чтобы
     # перерендер повторил ровно ту же графику, не спрашивая модель заново.
     visuals: Visuals | None = None
+    # Editorial Pop is authored directly on the rendered timeline. Its saved
+    # segments fingerprint makes it impossible to accidentally reuse its old
+    # timings if the source cut or the cut switch changes after generation.
+    editorial_scenes: list[EditorialScene] = Field(default_factory=list)
+    editorial_timeline: list[tuple[float, float, float]] | None = None
     # Движение камеры в рендере (`core/camera.py`): медленный наезд внутри плана
     # и укрупнение на резе там, где кроп его дать не смог. В листе по инварианту
     # 4: галочка «Движение камеры» живёт в опциях задачи, а перерендер получает
@@ -529,6 +535,24 @@ class EDL(BaseModel):
 
     def timeline(self) -> "Timeline":
         return Timeline(self.kept_cuts, self.source_duration)
+
+    def set_editorial_scenes(
+        self, scenes: Sequence[EditorialScene], *, apply_cuts: bool,
+    ) -> None:
+        """Store generated scenes with the exact rendered timeline they describe."""
+        self.editorial_scenes = [scene.model_copy(deep=True) for scene in scenes]
+        tl = self.timeline() if apply_cuts else Timeline([], self.source_duration)
+        self.editorial_timeline = list(tl.segments) if self.editorial_scenes else None
+
+    def clear_editorial_scenes(self) -> None:
+        self.editorial_scenes = []
+        self.editorial_timeline = None
+
+    def editorial_for_timeline(self, timeline: "Timeline") -> list[EditorialScene]:
+        """Fail closed for unbound or stale output-time scenes."""
+        if self.editorial_timeline is None or self.editorial_timeline != timeline.segments:
+            return []
+        return self.editorial_scenes
 
 
 # --------------------------------------------------------------------------- таймлайн

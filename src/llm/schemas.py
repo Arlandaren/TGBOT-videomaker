@@ -423,3 +423,42 @@ TIERS: dict[str, str] = {
     "metadata": "cheap",
     "pick_music": "cheap",
 }
+
+
+_EDITORIAL_SPAN = {
+    "type": "object", "additionalProperties": False,
+    "required": ["start_word", "end_word"],
+    "properties": {"start_word": {"type": "integer"}, "end_word": {"type": "integer"}},
+}
+EDITORIAL_PLAN_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False, "required": ["scenes"],
+    "properties": {"scenes": {"type": "array", "maxItems": 3, "items": {
+        "type": "object", "additionalProperties": False,
+        "required": ["start_word", "end_word", "template", "headline", "subtitle", "items", "accent", "placement"],
+        "properties": {
+            "start_word": {"type": "integer"}, "end_word": {"type": "integer"},
+            "template": {"type": "string", "enum": ["hero", "cards", "chart", "compare", "cta"]},
+            "headline": _EDITORIAL_SPAN,
+            "subtitle": {"anyOf": [_EDITORIAL_SPAN, {"type": "null"}]},
+            "items": {"type": "array", "maxItems": 3, "items": _EDITORIAL_SPAN},
+            "accent": {"type": "string", "enum": ["rose", "plum", "blue", "amber", "mono"]},
+            "placement": {"type": "string", "enum": ["top", "left", "right", "bottom"]},
+        },
+    }}},
+}
+EDITORIAL_QA_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False, "required": ["repair"],
+    "properties": {"repair": {"anyOf": [{"type": "null"}, {
+        "type": "object", "additionalProperties": False,
+        "required": ["scene_index", "problem", "action", "placement"],
+        "properties": {
+            "scene_index": {"type": "integer", "minimum": 0, "maximum": 2},
+            "problem": {"type": "string", "enum": ["readability", "overflow", "face_overlap"]},
+            "action": {"type": "string", "enum": ["drop", "placement"]},
+            "placement": {"type": ["string", "null"], "enum": ["top", "left", "right", "bottom", None]},
+        },
+    }]}},
+}
+
+SCHEMAS.update({"plan_editorial": EDITORIAL_PLAN_SCHEMA, "review_editorial": EDITORIAL_QA_SCHEMA})
+TIERS.update({"plan_editorial": "cheap", "review_editorial": "vision"})

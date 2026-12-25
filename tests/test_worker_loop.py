@@ -1058,3 +1058,72 @@ async def test_the_master_is_kept_whole_and_the_chat_gets_a_copy_next_to_it(tmp_
     monkeypatch.setattr(fit, "for_chat", small_enough)
     assert await tasks.upload_result(master, "results/y/result.mp4") == ("results/y/result.mp4",)
     assert list(uploaded) == ["results/y/result.mp4"]
+
+
+@pytest.mark.parametrize('repair_action', ['drop', 'placement', 'none', 'bad_render'])
+async def test_editorial_entry_point_is_bounded_and_preserves_output(harness, monkeypatch, repair_action):
+    from src.core.editorial import EditorialScene, EditorialRepair
+    from src.llm.client import LLMClient
+    from src.pipeline.job import process_video
+
+    src, work, _ = harness
+    edl = edl_of()
+    edl.preset = 'editorial-pop'
+    scene = EditorialScene(start=2, end=4, template='hero', headline='сл2 сл3', placement='top')
+    calls = []
+
+    async def fake_direct(*args, **kwargs):
+        return edl
+
+    async def fake_plan(*args, **kwargs):
+        calls.append('plan')
+        return [scene]
+
+    async def fake_review(*args, **kwargs):
+        calls.append('review')
+        if repair_action == 'none':
+            return None
+        if repair_action == 'placement':
+            return EditorialRepair(scene_index=0, problem='face_overlap', action='placement', placement='right')
+        return EditorialRepair(scene_index=0, problem='overflow', action='drop')
+
+    async def fake_render(plan, out, **kwargs):
+        calls.append('render')
+        if repair_action == 'bad_render' and calls.count('render') == 2:
+            raise RuntimeError('synthetic render failure')
+        out.write_bytes(b'rendered' + bytes([calls.count('render')]))
+
+    monkeypatch.setattr('src.pipeline.job.direct', fake_direct)
+    monkeypatch.setattr('src.pipeline.editorial.plan_editorial', fake_plan)
+    monkeypatch.setattr('src.pipeline.editorial.review_editorial', fake_review)
+    monkeypatch.setattr('src.pipeline.job.arender_remotion', fake_render)
+
+    cfg = Settings(_env_file=None, editorial_enabled=True, editorial_qa_enabled=True,
+                   visuals_enabled=True, audio_post_enabled=False, asr_fix_by_audio=True)
+    class ReadyLLM(LLMClient):
+        @property
+        def ready(self):
+            return True
+
+    result = await process_video(src, work, preset='editorial-pop', cfg=cfg, llm=ReadyLLM())
+    assert calls == ['plan', 'render', 'review'] + ([] if repair_action == 'none' else ['render'])
+    success = repair_action in {'drop', 'placement'}
+    assert result.output.read_bytes() == b'rendered' + bytes([2 if success else 1])
+    assert result.editorial['repaired'] is success
+    assert result.editorial['scenes'] == (0 if repair_action == 'drop' else 1)
+    if repair_action == 'placement':
+        assert result.edl.editorial_scenes[0].placement == 'right'
+
+
+def test_editorial_explicit_gate():
+    from src.pipeline.job import editorial_eligible
+    from src.core.preset import available
+    cfg = Settings(_env_file=None, editorial_enabled=True, visuals_enabled=True)
+    args = dict(preset='editorial-pop', duration=30, top_seconds=None, backend='remotion')
+    assert editorial_eligible(cfg, **args)
+    assert not editorial_eligible(cfg.model_copy(update={'editorial_enabled': False}), **args)
+    assert not editorial_eligible(cfg, **{**args, 'preset': 'pulse'})
+    assert not editorial_eligible(cfg, **{**args, 'duration': 91})
+    assert not editorial_eligible(cfg, **{**args, 'top_seconds': 5})
+    assert not editorial_eligible(cfg, **{**args, 'backend': 'ass'})
+    assert not editorial_eligible(cfg.model_copy(update={'visuals_enabled': False}), **args)

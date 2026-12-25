@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import shutil
@@ -29,7 +30,7 @@ from src.core.options import (
     job_settings,
     readable_font,
 )
-from src.core.preset import load_preset
+from src.core.preset import EDITORIAL_PRESET, load_preset
 from src.core.camera import filmed_plan
 from src.core.render_plan import block_windows
 from src.core.track import load_track
@@ -122,6 +123,7 @@ class JobResult:
     metadata: dict[str, Any] | None = None
     transcript_fixes: int = 0
     audio: dict[str, Any] | None = None  # что сделал звуковой пост, None — не запускался
+    editorial: dict[str, Any] | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -138,6 +140,7 @@ class JobResult:
             "metadata": self.metadata,
             "timings": self.timings,
             "llm": self.llm_report,
+            **({"editorial": self.editorial} if self.editorial is not None else {}),
         }
 
 
@@ -222,6 +225,102 @@ async def _notify(progress: Progress | None, stage: str) -> None:
         await res  # type: ignore[misc]
 
 
+def editorial_eligible(cfg: Settings, *, preset: str, duration: float,
+                       top_seconds: float | None, backend: str) -> bool:
+    """Only explicit, short, unsplit, graphics-enabled premium jobs."""
+    return bool(cfg.editorial_enabled and preset == EDITORIAL_PRESET
+                and backend == "remotion" and cfg.visuals_enabled
+                and top_seconds is None and 0 < duration <= cfg.editorial_max_seconds)
+
+
+def _resolved_asset(path: str | None, work: Path) -> str | None:
+    if path is None:
+        return None
+    source = Path(path)
+    if not source.is_absolute() and not source.exists():
+        source = work / source
+    return str(source.resolve())
+
+
+async def _editorial_rerender_once(plan, scenes, out: Path, work: Path, *, cfg: Settings):
+    """One isolated retry with a new asset/cache directory.
+
+    First output remains intact until another playable file exists. It is
+    never overwritten by a failing renderer. Extra disk use and duration
+    are bounded by the eligible-job guard and this free-space check.
+    """
+    if plan.duration > cfg.editorial_max_seconds:
+        return None
+    retry_dir = work / "editorial-repair"
+    # This function may only be used once in a job, including failure fallback.
+    if retry_dir.exists():
+        return None
+    try:
+        # Existing source files are hard-linked by the renderer when possible.
+        # Keep space for a staged input, output and browser frames.
+        if shutil.disk_usage(work).free < max(768 * 1024 * 1024, 3 * out.stat().st_size if out.is_file() else 0):
+            return None
+        retry_dir.mkdir()
+        revised = copy.deepcopy(plan)
+        revised.video = _resolved_asset(revised.video, work)
+        revised.audio = _resolved_asset(revised.audio, work)
+        revised.editorial_scenes = list(scenes)
+        repair_path = retry_dir / "result.mp4"
+        await arender_remotion(copy.deepcopy(revised), repair_path, assets_dir=retry_dir,
+                               job_key=f"{work.name}-editorial-repair", cfg=cfg)
+        check = await asyncio.to_thread(probe, repair_path)
+        if not check.has_audio or abs(check.duration - plan.duration) > .50:
+            return None
+        repair_path.replace(out)
+        return revised
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # optional visual polish must not corrupt a completed result
+        log.warning("editorial rerender unavailable: %s", type(exc).__name__)
+        return None
+    finally:
+        if retry_dir.exists():
+            # Leave an empty marker directory: a second retry is impossible.
+            for child in list(retry_dir.iterdir()):
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    child.unlink(missing_ok=True)
+
+
+async def _editorial_review_once(plan, out: Path, work: Path, *, llm, cfg: Settings, budget):
+    from src.core.editorial import EditorialScene
+    from src.pipeline.editorial import review_editorial
+
+    if not cfg.editorial_qa_enabled or not plan.editorial_scenes:
+        return None
+    try:
+        repair = await review_editorial(out, plan.editorial_scenes, llm=llm, cfg=cfg, budget=budget)
+        if repair is None:
+            return None
+        scenes = list(plan.editorial_scenes)
+        index = repair.scene_index
+        if type(index) is not int or not 0 <= index < len(scenes):
+            return None
+        if repair.action == "drop":
+            del scenes[index]
+        elif repair.action == "placement":
+            if repair.placement == scenes[index].placement:
+                return None
+            payload = scenes[index].model_dump()
+            payload["placement"] = repair.placement
+            scenes[index] = EditorialScene.model_validate(payload)
+        else:
+            return None
+        # Only one selected scene changes; never synthesize new content here.
+        return await _editorial_rerender_once(plan, scenes, out, work, cfg=cfg)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.warning("editorial QA skipped: %s", type(exc).__name__)
+        return None
+
+
 async def process_video(
     src: str | Path,
     work_dir: str | Path,
@@ -257,6 +356,8 @@ async def process_video(
     # выключено и в них. Этапы про галочки не знают — они читают настройки.
     server_cfg = cfg or default_settings
     cfg = job_settings(server_cfg, options)
+    if backend is not None and backend != cfg.render_backend:
+        cfg = cfg.model_copy(update={"render_backend": backend})
     src = Path(src)
     work = Path(work_dir)
     work.mkdir(parents=True, exist_ok=True)
@@ -380,6 +481,14 @@ async def process_video(
         # Буквы, которых нет в шрифте темы (таджикские ғ қ ҳ ҷ), — ролик идёт
         # запасным шрифтом, а не с дырами в словах (`options.readable_font`).
         base = load_preset(preset or edl.preset)
+        editorial_mode = editorial_eligible(
+            cfg, preset=base.name, duration=info.duration, top_seconds=top_seconds,
+            backend=backend or cfg.render_backend,
+        )
+        editorial_budget = None
+        if editorial_mode:
+            from src.pipeline.editorial import EditorialBudget
+            editorial_budget = EditorialBudget(max_cost_usd=cfg.editorial_max_cost_usd)
         edl.font = readable_font(base, options.font, (w.text for w in words))
         if edl.font != options.font:
             log.info("в шрифте темы %s нет букв этой речи — субтитры шрифтом %s", base.name, edl.font)
@@ -444,6 +553,24 @@ async def process_video(
                 if track is not None:
                     edl.music = music_spec(track, target_lufs=style.audio.target_lufs)
                 mark("music", t)
+
+            # Editorial Pop replaces ordinary graphic inserts, not narration,
+            # captions, cuts or camera. A failed planner leaves captions only;
+            # do not pay for both design pipelines or overlay them.
+            if editorial_mode:
+                from src.pipeline.editorial import plan_editorial
+                t = time.perf_counter()
+                try:
+                    scenes = await plan_editorial(edl, llm=llm, cfg=cfg, apply_cuts=cut_pauses,
+                                                  budget=editorial_budget)
+                    edl.set_editorial_scenes(scenes, apply_cuts=cut_pauses)
+                except Exception as exc:
+                    log.warning("editorial plan skipped: %s", type(exc).__name__)
+                    edl.set_editorial_scenes([], apply_cuts=cut_pauses)
+                edl.broll = []
+                edl.visuals = None
+                mark("editorial_plan", t)
+                return metadata, 0
 
             # ------------------------------------------------------ b-roll
             broll_used = 0
@@ -695,11 +822,46 @@ async def process_video(
                 if hasattr(res, "__await__"):
                     await res  # type: ignore[misc]
 
-            await arender_remotion(
-                plan, out_path, assets_dir=work, job_key=work.name, cfg=cfg,
-                on_progress=on_render,
-            )
+            try:
+                # prepare_assets can mutate its argument; retain the original
+                # absolute/relative inputs for a possible isolated repair.
+                await arender_remotion(
+                    copy.deepcopy(plan) if editorial_mode else plan,
+                    out_path, assets_dir=work, job_key=work.name, cfg=cfg,
+                    on_progress=on_render,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if not editorial_mode or not plan.editorial_scenes:
+                    raise
+                # The optional graphic itself could have broken rendering.
+                # Spend the one retry to restore a plain captioned video.
+                fallback = await _editorial_rerender_once(plan, [], out_path, work, cfg=cfg)
+                if fallback is None:
+                    raise
+                plan = fallback
+                edl.set_editorial_scenes([], apply_cuts=cut_pauses)
+                log.warning("editorial render fell back to captions only")
         mark("render", t)
+
+        editorial_repaired = False
+        if editorial_mode and plan.editorial_scenes and cfg.editorial_qa_enabled:
+            t_qa = time.perf_counter()
+            revised = await _editorial_review_once(
+                plan, out_path, work, llm=llm, cfg=cfg, budget=editorial_budget
+            )
+            if revised is not None:
+                plan = revised
+                edl.set_editorial_scenes(plan.editorial_scenes, apply_cuts=cut_pauses)
+                editorial_repaired = True
+            mark("editorial_qa", t_qa)
+        if editorial_mode:
+            # The actual rendered plan, not a rejected model proposal, is
+            # persisted. Reediting/rerendering never calls the planner again.
+            edl.set_editorial_scenes(plan.editorial_scenes, apply_cuts=cut_pauses)
+            (work / "plan.json").write_text(json.dumps(plan.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
+            (work / "edl.json").write_text(edl.model_dump_json(indent=1), encoding="utf-8")
 
         await _notify(progress, "done")
 
@@ -715,6 +877,9 @@ async def process_video(
             metadata=metadata,
             transcript_fixes=fixes,
             audio=audio_report,
+            editorial=({"scenes": len(plan.editorial_scenes), "repaired": editorial_repaired,
+                        "budget": editorial_budget.report()}
+                       if editorial_mode and editorial_budget is not None else None),
         )
         log.info("джоб готов: %s", json.dumps(result.summary(), ensure_ascii=False))
         return result

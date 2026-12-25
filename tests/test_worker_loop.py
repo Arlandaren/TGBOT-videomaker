@@ -52,6 +52,10 @@ def info_of() -> MediaInfo:
     )
 
 
+async def fake_rerender_audit(*, user_id, **kwargs):
+    assert user_id == 42
+
+
 def edl_of() -> EDL:
     words = [Word(idx=i, text=f"сл{i}", start=i * 0.5, end=i * 0.5 + 0.4) for i in range(8)]
     return EDL(
@@ -174,7 +178,7 @@ async def test_the_rerender_leaves_the_loop_alone_too(tmp_path, monkeypatch):
         return fn
 
     async def fake_get_job(job_id):
-        return SimpleNamespace(id="job-1", edl=edl.model_dump(), options={"cut": True})
+        return SimpleNamespace(id="job-1", user_id=42, edl=edl.model_dump(), options={"cut": True})
 
     async def fake_fetch(job, dst):
         Path(dst).write_bytes(b"\0" * 1024)
@@ -197,6 +201,7 @@ async def test_the_rerender_leaves_the_loop_alone_too(tmp_path, monkeypatch):
 
     monkeypatch.setattr(tasks, "settings", Settings(_env_file=None, work_dir=tmp_path))
     monkeypatch.setattr(tasks.repo, "get_job", fake_get_job)
+    monkeypatch.setattr(tasks.audit, "record", fake_rerender_audit)
     monkeypatch.setattr(tasks, "fetch_source", fake_fetch)
     monkeypatch.setattr(tasks.storage, "upload", fake_upload)
     monkeypatch.setattr("src.pipeline.probe.probe", note("probe", info_of()))
@@ -423,7 +428,7 @@ async def test_rerender_of_a_split_job_reuses_the_saved_switch(tmp_path, monkeyp
     got: dict = {}
 
     async def fake_get_job(job_id):
-        return SimpleNamespace(id="job-1", edl=edl.model_dump(), options={"cut": True},
+        return SimpleNamespace(id="job-1", user_id=42, edl=edl.model_dump(), options={"cut": True},
                                top_source_key="sources/job-1/top.mp4")
 
     async def fake_fetch(job, dst):
@@ -446,6 +451,7 @@ async def test_rerender_of_a_split_job_reuses_the_saved_switch(tmp_path, monkeyp
 
     monkeypatch.setattr(tasks, "settings", Settings(_env_file=None, work_dir=tmp_path))
     monkeypatch.setattr(tasks.repo, "get_job", fake_get_job)
+    monkeypatch.setattr(tasks.audit, "record", fake_rerender_audit)
     monkeypatch.setattr(tasks, "fetch_source", fake_fetch)
     monkeypatch.setattr(tasks, "fetch_top_source", fake_fetch)
     monkeypatch.setattr(tasks.storage, "upload", fake_upload)
@@ -770,7 +776,7 @@ def _rerender_harness(tmp_path, monkeypatch, *, music_key=None, mix_fails=False)
     got: dict = {"mix": []}
 
     async def fake_get_job(job_id):
-        return SimpleNamespace(id="job-1", edl=edl_of().model_dump(),
+        return SimpleNamespace(id="job-1", user_id=42, edl=edl_of().model_dump(),
                                options={"cut": False, "sfx": False},
                                top_source_key=None, music_key=music_key)
 
@@ -810,6 +816,7 @@ def _rerender_harness(tmp_path, monkeypatch, *, music_key=None, mix_fails=False)
 
     monkeypatch.setattr(tasks, "settings", Settings(_env_file=None, work_dir=tmp_path))
     monkeypatch.setattr(tasks.repo, "get_job", fake_get_job)
+    monkeypatch.setattr(tasks.audit, "record", fake_rerender_audit)
     monkeypatch.setattr(tasks, "fetch_source", fake_fetch)
     monkeypatch.setattr(tasks, "storage", FakeStorage())
     monkeypatch.setattr("src.pipeline.probe.probe", lambda *a, **k: info_of())
@@ -939,7 +946,7 @@ async def test_the_rerender_repeats_the_switches_of_the_job(tmp_path, monkeypatc
 
     async def fake_get_job(job_id):
         return SimpleNamespace(
-            id="job-1", edl=edl_of().model_dump(), top_source_key=None, music_key=None,
+            id="job-1", user_id=42, edl=edl_of().model_dump(), top_source_key=None, music_key=None,
             # Без нарезки — как в обвязке: настоящий ffmpeg тесту не нужен.
             options={"cut": False, "studio": False, "tracking": False, "grade": False,
                      "smooth": False},

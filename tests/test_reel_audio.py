@@ -464,3 +464,19 @@ def test_the_probe_reads_only_the_local_file(tmp_path):
     pl.write_bytes(b"#EXTM3U\n#EXTINF:1,\nhttp://169.254.169.254/latest\n#EXT-X-ENDLIST\n")
     fmt, dur = reel_audio._probe_media(pl)
     assert fmt not in reel_audio.ALLOWED_FORMATS
+
+
+
+@pytest.mark.parametrize("target", ["http://cdn.example.com/own.mp3", "https://www.tiktok.com/@example/video/7537416115673173278",
+                                    "https://music.yandex.ru/album/1/track/2"])
+async def test_authorized_direct_audio_rejects_redirect_to_social_or_http(tmp_path, public_dns, target):
+    seen = []
+
+    def handle(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"location": target})
+
+    async with _file_client(handle) as c:
+        with pytest.raises(ReelAudioError) as e:
+            await fetch_file_audio("https://cdn.example.com/a.mp3", tmp_path, client=c, authorized_only=True)
+    assert e.value.code == "unsupported" and len(seen) == 1

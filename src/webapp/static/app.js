@@ -41,9 +41,17 @@ const I18N = {
     "looks.on": "Шаблон «{name}» применён",
     "wish.got": "Понял так:", "wish.cant": "Этого пока не умею:", "wish.same": "Настройки уже такие, как вы описали.",
     "wish.empty": "Сначала напишите, каким должен быть ролик",
-    "music.title": "Музыка по ссылке", "music.placeholder": "Ссылка на рилс, TikTok или файл", "music.paste": "Вставить",
-    "music.checking": "Достаём звук…", "music.ready": "Трек {t}", "music.clear": "Убрать музыку",
-    "music.hint": "Звук по ссылке тихо заиграет под вашей речью",
+    "music.title": "Фоновая музыка", "music.placeholder": "HTTPS-ссылка на аудиофайл", "music.paste": "Вставить",
+    "music.checking": "Подготавливаем звук…", "music.ready": "Трек готов · {t}", "music.clear": "Убрать трек",
+    "music.hint": "Добавьте свой аудиофайл или прямую ссылку",
+    "music.off": "Без музыки", "music.auto": "Пусть ИИ выбирает", "music.own": "Своя",
+    "music.upload": "Загрузить аудиофайл", "music.link_hint": "Или вставьте прямую HTTPS-ссылку на аудиофайл, который вы вправе использовать.",
+    "music.rights": "У меня есть право использовать это аудио", "music.check_link": "Добавить по ссылке",
+    "music.need_track": "Добавьте свою музыку или выберите другой вариант.",
+    "music.need_rights": "Подтвердите право использовать это аудио.",
+    "music.need_https": "Введите прямую HTTPS-ссылку на аудиофайл.",
+    "music.catalog": "Треки из библиотеки", "music.current": "Оставить текущий",
+    "music.pending": "Дождитесь подготовки аудио.", "music.custom_ready": "Трек готов",
     "music.dropped": "Музыка не успела подготовиться, поэтому ролик будет без неё",
     "edit.requirements": "Требования к видео", "edit.in_chat": "Загрузить в боте",
     "edit.untitled": "Видео", "edit.remove": "Убрать видео",
@@ -58,7 +66,7 @@ const I18N = {
     "opt.title": "Заголовок в начале", "opt.progress": "Полоса прогресса", "opt.music": "Фоновая музыка",
     "opt.captions": "Субтитры",
     "help.captions": ["Субтитры", "Текст вашей речи поверх видео в выбранном стиле. Если выключить субтитры, нарезка, звук, картинки и графика останутся."],
-    "help.music": ["Фоновая музыка", "ИИ подбирает подходящий трек под смысл ролика и тихо кладёт его под голос. Если вы вставили свою музыку по ссылке, играет она."],
+    "help.music": ["Фоновая музыка", "Выберите трек из библиотеки с помощью ИИ или загрузите своё аудио. Громкость можно настроить."],
     "help.cut": ["Нарезка", "Вырезаем затяжные паузы дольше 1.2 секунды и долгие «эээ». Обычные вдохи и слова-паразиты остаются, чтобы речь звучала естественно."],
     "help.sfx": ["Звуковые эффекты", "«Whoosh» на появлении медиа-карточки, при смене крупности и на въезде кадра сбоку. Громкость голоса выравнивается в любом случае."],
     "help.studio": ["Студийный звук", "Убираем гул и шипение, приглушаем свистящие, добавляем голосу разборчивости и плотности. Выключите, если хотите сохранить исходное звучание. Тогда выровняем только громкость."],
@@ -268,9 +276,17 @@ const I18N = {
     "looks.on": "Template “{name}” applied",
     "wish.got": "Got it:", "wish.cant": "Can't do this yet:", "wish.same": "The settings already match your description.",
     "wish.empty": "First write how the reel should look",
-    "music.title": "Music from a link", "music.placeholder": "Reel, TikTok or file link", "music.paste": "Paste",
-    "music.checking": "Getting the sound…", "music.ready": "Track {t}", "music.clear": "Remove music",
-    "music.hint": "The sound plays quietly under your voice",
+    "music.title": "Background music", "music.placeholder": "HTTPS audio file link", "music.paste": "Paste",
+    "music.checking": "Preparing audio…", "music.ready": "Track ready · {t}", "music.clear": "Remove track",
+    "music.hint": "Add your own audio file or a direct link",
+    "music.off": "No music", "music.auto": "Let AI choose", "music.own": "My own",
+    "music.upload": "Upload audio file", "music.link_hint": "Or enter a direct HTTPS link to audio that you have the right to use.",
+    "music.rights": "I have the right to use this audio", "music.check_link": "Add from link",
+    "music.need_track": "Add your own music or choose another option.",
+    "music.need_rights": "Confirm that you have the right to use this audio.",
+    "music.need_https": "Enter a direct HTTPS link to an audio file.",
+    "music.catalog": "Tracks from the library", "music.current": "Keep current",
+    "music.pending": "Wait until the audio is ready.", "music.custom_ready": "Track ready",
     "music.dropped": "The music wasn't ready, so the video will have no music",
     "edit.requirements": "Video requirements", "edit.in_chat": "Upload in the bot",
     "edit.untitled": "Video", "edit.remove": "Remove video",
@@ -285,7 +301,7 @@ const I18N = {
     "opt.title": "Opening title", "opt.progress": "Progress bar", "opt.music": "Background music",
     "opt.captions": "Captions",
     "help.captions": ["Captions", "Your speech as text over the video, in the chosen style. Turn it off and the reel is made without captions: cuts, sound, images and graphics stay."],
-    "help.music": ["Background music", "AI picks a track that fits the reel and plays it quietly under your voice. If you added your own music by link, that one plays instead."],
+    "help.music": ["Background music", "Let AI pick a track from the library or upload your own audio. Adjust its volume."],
     "help.cut": ["Cutting", "We remove pauses longer than 1.2 seconds and long “umm”s. Normal breaths and filler words stay, so the speech sounds natural."],
     "help.sfx": ["Sound effects", "A “whoosh” when a media card appears, when the shot size changes and when the frame slides in. Voice loudness is levelled either way."],
     "help.studio": ["Studio sound", "We remove hum and hiss, soften harsh “s” sounds and make the voice clearer and fuller. If you turn it off, we'll only level the loudness and leave the rest of the sound as recorded."],
@@ -508,9 +524,8 @@ const state = {
   // Ролик из нескольких видео: куски в порядке склейки, `{ file, duration,
   // thumb }`. Первый кусок — он же `file`; в «Двух видео» кусок всегда один.
   clips: [],
-  // «Музыка из рилса»: ссылку проверяет сервер (`POST /api/music`), `id` уходит
-  // в `finish`. `seq` отбрасывает ответы на ссылки, которые уже заменили.
-  music: { status: "empty", id: null, duration: null, error: null, seq: 0, url: "" },
+  // Своя музыка хранится отдельно от авто-подбора. seq отбрасывает устаревшие ответы.
+  music: { own: false, status: "empty", id: null, duration: null, error: null, seq: 0, url: "", preview: null },
   busy: false,
   jobs: [],
   jobsLoaded: false,
@@ -1316,6 +1331,7 @@ function renderOptions() {
   renderCut();
   renderLayout();
   renderMode();
+  renderMusic();
 }
 
 // Ролик по описанию: текст человека читает модель на сервере (`/api/wish`) и
@@ -1900,46 +1916,114 @@ function initEdit() {
   initMusic();
 }
 
-// ------------------------------------------------------------------ музыка из рилса
+// ------------------------------------------------------------------ фоновая музыка
 
 function mmss(seconds) {
   const s = Math.round(seconds || 0);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+function normalizedMusicVolume(value) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 20;
+}
+
+function initialMusicMode() {
+  return state.music.own ? "own" : state.options.music ? "auto" : "off";
+}
+
+function initialMusicOptions() {
+  return { ...state.options, music: initialMusicMode() === "auto", music_volume: normalizedMusicVolume(state.options.music_volume), accent: state.accent };
+}
+
+function musicReadyToStart() {
+  return initialMusicMode() !== "own" || (state.music.status === "ready" && !!state.music.id);
+}
+
+function isDirectAudioUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && !!u.hostname && !u.username && !u.password;
+  } catch (_) { return false; }
+}
+
 function renderMusic() {
   const m = state.music;
+  if (m.own) state.options.music = false;
   const card = $("#music-card");
   if (!card) return;
+  const mode = initialMusicMode();
+  const locked = state.busy;
+  const input = $("#music-input");
+  const autoAvailable = !state.boot?.switches || state.boot.switches.includes("music");
+  const ownAvailable = state.boot?.music_upload !== false;
+  for (const button of $$("[data-music-mode]")) {
+    const active = button.dataset.musicMode === mode;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+    button.disabled = locked || (button.dataset.musicMode === "auto" && !autoAvailable)
+      || (button.dataset.musicMode === "own" && !ownAvailable);
+  }
   card.dataset.state = m.status;
-  $("#music-clear").hidden = m.status === "empty" && !$("#music-input").value;
-  $("#music-paste").hidden = !$("#music-clear").hidden;
-  const text = {
+  $("#music-own-fields").hidden = mode !== "own";
+  $("#music-volume-box").hidden = mode === "off";
+  const volume = normalizedMusicVolume(state.options.music_volume);
+  $("#music-volume").value = String(volume);
+  $("#music-volume-value").textContent = `${volume}%`;
+  $("#music-volume").disabled = locked;
+  $("#music-file-pick").disabled = locked;
+  $("#music-clear").hidden = m.status === "empty" && !input.value;
+  $("#music-clear").disabled = locked;
+  input.disabled = locked;
+  $("#music-paste").disabled = locked;
+  $("#music-rights").disabled = locked;
+  $("#music-check").disabled = locked || !$("#music-rights").checked || !isDirectAudioUrl(input.value.trim()) || m.status === "checking";
+  $("#music-status-text").textContent = {
     empty: tr("music.hint"),
     checking: tr("music.checking"),
-    ready: tr("music.ready", { t: mmss(m.duration) }),
+    ready: m.duration == null ? tr("music.custom_ready") : tr("music.ready", { t: mmss(m.duration) }),
     error: m.error || "",
   }[m.status];
-  $("#music-status-text").textContent = text;
+  const player = $("#music-preview");
+  player.hidden = mode !== "own" || m.status !== "ready" || !m.preview;
+  if (player.hidden) {
+    player.pause();
+    if (player.hasAttribute("src")) { player.removeAttribute("src"); player.load(); }
+  } else if (player.getAttribute("src") !== m.preview) player.src = m.preview;
+  try { player.volume = volume / 100; } catch (_) { /* iOS limits media playback volume */ }
+  if (state.boot) renderCta();
 }
 
-function clearMusic() {
-  state.music = { status: "empty", id: null, duration: null, error: null, seq: state.music.seq + 1, url: "" };
+function clearMusic({ preserveMode = false } = {}) {
+  const own = preserveMode && state.music.own;
+  state.music = { own, status: "empty", id: null, duration: null, error: null, seq: state.music.seq + 1, url: "", preview: null };
   $("#music-input").value = "";
+  $("#music-file").value = "";
+  $("#music-rights").checked = false;
   renderMusic();
 }
 
-async function checkMusic(raw) {
-  const url = (raw || "").trim();
-  if (url === state.music.url && state.music.status !== "error") return;
+function chooseMusic(mode) {
+  if (state.busy || (mode === "own" && state.boot?.music_upload === false)) return;
+  if (mode !== initialMusicMode()) {
+    state.options.music = mode === "auto";
+    // Switching away from custom invalidates pending responses as well.
+    if (mode !== "own") clearMusic();
+    else state.music.own = true;
+  }
+  renderMusic();
+  haptic();
+}
+
+async function loadOwnMusic(path, request, source = "") {
+  if (state.busy || initialMusicMode() !== "own") return;
   const seq = state.music.seq + 1;
-  if (!url) { clearMusic(); return; }
-  state.music = { status: "checking", id: null, duration: null, error: null, seq, url };
+  state.music = { own: true, status: "checking", id: null, duration: null, error: null, seq, url: source, preview: null };
   renderMusic();
   try {
-    const res = await api("/api/music", { method: "POST", body: { url } });
+    const res = await api(path, request);
     if (state.music.seq !== seq) return;
-    state.music = { ...state.music, status: "ready", id: res.music_id, duration: res.duration };
+    if (!res.music_id) throw new Error(tr("music.need_track"));
+    state.music = { ...state.music, status: "ready", id: res.music_id, duration: res.duration, preview: res.url || null };
     haptic("success");
   } catch (e) {
     if (state.music.seq !== seq) return;
@@ -1949,29 +2033,54 @@ async function checkMusic(raw) {
   renderMusic();
 }
 
+async function checkMusic(raw) {
+  const url = (raw || "").trim();
+  if (!$("#music-rights").checked) { popup(tr("err.title"), tr("music.need_rights")); return; }
+  if (!isDirectAudioUrl(url)) { popup(tr("err.title"), tr("music.need_https")); return; }
+  await loadOwnMusic("/api/music", { method: "POST", body: { url, rights_confirmed: true } }, url);
+}
+
 function initMusic() {
   const input = $("#music-input");
-  let timer = null;
+  for (const button of $$("[data-music-mode]")) button.addEventListener("click", () => chooseMusic(button.dataset.musicMode));
+  $("#music-volume").addEventListener("input", (ev) => {
+    state.options.music_volume = normalizedMusicVolume(Number(ev.target.value));
+    $("#music-volume-value").textContent = `${state.options.music_volume}%`;
+    try { $("#music-preview").volume = state.options.music_volume / 100; } catch (_) {}
+  });
   input.addEventListener("input", () => {
-    clearTimeout(timer);
+    // A changed link cannot reuse the previous confirmation or music id.
+    const seq = state.music.seq + 1;
+    state.music = { own: true, status: "empty", id: null, duration: null, error: null, seq, url: "", preview: null };
+    $("#music-rights").checked = false;
     renderMusic();
-    timer = setTimeout(() => checkMusic(input.value), 600);
   });
-  input.addEventListener("paste", () => {
-    clearTimeout(timer);
-    setTimeout(() => checkMusic(input.value), 0);
+  $("#music-rights").addEventListener("change", () => {
+    if (!$("#music-rights").checked && state.music.url) {
+      state.music = { ...state.music, seq: state.music.seq + 1, status: "empty", id: null, url: "", preview: null };
+    }
+    renderMusic();
   });
-  input.addEventListener("change", () => { clearTimeout(timer); checkMusic(input.value); });
-  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") input.blur(); });
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); input.blur(); } });
   $("#music-paste").addEventListener("click", async () => {
     haptic();
     try {
       const text = await navigator.clipboard.readText();
-      if (text) { input.value = text.trim(); checkMusic(input.value); return; }
-    } catch (_) { /* Telegram WebView часто не даёт буфер — тогда просто поле */ }
+      if (text) { input.value = text.trim(); input.dispatchEvent(new Event("input")); return; }
+    } catch (_) { /* Telegram WebView often restricts the clipboard */ }
     input.focus();
   });
-  $("#music-clear").addEventListener("click", () => { haptic(); clearMusic(); });
+  $("#music-check").addEventListener("click", () => checkMusic(input.value));
+  $("#music-file-pick").addEventListener("click", () => { if (!state.busy) $("#music-file").click(); });
+  $("#music-file").addEventListener("change", () => {
+    const file = $("#music-file").files?.[0];
+    $("#music-file").value = "";
+    if (!file) return;
+    input.value = "";
+    $("#music-rights").checked = false;
+    void loadOwnMusic("/api/music-upload", { method: "POST", body: file, raw: true });
+  });
+  $("#music-clear").addEventListener("click", () => { haptic(); clearMusic({ preserveMode: true }); });
   renderMusic();
 }
 
@@ -2017,6 +2126,9 @@ function renderCta(progressText, share) {
     const share = jobs.length ? uploadShare() : 1;
     if (jobs.some((j) => j.error)) sub.textContent = `${tr("up.retry")} · ${sub.textContent}`;
     else if (share < 1) sub.textContent = `${tr("up.progress", { p: Math.floor(share * 100) })} · ${sub.textContent}`;
+    if (ready() && !musicReadyToStart()) {
+      sub.textContent = tr(state.music.status === "checking" ? "music.pending" : "music.need_track");
+    }
   }
 }
 
@@ -2025,12 +2137,15 @@ async function onCta() {
   const u = state.boot.user;
   if (pays(u) && u.balance < videoCost()) { go("tariffs"); return; }
   if (!ready()) { haptic("warning"); missingInput().click(); return; }
+  if (!musicReadyToStart()) {
+    haptic("warning");
+    popup(tr("err.title"), tr(state.music.status === "checking" ? "music.pending" : "music.need_track"));
+    return;
+  }
   state.busy = true;
+  renderMusic();
   guardClosing(true);
   try {
-    // Ссылка ещё проверяется — ролик уйдёт без музыки, и сказать об этом надо
-    // сейчас: сервер про незаконченную проверку не знает.
-    const musicPending = state.music.status === "checking";
     const res = await uploadAndStart();
     const job = res.job;
     haptic("success");
@@ -2045,7 +2160,7 @@ async function onCta() {
     renderActivity();
     void loadJobs();
     const accepted = tr("toast.queued");
-    toast(res.music_dropped || musicPending ? accepted + " " + tr("music.dropped") : accepted);
+    toast(res.music_dropped ? accepted + " " + tr("music.dropped") : accepted);
   } catch (e) {
     haptic("error");
     if (e.status === 402) { await refreshBoot(); go("tariffs"); }
@@ -2057,6 +2172,7 @@ async function onCta() {
   } finally {
     state.busy = false;
     guardClosing(false);
+    renderMusic();
     renderCta();
   }
 }
@@ -2067,13 +2183,13 @@ async function onCta() {
 // Через чат уходит одно видео и не больше лимита облачного Bot API: файл
 // крупнее бот из чата не получит, и человек зря прождал бы загрузку в Telegram.
 function chatTakes() {
-  if (state.layout === "split" || state.clips.length > 1) return false;
+  if (state.layout === "split" || state.clips.length > 1 || initialMusicMode() === "own") return false;
   const mb = state.boot && state.boot.limits && state.boot.limits.chat_mb;
   return !mb || !state.file || state.file.size <= mb * 1024 * 1024;
 }
 
 async function sendViaChat() {
-  if (state.busy) return;
+  if (state.busy || initialMusicMode() === "own") return;
   haptic();
   const btn = $("#via-chat");
   btn.disabled = true;
@@ -2084,7 +2200,6 @@ async function sendViaChat() {
     if (e.status !== 404) { btn.disabled = false; popup(tr("err.title"), e.message); return; }
   }
   btn.disabled = false;
-  if (state.music.status === "ready") toast(tr("chat.no_music"));
   popup(tr("chat.title"), tr("chat.text"));
   openTelegram(`https://t.me/${state.boot.bot_username}`);
 }
@@ -2409,15 +2524,14 @@ async function uploadAndStart() {
   const body = {
     preset: state.preset,
     // Шрифта в опциях нет: его задаёт стиль (отдельный выбор убран).
-    options: { ...state.options, accent: state.accent },
+    options: initialMusicOptions(),
   };
   // Второй файл — верх «Двух видео», а в обычном режиме остальные файлы —
   // продолжение ролика: сервер склеит их по порядку в один исходник.
   if (split) { if (ids[1]) body.top_upload_id = ids[1]; }
   else if (ids.length > 1) body.extra_upload_ids = ids.slice(1);
-  // Трек уходит, только если уже проверен. Пока ссылка проверяется, ролик
-  // собирается без музыки — ждать её кнопка не обязана.
-  if (state.music.status === "ready" && state.music.id) body.music_id = state.music.id;
+  // Своя музыка — только подтверждённый id; авто и без музыки не передают файл.
+  if (initialMusicMode() === "own") body.music_id = state.music.id;
   try {
     const made = await api(`/api/uploads/${ids[0]}/finish`, { method: "POST", body });
     // Описание писали под этот ролик: следующий начинается с чистого поля.
@@ -3257,7 +3371,7 @@ function edChanges() {
   if (!d) return 0;
   return Object.keys(editor.edits.scenes).length + (editor.edits.title !== undefined ? 1 : 0)
     + edTrims().length + edDropped().length
-    + (editor.edits.music || editor.edits.music_track || editor.edits.music_upload ? 1 : 0)
+    + (editor.edits.music || editor.edits.music_track || editor.edits.music_upload || editor.edits.music_auto || editor.edits.music_volume !== undefined ? 1 : 0)
     + (editor.preset !== d.preset ? 1 : 0) + (editor.accent !== d.accent ? 1 : 0)
     + (editor.grade !== d.grade ? 1 : 0);
 }
@@ -3315,7 +3429,8 @@ function renderEdPreview() {
   if (!d || !d.scenes.length) { box.hidden = true; return; }
   const v = edScene(editor.current);
   const global = editor.preset !== d.preset || editor.accent !== d.accent
-    || editor.grade !== d.grade || editor.edits.music !== undefined;
+    || editor.grade !== d.grade || editor.edits.music !== undefined || editor.edits.music_track !== undefined
+    || editor.edits.music_upload !== undefined || editor.edits.music_auto !== undefined || editor.edits.music_volume !== undefined;
   const gone = edLayoutsIn(v.s).some((l) => edDropped().includes(l.n));
   const touched = Object.keys(v.e).length > 0 || gone;
   box.hidden = !(touched || global);
@@ -3887,104 +4002,188 @@ function edMediaSheet(n) {
   openSheet(tr("ed.media"), [hint, list, input, pick, remove, done]);
 }
 
+function editorMusicSource(d, edits) {
+  if (edits.music === "off") return "off";
+  if (edits.music_auto) return "auto";
+  if (edits.music_upload || edits.music_track) return "own";
+  return d.music && (!d.music.off || edits.music === "on") ? "current" : "off";
+}
+
+function clearEditorMusicSource(edits) {
+  for (const key of ["music", "music_auto", "music_upload", "music_track"]) delete edits[key];
+}
+
 function edMusicSettings(d) {
   const tracks = d.music_catalog || [];
-  if (!tracks.length && !d.music && !d.music_upload) return [];
+  if (!tracks.length && !d.music && !d.music_upload && !d.music_auto) return [];
 
   const current = tracks.find((track) => track.key === d.music?.track);
-  const currentTitle = current?.title || tr(d.music?.upload_url ? "ed.music.own" : "ed.music.current");
-  const currentLabel = d.music && !d.music.off ? currentTitle : tr("ed.music.off");
-  const picker = el("select", { id: "ed-music-track", class: "ed-input" });
+  const baseVolume = normalizedMusicVolume(d.music?.volume);
+  let draftOwn = false;
+  let busy = false;
+  const modeButtons = ["off", "auto", "own"].map((mode) => el("button", {
+    type: "button", text: tr(`music.${mode}`), "data-editor-music-mode": mode,
+    onclick: () => selectMode(mode),
+  }));
+  if (d.music) modeButtons.unshift(el("button", {
+    type: "button", text: tr("music.current"), "data-editor-music-mode": "current",
+    onclick: () => selectMode("current"),
+  }));
+  const modes = el("div", { class: "seg seg--wide music__modes ed-music-modes", role: "group", "aria-label": tr("music.title") }, modeButtons);
   const fileInput = el("input", { type: "file", accept: "audio/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac", hidden: true });
   const uploadButton = el("button", {
-    class: "btn-soft ed-music-upload", type: "button", text: tr("ed.music.upload"), onclick: () => fileInput.click(),
+    class: "btn-soft music__upload", type: "button", text: tr("music.upload"), onclick: () => fileInput.click(),
   });
+  const linkInput = el("input", {
+    class: "ed-input", type: "url", inputmode: "url", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
+    placeholder: tr("music.placeholder"), "aria-label": tr("music.placeholder"),
+  });
+  const rightsInput = el("input", { type: "checkbox" });
+  const rights = el("label", { class: "music__rights" }, [rightsInput, el("span", { text: tr("music.rights") })]);
+  const linkButton = el("button", { type: "button", class: "btn-soft music__upload", text: tr("music.check_link"), onclick: () => {
+    if (!rightsInput.checked || !isDirectAudioUrl(linkInput.value.trim())) return;
+    void loadTrack("music-link", { body: { url: linkInput.value.trim(), rights_confirmed: true } }, tr("music.custom_ready"));
+  } });
+  const picker = el("select", { id: "ed-music-track", class: "ed-input", "aria-label": tr("music.catalog") });
+  const uploadStatus = el("p", { class: "music__hint", role: "status", "aria-live": "polite" });
+  const own = el("div", { class: "music__own" }, [
+    d.music_upload ? fileInput : null, d.music_upload ? uploadButton : null,
+    d.music_upload ? el("p", { class: "music__hint", text: tr("music.link_hint") }) : null,
+    d.music_upload ? linkInput : null, d.music_upload ? rights : null, d.music_upload ? linkButton : null,
+    uploadStatus, picker,
+  ].filter(Boolean));
   const player = el("audio", {
     class: "ed-music-preview", controls: true, preload: "metadata", "aria-label": tr("ed.music.preview"),
     onplay: () => $("#ed-video").pause(),
   });
   const playbackError = el("p", { class: "muted", role: "status", hidden: true, text: tr("ed.music.preview_error") });
   player.addEventListener("error", () => { playbackError.hidden = false; });
-  const level = el("select", { id: "ed-music-volume", class: "ed-input" });
-  const volume = el("div", {}, [
-    el("label", { class: "label ed-music-label", for: "ed-music-volume", text: tr("ed.music.volume") }), level,
+  const level = el("input", { type: "range", id: "ed-music-volume", min: "0", max: "100", step: "1", "aria-label": tr("ed.music.volume") });
+  const value = el("output", { for: "ed-music-volume" });
+  const volume = el("div", { class: "music__volume" }, [
+    el("label", { for: "ed-music-volume" }, [el("span", { text: tr("ed.music.volume") }), value]), level,
   ]);
 
-  function renderTrack() {
+  function updateControls() {
+    const source = editorMusicSource(d, editor.edits);
+    const mode = draftOwn ? "own" : source;
     const { music_track: libraryKey, music_upload: uploadId } = editor.edits;
-    const added = libraryKey || uploadId;
-    const url = uploadId ? editor.musicFiles.get(uploadId)?.url
-      : libraryKey ? tracks.find((t) => t.key === libraryKey)?.url : current?.url || d.music?.upload_url;
-    picker.replaceChildren(
-      el("option", { value: "", text: currentLabel }),
-      ...tracks.filter((track) => d.music?.off || track !== current).map((track) =>
-        el("option", { value: track.key, text: track.title })),
+    for (const button of modeButtons) {
+      const key = button.dataset.editorMusicMode;
+      button.classList.toggle("is-active", key === mode);
+      button.setAttribute("aria-pressed", String(key === mode));
+      button.disabled = busy || (key === "auto" && !d.music_auto) || (key === "own" && !d.music_upload && !tracks.length);
+    }
+    own.hidden = mode !== "own";
+    picker.hidden = !tracks.length && !editor.musicFiles.size;
+    // A manually picked local catalog track remains available.
+    picker.replaceChildren(el("option", { value: "", text: tr("music.catalog") }),
+      ...tracks.map((track) => el("option", { value: track.key, text: track.title })),
       ...Array.from(editor.musicFiles, ([id, file]) => el("option", { value: `upload:${id}`, text: file.name })),
     );
     picker.value = uploadId ? `upload:${uploadId}` : libraryKey || "";
-    player.pause();
-    playbackError.hidden = true;
-    player.hidden = !url;
-    if (url) player.src = url;
-    else { player.removeAttribute("src"); player.load(); }
+    picker.disabled = busy;
+    uploadButton.disabled = busy;
+    rightsInput.disabled = busy;
+    linkInput.disabled = busy;
+    linkButton.disabled = busy || !rightsInput.checked || !isDirectAudioUrl(linkInput.value.trim());
+    uploadStatus.textContent = busy ? tr("music.checking") : draftOwn ? tr("music.need_track") : uploadId || libraryKey ? tr("music.custom_ready") : "";
 
-    volume.hidden = !added && !d.music;
-    const muted = !added && d.music?.off;
-    const levels = muted ? ["keep", "on"] : ["quiet", "keep", "loud"];
-    if (!muted && !added) levels.push("off");
-    const keep = muted ? "off" : added ? "default" : "keep";
-    level.replaceChildren(...levels.map((value) =>
-      el("option", { value, text: tr(`ed.music.${value === "keep" ? keep : value}`) })));
-    level.value = editor.edits.music || "keep";
+    volume.hidden = source === "off" || draftOwn;
+    const n = normalizedMusicVolume(editor.edits.music_volume ?? baseVolume);
+    level.value = String(n);
+    value.textContent = `${n}%`;
+    level.disabled = busy;
+    const url = draftOwn || source === "off" || source === "auto" ? null
+      : uploadId ? editor.musicFiles.get(uploadId)?.url
+      : libraryKey ? tracks.find((t) => t.key === libraryKey)?.url : current?.url || d.music?.upload_url;
+    player.hidden = !url;
+    if (url && player.getAttribute("src") !== url) {
+      player.pause();
+      playbackError.hidden = true;
+      player.src = url;
+    } else if (!url && player.hasAttribute("src")) {
+      player.pause(); player.removeAttribute("src"); player.load(); playbackError.hidden = true;
+    }
+    try { player.volume = n / 100; } catch (_) {}
   }
 
-  picker.addEventListener("change", () => {
+  function selectMode(mode) {
+    if (busy) return;
+    if (mode === "own") {
+      draftOwn = editorMusicSource(d, editor.edits) !== "own";
+      updateControls();
+      return;
+    }
+    draftOwn = false;
     edCommit(() => {
-      delete editor.edits.music_upload;
-      delete editor.edits.music_track;
-      if (picker.value.startsWith("upload:")) editor.edits.music_upload = picker.value.slice("upload:".length);
-      else if (picker.value) editor.edits.music_track = picker.value;
-      delete editor.edits.music;
+      clearEditorMusicSource(editor.edits);
+      if (mode === "off") {
+        if (d.music && !d.music.off) editor.edits.music = "off";
+        delete editor.edits.music_volume;
+      } else if (mode === "auto") {
+        editor.edits.music_auto = true;
+        editor.edits.music_volume = normalizedMusicVolume(editor.edits.music_volume ?? baseVolume);
+      } else if (mode === "current") {
+        if (d.music?.off) editor.edits.music = "on";
+        if (editor.edits.music_volume === baseVolume) delete editor.edits.music_volume;
+      }
     });
-    renderTrack();
+    updateControls();
+  }
+
+  function pickTrack(key) {
+    if (!key) { draftOwn = true; updateControls(); return; }
+    draftOwn = false;
+    edCommit(() => {
+      clearEditorMusicSource(editor.edits);
+      if (key.startsWith("upload:")) editor.edits.music_upload = key.slice("upload:".length);
+      else editor.edits.music_track = key;
+      editor.edits.music_volume = normalizedMusicVolume(editor.edits.music_volume ?? baseVolume);
+    });
+    updateControls();
+  }
+
+  async function loadTrack(route, request, name) {
+    if (busy || editor.busy) return;
+    busy = true;
+    updateControls();
+    try {
+      const saved = await api(`/api/jobs/${editor.jobId}/${route}`, { method: "POST", ...request });
+      if (!own.isConnected || editor.data !== d || editor.busy) return;
+      if (!saved.id) throw new Error(tr("music.need_track"));
+      editor.musicFiles.set(saved.id, { name, url: saved.url });
+      pickTrack(`upload:${saved.id}`);
+    } catch (e) {
+      if (own.isConnected && editor.data === d) popup(tr("err.title"), e.message);
+    } finally {
+      busy = false;
+      if (own.isConnected && editor.data === d) updateControls();
+    }
+  }
+
+  level.addEventListener("input", () => {
+    const n = normalizedMusicVolume(Number(level.value));
+    value.textContent = `${n}%`;
+    try { player.volume = n / 100; } catch (_) {}
   });
   level.addEventListener("change", () => {
+    const n = normalizedMusicVolume(Number(level.value));
     edCommit(() => {
-      if (level.value === "keep") delete editor.edits.music;
-      else editor.edits.music = level.value;
+      if (n === baseVolume && !editor.edits.music_auto && !editor.edits.music_track && !editor.edits.music_upload) delete editor.edits.music_volume;
+      else editor.edits.music_volume = n;
     });
   });
-  fileInput.addEventListener("change", async () => {
+  picker.addEventListener("change", () => pickTrack(picker.value));
+  fileInput.addEventListener("change", () => {
     const file = fileInput.files?.[0];
-    if (!file) return;
     fileInput.value = "";
-    uploadButton.disabled = picker.disabled = true;
-    uploadButton.textContent = tr("ed.music.uploading");
-    try {
-      const saved = await api(`/api/jobs/${editor.jobId}/music-upload`, { method: "POST", body: file, raw: true });
-      if (!fileInput.isConnected || editor.data !== d || editor.busy) return;
-      editor.musicFiles.set(saved.id, { name: file.name, url: saved.url });
-      edCommit(() => {
-        editor.edits.music_upload = saved.id;
-        delete editor.edits.music_track;
-        delete editor.edits.music;
-      });
-      renderTrack();
-    } catch (e) {
-      if (fileInput.isConnected && editor.data === d) popup(tr("err.title"), e.message);
-    } finally {
-      uploadButton.disabled = picker.disabled = false;
-      uploadButton.textContent = tr("ed.music.upload");
-    }
+    if (file) void loadTrack("music-upload", { body: file, raw: true }, file.name);
   });
-  renderTrack();
-  return [
-    el("label", { class: "label ed-music-label", for: "ed-music-track", text: tr("ed.music.title") }),
-    picker,
-    d.music_upload ? fileInput : null,
-    d.music_upload ? uploadButton : null,
-    player, playbackError, volume,
-  ].filter(Boolean);
+  linkInput.addEventListener("input", () => { rightsInput.checked = false; updateControls(); });
+  rightsInput.addEventListener("change", updateControls);
+  updateControls();
+  return [el("div", { class: "label", text: tr("ed.music.title") }), modes, own, player, playbackError, volume];
 }
 
 function edGeneralSheet() {
@@ -5001,6 +5200,9 @@ async function main() {
     const key = input.dataset.option;
     if (typeof saved[key] === "boolean") state.options[key] = saved[key];
   }
+  if (typeof saved.music === "boolean") state.options.music = saved.music;
+  if (b.switches && !b.switches.includes("music")) state.options.music = false;
+  state.options.music_volume = normalizedMusicVolume(saved.music_volume ?? state.options.music_volume);
 
   declareFonts();
   renderUser();

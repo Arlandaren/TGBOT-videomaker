@@ -228,3 +228,19 @@ def test_the_track_goes_into_the_edl_by_file_name_at_the_measured_level():
     assert (spec.source, spec.track) == ("asset", "calm-01.m4a")
     assert spec.gain_db == -14.0 and spec.duck_db == REEL_DUCK_DB
     assert music_spec(track, target_lufs=-14.0).gain_db == -12.0
+
+
+def test_editor_auto_music_uses_only_local_license_checked_catalog(tmp_path):
+    from src.core.edl import EDL
+    from src.core.preset import load_preset
+    from src.pipeline.music import auto_music_spec
+
+    cfg = library(tmp_path, [row("allowed"), row("credit", license="by")])
+    edl = EDL(source_duration=4.0, words=[], cuts=[], captions=[])
+    spec = auto_music_spec(edl, cfg=cfg, preset=load_preset("glass"))
+    assert spec is not None and spec.track == "allowed.m4a" and spec.source == "asset"
+    (cfg.music_dir / "allowed.m4a").unlink()
+    # A fresh catalog path is used, so cached availability cannot hide absence.
+    (tmp_path / "new").mkdir()
+    cfg = library(tmp_path / "new", [row("credit", license="by")], files=False)
+    assert auto_music_spec(edl, cfg=cfg, preset=load_preset("glass")) is None

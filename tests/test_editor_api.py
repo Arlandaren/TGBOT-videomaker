@@ -166,7 +166,7 @@ async def test_a_reel_without_music_can_preview_and_add_a_library_track(stand):
     version = log.jobs[(await response.json())["job"]["id"]]
     version.status = JobStatus.DONE
     response = await client.get(f"/api/jobs/{version.id}/scenes", headers=auth())
-    assert (await response.json())["music"] == {"source": "asset", "off": False, "track": choice["key"]}
+    assert (await response.json())["music"] == {"source": "asset", "off": False, "track": choice["key"], "volume": 20}
 
 
 async def test_an_unknown_track_cannot_be_played_or_added(stand):
@@ -734,3 +734,44 @@ async def test_invalid_standalone_banner_does_not_charge(stand, body):
     client, log = stand
     r = await client.post("/api/covers", json=body, headers=auth())
     assert r.status == 400 and not log.created and not log.queued
+
+async def test_editor_link_and_auto_music_keep_absolute_volume(stand, tmp_path, monkeypatch):
+    from src.core.proc import affmpeg
+    from src.pipeline import reel_audio
+    from src.storage.s3 import LocalStorage
+    from src.webapp import server
+    client, log = stand
+    local = LocalStorage(Settings(_env_file=None, storage_dir=tmp_path / "storage"))
+    monkeypatch.setattr(server, "storage", local)
+    src = tmp_path / "synthetic.wav"
+    await affmpeg(["-f", "lavfi", "-i", "sine=frequency=660:duration=1", str(src)], timeout=15)
+    calls = []
+
+    async def fetch(url, folder, *, authorized_only):
+        assert authorized_only
+        calls.append(url)
+        path = folder / "track.bin"
+        path.write_bytes(src.read_bytes())
+        return reel_audio.ReelTrack(path, 1.0)
+
+    monkeypatch.setattr(reel_audio, "fetch_file_audio", fetch)
+    route = f"/api/jobs/{JOB_ID}"
+    body = {"url": "https://cdn.example.com/own.wav", "rights_confirmed": True}
+    assert (await client.post(route + "/music-link", headers=auth(77), json=body)).status == 404
+    assert calls == []
+    r = await client.post(route + "/music-link", headers=auth(), json=body)
+    assert r.status == 200, await r.text()
+    track = await r.json()
+    r = await client.post(route + "/edit", headers=auth(),
+        json={"edits": {"music_upload": track["id"], "music_volume": 37}})
+    assert r.status == 200, await r.text()
+    made = log.jobs[(await r.json())["job"]["id"]]
+    assert made.edl["music"]["volume"] == 37 and await local.exists(made.music_key)
+    made.status = JobStatus.DONE
+    data = await (await client.get(f"/api/jobs/{made.id}/scenes", headers=auth())).json()
+    assert data["music"]["volume"] == 37 and data["music_auto"]
+    r = await client.post(f"/api/jobs/{made.id}/edit", headers=auth(),
+        json={"edits": {"music_auto": True, "music_volume": 50}})
+    assert r.status == 200, await r.text()
+    assert log.created[-1]["edl"]["music"]["source"] == "asset"
+    assert log.created[-1]["edl"]["music"]["volume"] == 50

@@ -354,6 +354,37 @@ class Music(BaseModel):
     track: str  # имя файла в assets/music; для source="reel" — метка "reel"
     gain_db: float = -20.0
     duck_db: float = -12.0
+    # Absolute slider relative to this track's nominal background gain.
+    # None is the old format: keep its existing gain/duck setting exactly.
+    volume: int | None = Field(default=None, strict=True, ge=0, le=100)
+
+
+MUSIC_VOLUME_DEFAULT = 20
+
+
+def music_muted(spec: Music) -> bool:
+    return spec.volume == 0 or spec.gain_db <= MUSIC_MUTE_DB
+
+
+def music_gain_db(spec: Music) -> float:
+    """At slider 20 the original background mix is unchanged; 0 is silence."""
+    if music_muted(spec):
+        return MUSIC_MUTE_DB
+    if spec.volume is None:
+        return spec.gain_db
+    return round(spec.gain_db + 20 * math.log10(spec.volume / MUSIC_VOLUME_DEFAULT), 2)
+
+
+def set_music_volume(spec: Music, volume: int) -> Music:
+    """Set an absolute, serializable volume, without accumulating gain."""
+    if type(volume) is not int or not 0 <= volume <= 100:
+        raise ValueError("music_volume must be an integer from 0 to 100")
+    if spec.gain_db <= MUSIC_MUTE_DB:
+        # The old format used a sentinel gain for off; there is no prior
+        # nominal gain saved, so restore the same default as old 'on'.
+        spec.gain_db = MUSIC_DEFAULT_DB[spec.source]
+    spec.volume = volume
+    return spec
 
 
 class Focus(BaseModel):

@@ -544,15 +544,17 @@ TEXTS: dict[str, dict[str, str]] = {
     # из хранилища или не читается). Ролик всё равно отдан — молчать об этом
     # нельзя: человек ждал музыку.
     # «Музыка из рилса» в Mini App: почему звук по ссылке не достался.
-    "music.bad_link": {"ru": "Не похоже на ссылку. Подойдут Instagram, TikTok или прямая ссылка на аудио- или видеофайл.", "en": "That doesn't look like a link. Instagram, TikTok or a direct link to an audio or video file will do."},
+    "music.bad_link": {"ru": "Нужна прямая HTTPS-ссылка на ваш аудио- или видеофайл.", "en": "Use a direct HTTPS link to your own audio or video file."},
     "music.no_audio": {"ru": "В этом видео нет звука.", "en": "This video has no sound."},
     "music.unavailable": {"ru": "Не получилось открыть: видео закрыто, удалено или недоступно.", "en": "Couldn't open it: the video is private, deleted or unavailable."},
     "music.instagram_down": {"ru": "Сайт не ответил, попробуйте ещё раз.", "en": "The site didn't respond, try again."},
     "music.too_big": {"ru": "Звук по этой ссылке слишком большой.", "en": "The sound at this link is too large."},
     "music.unsupported": {
-        "ru": "YouTube пока не поддерживается. Пришлите ссылку на рилс, TikTok или файл.",
-        "en": "YouTube isn't supported yet. Send a reel, TikTok or file link.",
+        "ru": "Ссылки на страницы соцсетей и музыкальных сервисов не подходят. Загрузите свой файл или прямую HTTPS-ссылку на него.",
+        "en": "Social media and streaming pages are not supported. Upload your own audio file or use its direct HTTPS link.",
     },
+    "music.rights_required": {"ru": "Подтвердите, что у вас есть право использовать этот аудиофайл.",
+                              "en": "Confirm that you have permission to use this audio file."},
     "music.not_media": {"ru": "По ссылке не аудио и не видео.", "en": "The link isn't an audio or video file."},
     "music.too_many": {
         "ru": "Слишком много ссылок подряд, подождите минуту",

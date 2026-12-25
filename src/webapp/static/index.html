@@ -520,11 +520,6 @@
                       <button class="help" type="button" data-help="sfx">?</button>
                       <label class="switch"><input type="checkbox" data-option="sfx" /><span></span></label>
                     </div>
-                    <div class="toggle-row">
-                      <span class="toggle-row__label" data-i18n="opt.music">Фоновая музыка</span>
-                      <button class="help" type="button" data-help="music">?</button>
-                      <label class="switch"><input type="checkbox" data-option="music" /><span></span></label>
-                    </div>
                   </div>
 
                   <div class="card options">
@@ -593,19 +588,36 @@
                   </div>
 
                   <div class="card music" id="music-card" data-state="empty">
-                    <div class="options__head"><h2 data-i18n="music.title">Музыка по ссылке</h2></div>
-                    <div class="music__row">
-                      <svg class="music__icon" width="20" height="20" aria-hidden="true"><use href="#i-music"/></svg>
-                      <input class="music__input" id="music-input" type="url" inputmode="url" autocomplete="off"
-                             autocapitalize="off" spellcheck="false" enterkeyhint="done"
-                             data-i18n-placeholder="music.placeholder" data-i18n-aria="music.placeholder" />
-                      <button class="music__btn" type="button" id="music-paste" data-i18n="music.paste">Вставить</button>
-                      <button class="icon-btn icon-btn--sm music__clear" type="button" id="music-clear" data-i18n-aria="music.clear" hidden><svg width="16" height="16"><use href="#i-close"/></svg></button>
+                    <div class="options__head"><h2 data-i18n="opt.music">Фоновая музыка</h2></div>
+                    <div class="seg seg--wide music__modes" role="group" data-i18n-aria="opt.music">
+                      <button type="button" data-music-mode="off" data-i18n="music.off">Без музыки</button>
+                      <button type="button" data-music-mode="auto" data-i18n="music.auto">Пусть ИИ выбирает</button>
+                      <button type="button" data-music-mode="own" data-i18n="music.own">Своя</button>
                     </div>
-                    <div class="music__status" id="music-status" role="status" aria-live="polite">
-                      <span class="music__spin" aria-hidden="true"></span>
-                      <svg class="music__ok" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg>
-                      <span id="music-status-text" data-i18n="music.hint">Звук по ссылке тихо заиграет под вашей речью</span>
+                    <div id="music-own-fields" class="music__own" hidden>
+                      <input type="file" id="music-file" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.opus,.aac" hidden />
+                      <button class="btn-soft music__upload" id="music-file-pick" type="button" data-i18n="music.upload">Загрузить аудиофайл</button>
+                      <p class="music__hint" data-i18n="music.link_hint">Или вставьте прямую HTTPS-ссылку на аудиофайл, который вы вправе использовать.</p>
+                      <div class="music__row">
+                        <svg class="music__icon" width="20" height="20" aria-hidden="true"><use href="#i-music"/></svg>
+                        <input class="music__input" id="music-input" type="url" inputmode="url" autocomplete="off"
+                               autocapitalize="off" spellcheck="false" enterkeyhint="done"
+                               data-i18n-placeholder="music.placeholder" data-i18n-aria="music.placeholder" />
+                        <button class="music__btn" type="button" id="music-paste" data-i18n="music.paste">Вставить</button>
+                      </div>
+                      <label class="music__rights"><input type="checkbox" id="music-rights" /><span data-i18n="music.rights">У меня есть право использовать это аудио</span></label>
+                      <button class="btn-soft music__upload" type="button" id="music-check" data-i18n="music.check_link">Добавить по ссылке</button>
+                      <div class="music__status" id="music-status" role="status" aria-live="polite">
+                        <span class="music__spin" aria-hidden="true"></span>
+                        <svg class="music__ok" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg>
+                        <span id="music-status-text"></span>
+                        <button class="icon-btn icon-btn--sm music__clear" type="button" id="music-clear" data-i18n-aria="music.clear" hidden><svg width="16" height="16"><use href="#i-close"/></svg></button>
+                      </div>
+                      <audio class="ed-music-preview" id="music-preview" controls preload="metadata" data-i18n-aria="ed.music.preview" hidden></audio>
+                    </div>
+                    <div class="music__volume" id="music-volume-box" hidden>
+                      <label for="music-volume"><span data-i18n="ed.music.volume">Громкость при сборке</span><output id="music-volume-value" for="music-volume">20%</output></label>
+                      <input type="range" min="0" max="100" step="1" value="20" id="music-volume" data-i18n-aria="ed.music.volume" />
                     </div>
                   </div>
                 </div>

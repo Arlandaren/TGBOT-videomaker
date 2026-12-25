@@ -1065,3 +1065,29 @@ def test_a_paid_voice_track_that_lost_the_content_is_not_used(tmp_path, voice_vi
                         cfg=cfg_with(tmp_path, voice_ai="fal"))
     assert track is not None and not track.voice_ai and track.voice_ai_cost == 0.0
     assert band_rms(track.path, VOICE_HZ, 0.5, 2.0) > band_rms(track.path, 440, 0.5, 2.0) + 20
+
+
+@pytest.mark.parametrize("source", ["asset", "reel"])
+def test_music_slider_changes_actual_mix_and_mute(tmp_path, silent_video, source):
+    from src.core.edl import music_muted, set_music_volume
+
+    cfg = cfg_with(tmp_path)
+    cfg.music_dir.mkdir(exist_ok=True)
+    tone = _sine(cfg.music_dir / "synthetic.wav", seconds=2.5)
+    preset = load_preset("glass")
+    got = []
+    for level in (10, 40, 0):
+        edl = simple_edl()
+        edl.music = Music(source=source, track=tone.name if source == "asset" else "reel",
+                          gain_db=-14 if source == "asset" else 0, duck_db=-6)
+        set_music_volume(edl.music, level)
+        result = build_audio(edl, silent_video, tmp_path / f"mix{level}.wav",
+                             preset=preset, cfg=cfg, music_file=tone if source == "reel" else None)
+        assert result is not None
+        assert edl.music is not None and edl.music.volume == level
+        if level == 0:
+            assert result.music is None and music_muted(edl.music)
+        else:
+            assert result.music is not None
+            got.append(band_rms(result.path, MUSIC_HZ, 4.0, 1.0))
+    assert got[1] - got[0] == pytest.approx(12.04, abs=2)

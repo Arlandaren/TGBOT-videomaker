@@ -244,7 +244,7 @@ _LANGUAGE_NAMES = {
 def detected_language(error: str | None) -> str | None:
     if not isinstance(error, str):
         return None
-    match = re.match(r"^Язык ролика \\(([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}|\\?)\\) не поддерживается:", error)
+    match = re.match(r"^Язык ролика \(([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}|\?)\) не поддерживается:", error)
     if not match:
         return None
     code = match.group(1).lower()
@@ -260,7 +260,7 @@ def safe_exception_diagnostic(error: str | None) -> str | None:
         return None
     # ProcError is our subprocess wrapper. Only known executable names and
     # numeric exit codes are extracted; stderr itself is never displayed.
-    match = re.match(r"^ProcError: (ffmpeg|ffprobe) завершился с кодом (-?[0-9]{1,10})(?:\\b|$)", error)
+    match = re.match(r"^ProcError: (ffmpeg|ffprobe) завершился с кодом (-?[0-9]{1,10})(?:\b|$)", error)
     if match:
         result = f"{match.group(1)}: ненулевой код выхода {match.group(2)}"
         for signature, detail in (
@@ -272,7 +272,7 @@ def safe_exception_diagnostic(error: str | None) -> str | None:
             if signature in error:
                 return f"{result}; {detail}"
         return result
-    if re.match(r"^OSError: \\[Errno 28\\]", error):
+    if re.match(r"^OSError: \[Errno 28\]", error):
         return "ОС: ENOSPC (на диске не осталось места)"
     known = {
         "FileNotFoundError": "Файл не найден",

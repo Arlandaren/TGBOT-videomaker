@@ -119,6 +119,10 @@ jobs:
             tests/test_editor_api.py \
             tests/test_money.py \
             tests/test_payments.py \
+            tests/test_starter_purchase.py \
+            tests/test_marketing_handler.py \
+            tests/test_marketing_repo.py \
+            tests/test_marketing_sender.py \
             tests/test_wata.py \
             tests/test_wata_orders.py \
             tests/test_join.py \

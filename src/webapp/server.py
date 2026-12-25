@@ -43,7 +43,7 @@ from aiogram import Bot
 from aiogram.types import LabeledPrice
 from aiohttp import web
 
-from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings
+from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings, STARTER_TOKENS, starter_package
 from src.core import looks
 from src.core.geometry import load_metrics, metrics_for, space_width
 from src.core.i18n import LANGS, error_text, lang_of, stage_title, t, tokens_text
@@ -739,6 +739,7 @@ async def bootstrap(request: web.Request) -> web.Response:
         }
         for name, p in loaded
     ]
+    unlocked = await repo.clean_export_unlocked(user.id)
     return web.json_response(
         {
             "user": {
@@ -747,12 +748,12 @@ async def bootstrap(request: web.Request) -> web.Response:
                 "username": user.username,
                 "is_admin": user.is_admin,
                 "balance": user.balance,
-                "clean_export_unlocked": await repo.clean_export_unlocked(user.id),
+                "clean_export_unlocked": unlocked,
                 "videos_done": user.videos_done,
                 "preset": user.preset,
                 # Запомненные цвет, шрифт и переключатели эффектов. Приложение
                 # берёт их вместо умолчаний.
-                "settings": user.settings or {},
+                "settings": {k: v for k, v in (user.settings or {}).items() if not k.startswith("_starter_checkout")},
                 "lang": lang,
             },
             "bot_username": me.username,
@@ -773,7 +774,7 @@ async def bootstrap(request: web.Request) -> web.Response:
             # объявляет их этим `unicode-range`, и список обязан быть
             # один с тем, которым они нарезаны (`core/ui_font.py`).
             "font_ui_range": unicode_range(),
-            "packages": _packages_view(cfg),
+            "packages": _packages_view(cfg, include_starter=not unlocked and not user.is_admin and not user.is_blocked),
             # Способы оплаты по порядку показа: СБП через WATA (если есть токен) и звёзды.
             "pay_methods": _pay_methods_view(cfg),
             # Цена ролика в токенах: приложение по ней решает, хватает ли баланса.
@@ -918,7 +919,7 @@ async def legal_page(request: web.Request) -> web.Response:
     )
 
 
-def _packages_view(cfg: Settings) -> list[dict[str, Any]]:
+def _packages_view(cfg: Settings, *, include_starter: bool = False) -> list[dict[str, Any]]:
     """Пакеты для «Тарифов»: токены, «до N роликов», цена и выгода.
 
     Выгода — от цены токена в самом маленьком пакете, в рублях (если они
@@ -932,7 +933,7 @@ def _packages_view(cfg: Settings) -> list[dict[str, Any]]:
         return (p.rub if in_rub else p.stars) / p.tokens
 
     base = per_token(packs[0]) if packs else 0.0
-    return [
+    regular = [
         {
             "tokens": p.tokens,
             "stars": p.stars,
@@ -943,6 +944,12 @@ def _packages_view(cfg: Settings) -> list[dict[str, Any]]:
         }
         for p in packs
     ]
+    if include_starter:
+        p = starter_package()
+        regular.insert(0, {"tokens": p.tokens, "stars": p.stars, "rub": p.rub,
+                           "videos": p.tokens // cfg.tokens_per_video, "popular": False,
+                           "save": 0, "starter": True})
+    return regular
 
 
 def _pay_methods_view(cfg: Settings) -> list[dict[str, Any]]:
@@ -2284,7 +2291,7 @@ async def wata_order(request: web.Request) -> web.Response:
         tokens = int(body.get("tokens"))
     except (TypeError, ValueError, AttributeError):
         return await _fail(request, 400, "api.no_package")
-    package = cfg.package(tokens)
+    package = starter_package() if tokens == STARTER_TOKENS else cfg.package(tokens)
     if package is None or not package.rub:
         return await _fail(request, 400, "api.unknown_package")
     if client is None:
@@ -2295,9 +2302,11 @@ async def wata_order(request: web.Request) -> web.Response:
         since = datetime.now(timezone.utc) - WATA_ORDER_WINDOW
         if await repo.count_wata_orders(user.id, since=since) >= WATA_ORDERS_PER_WINDOW:
             return await _fail(request, 429, "api.too_many_orders")
-        order = await repo.create_wata_order(
-            user_id=user.id, tokens=package.tokens, rub=package.rub, amount_minor=amount,
-        )
+        try:
+            create = repo.create_starter_wata_order if tokens == STARTER_TOKENS else repo.create_wata_order
+            order = await create(user_id=user.id, tokens=package.tokens, rub=package.rub, amount_minor=amount)
+        except repo.StarterUnavailable as e:
+            return await _fail(request, 409, e.reason)
     request.setdefault(ACTIVITY_KEY, {})["reference_id"] = order.id
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=cfg.wata_link_minutes)
     try:
@@ -2307,6 +2316,8 @@ async def wata_order(request: web.Request) -> web.Response:
             return_url=await _wata_return_url(request), expires_at=expires_at,
         )
     except wata_mod.WataError as e:
+        if tokens == STARTER_TOKENS:
+            await repo.set_wata_status(order.id, "link_failed")
         log.warning("wata: ссылка для %s не создана (%s токенов): %s", user.id, tokens, e)
         # 503, а не 502: на 502 Cloudflare отдаёт свою страницу, и человек видел
         # бы «HTTP 502» вместо нашего текста.
@@ -2433,7 +2444,11 @@ async def invoice(request: web.Request) -> web.Response:
         tokens = int(body.get("tokens"))
     except (TypeError, ValueError):
         return await _fail(request, 400, "api.no_package")
-    package = cfg.package(tokens)
+    package = starter_package() if tokens == STARTER_TOKENS else cfg.package(tokens)
+    if tokens == STARTER_TOKENS:
+        reason = await repo.starter_checkout_reason(db_user.id)
+        if reason:
+            return await _fail(request, 409, reason)
     if package is None:
         return await _fail(request, 400, "api.unknown_package")
     amount = tokens_text(tokens, lang)

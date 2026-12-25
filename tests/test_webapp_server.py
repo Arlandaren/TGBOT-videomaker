@@ -950,7 +950,8 @@ async def test_bootstrap_sells_token_packages(booted):
     """Тарифы как у Brandly: токены, «до N роликов», популярный, честная выгода."""
     body = await (await booted.get("/api/bootstrap", headers=auth())).json()
     assert body["video_cost"] == 23
-    packs = body["packages"]
+    starter, *packs = body["packages"]
+    assert starter == {"tokens": 23, "stars": 136, "rub": 199, "videos": 1, "popular": False, "save": 0, "starter": True}
     assert [(p["tokens"], p["stars"], p["rub"], p["videos"]) for p in packs] == [
         (240, 879, 1290, 10), (590, 2029, 2990, 25), (1170, 3729, 5490, 50),
     ]
@@ -2165,3 +2166,47 @@ async def test_invalid_volume_does_not_consume_video_upload(client, finish_ok):
     assert r.status == 400 and not finish_ok["created"]
     r = await client.post(path, json={"preset": "glass", "options": {"music_volume": 20, "music": True}}, headers=auth())
     assert r.status == 200 and finish_ok["created"][0]["options"]["music_volume"] == 20
+
+
+async def test_starter_is_hidden_on_paid_bootstrap(booted, monkeypatch):
+    from src.db import repo
+    async def unlocked(_): return True
+    monkeypatch.setattr(repo, "clean_export_unlocked", unlocked)
+    response = await booted.get("/api/bootstrap", headers=auth())
+    assert response.status == 200
+    assert [p["tokens"] for p in (await response.json())["packages"]] == [240, 590, 1170]
+
+
+async def test_starter_invoice_eligibility_and_price(booted, monkeypatch):
+    from src.db import repo
+    from src.webapp import server as mod
+    from unittest.mock import AsyncMock
+    lookup = AsyncMock(return_value=None)
+    invoice = AsyncMock(return_value="https://t.me/invoice/test")
+    monkeypatch.setattr(repo, "starter_checkout_reason", lookup)
+    booted.server.app[mod.BOT_KEY].create_invoice_link = invoice
+    response = await booted.post("/api/invoice", json={"tokens": 23}, headers=auth())
+    assert response.status == 200
+    lookup.assert_awaited_once_with(42)
+    kw = invoice.await_args.kwargs
+    assert kw["payload"] == "tokens:23" and kw["currency"] == "XTR"
+    assert kw["prices"][0].amount == 136
+    lookup.return_value = "pay.starter_used"
+    invoice.reset_mock()
+    assert (await booted.post("/api/invoice", json={"tokens": 23}, headers=auth())).status == 409
+    invoice.assert_not_awaited()
+
+
+async def test_starter_sbp_uses_server_amount_and_eligibility(paying, monkeypatch):
+    from src.db import repo
+    from unittest.mock import AsyncMock
+    c, fake, store = paying
+    create = AsyncMock(side_effect=repo.create_wata_order)
+    monkeypatch.setattr(repo, "create_starter_wata_order", create)
+    response = await c.post("/api/wata/orders", json={"tokens": 23, "rub": 1}, headers=auth())
+    assert response.status == 200
+    create.assert_awaited_once_with(user_id=42, tokens=23, rub=199, amount_minor=19900)
+    assert fake.created[0]["amount_minor"] == 19900
+    create.side_effect = repo.StarterUnavailable("pay.starter_pending")
+    bad = await c.post("/api/wata/orders", json={"tokens": 23}, headers=auth())
+    assert bad.status == 409 and len(fake.created) == 1

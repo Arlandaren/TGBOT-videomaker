@@ -147,6 +147,8 @@ def welcome_inline_keyboard(lang: str | None = None, *, trial: bool = False) -> 
     url = settings.channel_url.strip()
     if url:
         kb.button(text=t("btn.channel", lang), url=url, icon_custom_emoji_id=icons.icon("channel"))
+    # Optional settings entry: never makes the main start button conditional.
+    kb.button(text=t("promo.button_settings", lang), callback_data="promo:show")
     kb.adjust(1)
     return kb.as_markup()
 
@@ -173,6 +175,7 @@ def support_keyboard(lang: str | None = None) -> InlineKeyboardMarkup:
               icon_custom_emoji_id=icons.icon("support"))
     if other:
         kb.button(text=t("btn.switch_lang", lang), callback_data=f"lang:{other}")
+    kb.button(text=t("promo.button_settings", lang), callback_data="promo:show")
     kb.adjust(1)
     return kb.as_markup()
 

@@ -13,7 +13,7 @@ const I18N = {
     "nav.tariffs": "Тарифы", "nav.profile": "Профиль", "nav.collapse": "Свернуть панель",
     "title.invite": "Приглашайте друзей", "step": "Шаг {n} из 2",
     "home.new": "Новый ролик", "home.new_sub": "Загрузите видео, а мы смонтируем его в трендовом формате",
-    "hero.badge": "Создай видео за", "hero.badge_em": "2 минуты", "hero.title2": "за пару минут", "hero.cta": "Создать ролик",
+    "hero.badge": "Создай видео за", "hero.badge_em": "6–10 минут", "hero.title2": "примерно за 6–10 минут", "hero.cta": "Создать ролик",
     "home.recent": "Последнее", "home.all": "Все", "home.invite": "Пригласите друга",
     "home.invite_sub": "Получайте токены с каждой его покупки", "home.invite_bonus": "+{p}% токенов",
     "studio.new_sub": "Ролик для Reels из вашего видео",
@@ -166,6 +166,12 @@ const I18N = {
     "jobs.edit": "Редактировать", "jobs.version": "{t} · версия {n}",
     "jobs.download": "Скачать оригинал (полное качество)", "jobs.download_cover": "Скачать изображение",
     "trial.ready": "Твой первый ролик готов!",
+    "trial.starter": "Стартовый пакет · один раз",
+    "trial.starter_terms": "Открой оригинал без водяного знака и получи {n} токенов на следующий ролик.",
+    "trial.pay_now": "Открыть за {price}",
+    "trial.preupload": "Бесплатное превью с водяным знаком. Оригинал без знака открывается после первой оплаты.",
+    "trial.preupload_starter": "Бесплатное превью с водяным знаком. Первый платёж {price} откроет оригинал и даст {n} токенов на следующий ролик.",
+    "edit.speech_hint": "Говорите на камеру. Поддерживаем субтитры на кириллице и латинице (например русский и английский); без разборчивой речи результат не получится. Обычно монтаж занимает 6–10 минут, готовый ролик пришлём в чат.",
     "trial.badge": "Пробная версия",
     "trial.title": "Забери видео без водяного знака",
     "trial.subtitle": "Ролик уже смонтирован. Пополни баланс на любую доступную сумму, и оригинал сразу станет доступен.",
@@ -248,7 +254,7 @@ const I18N = {
     "nav.tariffs": "Pricing", "nav.profile": "Profile", "nav.collapse": "Collapse sidebar",
     "title.invite": "Invite friends", "step": "Step {n} of 2",
     "home.new": "New reel", "home.new_sub": "Upload a video and we'll edit it in a trending format",
-    "hero.badge": "Create a video in", "hero.badge_em": "2 minutes", "hero.title2": "in minutes", "hero.cta": "Create reel",
+    "hero.badge": "Create a video in", "hero.badge_em": "6–10 minutes", "hero.title2": "in around 6–10 minutes", "hero.cta": "Create reel",
     "home.recent": "Recent", "home.all": "All", "home.invite": "Invite a friend",
     "home.invite_sub": "Earn tokens from every purchase they make", "home.invite_bonus": "+{p}% tokens",
     "studio.new_sub": "From a video to a finished Reel",
@@ -401,6 +407,12 @@ const I18N = {
     "jobs.edit": "Edit", "jobs.version": "{t} · version {n}",
     "jobs.download": "Download original (full quality)", "jobs.download_cover": "Download image",
     "trial.ready": "Your first reel is ready!",
+    "trial.starter": "Starter pack · one time",
+    "trial.starter_terms": "Unlock the clean original and get {n} tokens for your next reel.",
+    "trial.pay_now": "Unlock for {price}",
+    "trial.preupload": "Free watermarked preview. Your clean original unlocks with the first payment.",
+    "trial.preupload_starter": "Free watermarked preview. Your first payment of {price} unlocks the original and gives you {n} tokens for your next reel.",
+    "edit.speech_hint": "Speak clearly to the camera. Captions support Cyrillic and Latin scripts (such as Russian and English); editing requires intelligible speech. Editing usually takes around 6–10 minutes and the result arrives in chat.",
     "trial.badge": "Trial preview",
     "trial.title": "Get your video without the watermark",
     "trial.subtitle": "Your video is already edited. Make any available first top-up to unlock the original instantly.",
@@ -1568,6 +1580,11 @@ function renderLimits() {
   const l = state.boot.limits;
   // Под «Выбрать видео» — что видео можно несколько; сами пределы длины и
   // размера живут в «Требованиях к видео». Сервер склейку не умеет — пределы.
+  const notice = $("#trial-upload-notice");
+  notice.hidden = !!state.boot.user.clean_export_unlocked;
+  const starter = cheapestTrialPackage();
+  notice.textContent = starter && starter.p.starter
+    ? tr("trial.preupload_starter", { price: starter.label, n: starter.p.tokens }) : tr("trial.preupload");
   $("#drop-limits").textContent = maxClips() > 1
     ? tr("edit.drop_many")
     : tr("edit.limits", { mb: l.max_upload_mb, min: l.min_seconds, max: l.max_minutes });
@@ -2664,6 +2681,8 @@ function cheapestTrialPackage() {
   };
 }
 
+function trialTargetKey() { return `cliply-unlock-target:${state.boot.user.id}`; }
+
 function openTrialUpsell(j) {
   const current = state.jobs.find((item) => item.id === j.id) || j;
   if (!playable(current) || !current.watermarked) { if (playable(current)) openPlayer(current); return; }
@@ -2680,16 +2699,19 @@ function openTrialUpsell(j) {
           el("h2", { text: tr("trial.title") }),
         ]),
       ]),
-      el("p", { class: "muted", text: tr("trial.subtitle") }),
+      el("video", { class: "player trial-offer__player", src: current.video_url, controls: true, playsinline: true, preload: "metadata", poster: thumb || "" }),
+      el("p", { class: "muted", text: pkg && pkg.p.starter
+        ? tr("trial.starter_terms", { n: pkg.p.tokens }) : tr("trial.subtitle") }),
       el("div", { class: "trial-offer__benefits" }, benefits.map((key) =>
         el("div", {}, [icon("check", 17), el("span", { text: tr(key) })]))),
       el("button", { class: "cta cta--slim trial-offer__cta", type: "button", onclick: () => {
         state.trialTarget = current.id;
+        try { localStorage.setItem(trialTargetKey(), current.id); } catch (_) {}
         if (pkg) { state.pkg = pkg.p.tokens; state.payMethod = pkg.m.key; }
         go("tariffs");
       } }, [
-        el("span", { class: "cta__title", text: tr("trial.unlock") }),
-        pkg ? el("span", { class: "cta__sub", text: tr("trial.price", { price: pkg.label }) }) : null,
+        el("span", { class: "cta__title", text: pkg ? tr("trial.pay_now", { price: pkg.label }) : tr("trial.unlock") }),
+        pkg ? el("span", { class: "cta__sub", text: pkg.p.starter ? tr("trial.starter") : tr("trial.price", { price: pkg.label }) }) : null,
       ]),
       el("button", { class: "btn-soft trial-offer__secondary", type: "button",
         text: tr("trial.free_download"), onclick: () => downloadJob(current) }),
@@ -2703,18 +2725,27 @@ function maybeTrialOffer() {
   if (state.boot.user.clean_export_unlocked) {
     if (state.trialTarget && state.screen === "videos") {
       const original = state.jobs.find((j) => j.id === state.trialTarget && playable(j) && !j.watermarked);
-      if (original) { state.trialTarget = null; openPlayer(original); }
+      if (original) {
+        state.trialTarget = null;
+        try { localStorage.removeItem(trialTargetKey()); } catch (_) {}
+        openPlayer(original);
+      }
     }
     return;
   }
   if (!["home", "studio", "videos"].includes(state.screen)) return;
   if (state.trialTarget) {
     const target = state.jobs.find((j) => j.id === state.trialTarget && playable(j));
-    if (target && target.watermarked && !state.trialPrompted) {
-      state.trialPrompted = true;
-      openTrialUpsell(target);
+    if (target) {
+      if (target.watermarked && !state.trialPrompted) {
+        state.trialPrompted = true;
+        openTrialUpsell(target);
+      }
+      return;
     }
-    return;
+    // A stale target from a purged/missing job cannot hide future offers.
+    state.trialTarget = null;
+    try { localStorage.removeItem(trialTargetKey()); } catch (_) {}
   }
   const ready = state.jobs.filter((j) => playable(j) && j.watermarked && !isCover(j));
   if (!ready.length || state.trialPrompted) return;
@@ -2982,7 +3013,8 @@ function schedulePoll() {
 // Пакеты токенов как их прислал сервер: «популярный» и честная выгода
 // посчитаны там (`server._packages_view`), здесь только рисуем.
 function packageFacts() {
-  return state.boot.packages || [];
+  const packs = state.boot.packages || [];
+  return state.boot.user.clean_export_unlocked ? packs.filter((p) => !p.starter) : packs;
 }
 
 function renderTariffs() {
@@ -2993,7 +3025,7 @@ function renderTariffs() {
   }
   const facts = packageFacts();
   if (state.pkg === null || !facts.some((p) => p.tokens === state.pkg)) {
-    const pop = facts.find((p) => p.popular) || facts[0];
+    const pop = facts.find((p) => p.starter) || facts.find((p) => p.popular) || facts[0];
     state.pkg = pop ? pop.tokens : null;
   }
   $("#packages").replaceChildren(...facts.map((p) => {
@@ -3004,13 +3036,18 @@ function renderTariffs() {
     }, [
       el("span", { class: `radio${on ? " is-on" : ""}` }),
       el("span", { class: "package__main" }, [
-        p.popular ? el("span", { class: "badge", text: tr("pkg.popular") }) : null,
+        p.starter ? el("span", { class: "badge", text: tr("trial.starter") }) :
+          p.popular ? el("span", { class: "badge", text: tr("pkg.popular") }) : null,
         el("span", { class: "package__amount" }, [el("b", { text: String(p.tokens) }), el("span", { class: "muted", text: tokensWord(p.tokens) })]),
-        el("span", { class: "muted", text: tr("pkg.per", { n: p.videos, w: videosWord(p.videos) }) }),
+        el("span", { class: "muted", text: p.starter ? tr("trial.starter_terms", { n: p.tokens }) :
+          tr("pkg.per", { n: p.videos, w: videosWord(p.videos) }) }),
       ]),
       el("span", { class: "package__price" }, [
-        el("b", { text: `${p.stars} ⭐` }),
-        p.rub ? el("span", { class: "muted", text: tr("pkg.rub", { n: fmtRub(p.rub) }) }) : null,
+        el("b", { text: p.starter && (state.boot.pay_methods || []).some((m) => m.key === "sbp") && state.payMethod !== "stars"
+          ? `${fmtRub(p.rub)} ₽` : `${p.stars} ⭐` }),
+        p.starter ? ((state.boot.pay_methods || []).some((m) => m.key === "sbp")
+          ? el("span", { class: "muted", text: state.payMethod === "stars" ? `${fmtRub(p.rub)} ₽ · СБП` : `${p.stars} ⭐` }) : null)
+          : p.rub ? el("span", { class: "muted", text: tr("pkg.rub", { n: fmtRub(p.rub) }) }) : null,
         p.save > 0 ? el("span", { class: "package__save", text: tr("pkg.save", { n: p.save }) }) : null,
       ]),
     ]);
@@ -3066,6 +3103,7 @@ async function buyWata(tokens) {
     order = await api("/api/wata/orders", { method: "POST", body: { tokens } });
   } catch (e) {
     hideToast();
+    if (e.status === 409) { await refreshBoot().catch(() => {}); if (state.screen === "tariffs") renderTariffs(); }
     popup(tr("err.title"), e.message);
     return;
   }
@@ -3084,14 +3122,14 @@ function watchWata(orderId, tokens) {
     if (stopped) return;
     try {
       const st = await api(`/api/wata/orders/${orderId}`);
-      if (st.credited || st.status === "paid") {
+      if (st.credited) {
         stop();
         haptic("success");
         await refreshBoot();
         toast(tr("pay.credited", { n: tokens, w: tokensWord(tokens) }));
         return;
       }
-      if (st.final) {
+      if (st.final && st.status !== "paid") {
         stop();
         if (st.status !== "mismatch") popup(tr("pay.failed"), tr("pay.not_paid"));
         return;
@@ -3115,10 +3153,12 @@ async function buy(tokens) {
   try {
     link = (await api("/api/invoice", { method: "POST", body: { tokens } })).link;
   } catch (e) {
+    if (e.status === 409) { await refreshBoot().catch(() => {}); if (state.screen === "tariffs") renderTariffs(); }
     popup(tr("err.title"), e.message);
     return;
   }
   const before = state.boot.user.balance;
+  const beforeUnlocked = state.boot.user.clean_export_unlocked;
   tg.openInvoice(link, async (status) => {
     if (status !== "paid") {
       if (status === "failed") popup(tr("pay.failed"), tr("pay.failed_text"));
@@ -3130,7 +3170,7 @@ async function buy(tokens) {
     // поэтому ждём, пока баланс действительно вырастет.
     for (let i = 0; i < 15; i += 1) {
       await refreshBoot();
-      if (state.boot.user.balance > before) { toast(tr("pay.credited", { n: tokens, w: tokensWord(tokens) })); return; }
+      if (state.boot.user.balance > before || (!beforeUnlocked && state.boot.user.clean_export_unlocked)) { toast(tr("pay.credited", { n: tokens, w: tokensWord(tokens) })); return; }
       await new Promise((r) => setTimeout(r, 1000));
     }
     toast(tr("pay.later"));
@@ -5119,17 +5159,19 @@ async function refreshBoot() {
   const fresh = await api("/api/bootstrap");
   const wasUnlocked = !!state.boot.user.clean_export_unlocked;
   state.boot.user = fresh.user;
+  state.boot.packages = fresh.packages;
   state.boot.referral = fresh.referral;
   state.boot.links = fresh.links;
   renderBalance();
   renderUser();
   if (!wasUnlocked && fresh.user.clean_export_unlocked) {
     const wanted = state.trialTarget;
-    state.trialTarget = null;
     await loadJobs();
     if (wanted && state.screen === "tariffs") {
       const original = state.jobs.find((j) => j.id === wanted && playable(j) && !j.watermarked);
       if (original) {
+        state.trialTarget = null;
+        try { localStorage.removeItem(trialTargetKey()); } catch (_) {}
         go("videos");
         toast(tr("trial.unlocked"));
         openPlayer(original);
@@ -5284,11 +5326,14 @@ async function main() {
   const query = new URLSearchParams(location.search);
   if (query.get("screen") === "editor") editor.jobId = query.get("job");
   if (query.get("unlock_job")) state.trialTarget = query.get("unlock_job");
+  else {
+    try { state.trialTarget = localStorage.getItem(trialTargetKey()); } catch (_) {}
+  }
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && state.boot && !state.boot.user.clean_export_unlocked)
       refreshBoot().catch(() => {});
   });
-  go(query.get("screen") || "home", { push: false });
+  go(query.get("screen") || (state.trialTarget && state.boot.user.clean_export_unlocked ? "videos" : "home"), { push: false });
   if (!["home", "videos", "studio", "cover"].includes(state.screen)) loadJobs();
 }
 

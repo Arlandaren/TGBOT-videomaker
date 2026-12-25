@@ -17,8 +17,8 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.methods import GetUpdates
 
-from src.bot import notify
-from src.bot.handlers import admin, common, fallback, menu, payments, video
+from src.bot import marketing, notify
+from src.bot.handlers import admin, common, fallback, marketing as marketing_handlers, menu, payments, video
 from src.bot.keyboards import set_webapp_url
 from src.bot.middlewares.audit import OperationalAudit
 from src.core.config import settings
@@ -229,6 +229,7 @@ async def main() -> None:
     # Первым: сообщения из групп не должны доходить до обработчиков личного чата.
     dp.include_router(notify.router)
     dp.include_router(admin.router)
+    dp.include_router(marketing_handlers.router)
     dp.include_router(payments.router)
     dp.include_router(common.router)
     dp.include_router(video.router)
@@ -246,13 +247,21 @@ async def main() -> None:
     except OSError as exc:
         log.warning("уведомления: не удалось подготовить состояние (%s)", type(exc).__name__)
     runner, tunnel = await start_webapp(bot)
+    marketing_task = None
     try:
         await bot.delete_webhook(drop_pending_updates=True)
         # Задачи, шедшие во время рестарта, иначе доделались бы в тишину.
         await video.resume_watchers(bot)
         _keep(asyncio.create_task(notify.run(bot)))
+        # The task also prunes old delivery metadata, even when all optional
+        # outgoing messages are disabled.
+        marketing_task = asyncio.create_task(marketing.run(bot, settings))
+        _keep(marketing_task)
         await dp.start_polling(bot)
     finally:
+        if marketing_task is not None:
+            marketing_task.cancel()
+            await asyncio.gather(marketing_task, return_exceptions=True)
         if tunnel is not None:
             await tunnel.stop()
         if runner is not None:

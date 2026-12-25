@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from aiogram import F, Router
 from aiogram.types import Message, PreCheckoutQuery
 
-from src.core.config import settings
+from src.core.config import STARTER_STARS, STARTER_TOKENS, settings
 from src.core.i18n import lang_of, money_text, t, tokens_text
 from src.db import repo
 
@@ -39,7 +39,7 @@ def parse_payload(payload: str) -> int | None:
 
 def current_packages() -> dict[int, int]:
     """Токены → звёзды по нынешним пакетам."""
-    return {p.tokens: p.stars for p in settings.token_packages}
+    return {**{p.tokens: p.stars for p in settings.token_packages}, STARTER_TOKENS: STARTER_STARS}
 
 
 def check_invoice(payload: str, currency: str, amount: int, packages: dict[int, int]) -> str | None:
@@ -67,6 +67,8 @@ async def on_pre_checkout(query: PreCheckoutQuery) -> None:
     )
     if db_user is not None and db_user.is_blocked:
         reason = "api.blocked"
+    if reason is None and parse_payload(query.invoice_payload) == STARTER_TOKENS:
+        reason = await repo.starter_checkout_reason(query.from_user.id, checkout_id=query.id, reserve=True)
     if reason:
         log.warning("оплата отклонена (%s): %s", query.from_user.id, reason)
         lang = lang_of(db_user) if db_user else lang_of(query.from_user)

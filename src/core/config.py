@@ -129,6 +129,15 @@ class TokenPackage(BaseModel):
     popular: bool = False
 
 
+STARTER_TOKENS = 23
+STARTER_RUB = 199
+STARTER_STARS = 136  # Same approximate RUB/Stars convention as existing packs.
+
+
+def starter_package() -> TokenPackage:
+    return TokenPackage(tokens=STARTER_TOKENS, stars=STARTER_STARS, rub=STARTER_RUB)
+
+
 def _default_packages() -> list[TokenPackage]:
     # Как у Brandly: 240 / 590 / 1170 токенов, «до 10 / 25 / 50 роликов».
     # Цены владельца: 1290 / 2990 / 5490 ₽ (с 15.12.2026, были 1099 / 2799 /
@@ -166,6 +175,11 @@ class Settings(BaseSettings):
     bot_upload_timeout_s: float = 900.0
 
     admin_ids: list[int] = Field(default_factory=list)
+    # Both this master gate and explicit administrator scenario enablement
+    # are required. Each recipient must explicitly opt in separately.
+    marketing_dispatch_allowed: bool = False
+    marketing_check_seconds: int = Field(default=1800, ge=300, le=86400)
+    marketing_batch_size: int = Field(default=10, ge=1, le=20)
     # Монтаж бесплатно для всех: ролик не списывается ни с чата, ни из
     # приложения, пустой баланс не упирается в пейволл. Покупка пакетов при
     # этом работает как работала — выключить режим значит вернуть оплату, не

@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     Float,
@@ -328,4 +329,47 @@ class ActivityEvent(Base):
     __table_args__ = (
         Index("ix_activity_events_created", "created_at"),
         Index("ix_activity_events_unpublished", "published_at", "created_at", "id"),
+    )
+
+
+class MarketingPreference(Base):
+    """Explicit optional marketing consent. No row means opted out."""
+
+    __tablename__ = "marketing_preferences"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    offset_minutes: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (
+        CheckConstraint("offset_minutes BETWEEN -720 AND 840", name="ck_marketing_offset"),
+        CheckConstraint("NOT enabled OR offset_minutes IS NOT NULL", name="ck_marketing_consent_offset"),
+    )
+
+
+class MarketingControl(Base):
+    """Durable scenario switches; no row or empty list means all off."""
+
+    __tablename__ = "marketing_control"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    enabled_scenarios: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (CheckConstraint("id = 1", name="ck_marketing_control_singleton"),)
+
+
+class MarketingAttempt(Base):
+    """Durable idempotent claim; stores no message text or private media."""
+
+    __tablename__ = "marketing_attempts"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    scenario: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trigger_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    state: Mapped[str] = mapped_column(String(16), default="claimed", server_default="claimed", nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("scenario IN ('balance','inactivity','clean_trial','trial_offer')",
+                        name="ck_marketing_scenario"),
+        CheckConstraint("state IN ('claimed','sent','failed','uncertain','refused','cancelled')",
+                        name="ck_marketing_attempt_state"),
+        Index("ix_marketing_attempts_user_time", "user_id", "attempted_at"),
     )

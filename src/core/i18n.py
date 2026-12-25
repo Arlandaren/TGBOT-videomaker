@@ -108,6 +108,28 @@ TEXTS: dict[str, dict[str, str]] = {
     "lang.set": {"ru": "Язык интерфейса: русский", "en": "Interface language: English"},
 
     # ------------------------------------------------------------ добровольные промо-уведомления
+    "promo.button_settings": {
+        "ru": "Напоминания и предложения",
+        "en": "Reminders and offers",
+    },
+    "promo.button_yes": {"ru": "Да, хочу", "en": "Yes, opt in"},
+    "promo.button_change_timezone": {"ru": "Изменить часовой пояс", "en": "Change time zone"},
+    "promo.button_skip": {"ru": "Не сейчас", "en": "Not now"},
+    "promo.button_other_timezone": {"ru": "Другое время", "en": "Another time zone"},
+    "promo.button_activate_zone": {"ru": "Включить · UTC{offset}", "en": "Enable · UTC{offset}"},
+    "promo.inline_info": {
+        "ru": "Получать редкие рекламные предложения и напоминания ClipLy о балансе, готовом ролике и возвращении к монтажу? Это добровольно: не чаще 1 сообщения за 72 часа и 2 за 7 дней, с 10:00 до 20:00 по выбранному вами времени. Сообщения об оплате и готовых роликах будут приходить независимо от вашего выбора.",
+        "en": "Would you like occasional promotional offers and ClipLy reminders about your balance, finished reels and returning to editing? This is optional: at most 1 message per 72 hours and 2 per 7 days, between 10:00 and 20:00 in your chosen time zone. Payment and completed-reel notifications are unaffected.",
+    },
+    "promo.choose_timezone": {
+        "ru": "Выберите своё текущее смещение UTC, чтобы подтвердить согласие и получать промо только днём. Ваши настройки изменятся только после выбора времени.",
+        "en": "Choose your current UTC offset to confirm consent and receive promotions only during daytime. Your preferences change only after you choose a time zone.",
+    },
+    "promo.other_timezone": {
+        "ru": "Если вашего времени нет в списке, введите /promo on +05:30, заменив +05:30 своим смещением UTC. Только эта команда с корректным временем включает промо.",
+        "en": "If your time zone is not listed, enter /promo on +05:30, replacing +05:30 with your UTC offset. Only a valid explicit command enables promotions.",
+    },
+    "promo.no_change": {"ru": "Настройки не изменены.", "en": "Your preferences are unchanged."},
     "promo.status_off": {
         "ru": "Промо-уведомления выключены.",
         "en": "Promotional notifications are off.",
@@ -117,8 +139,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "Promotional notifications are on. Your local time: UTC{offset}.",
     },
     "promo.help": {
-        "ru": "По желанию можно получать редкие промо-напоминания о балансе, готовом ролике и условиях скачивания без водяного знака после оплаты, а также о возвращении к монтажу. Не чаще одного сообщения за 72 часа и двух за 7 дней. По умолчанию они выключены. Чтобы явно согласиться, отправьте /promo on +03:00 (замените +03:00 своим смещением относительно UTC). Отказаться можно в любой момент: /promo off. Уведомления об оплате и готовых роликах это не меняет.",
-        "en": "You can opt in to occasional promotional reminders about your balance, a saved reel and the terms for downloading it without a watermark after payment, and returning to editing. At most one message per 72 hours and two per 7 days. They are off by default. To explicitly opt in, send /promo on +03:00 (replace +03:00 with your UTC offset). Opt out any time with /promo off. Payment and completed-reel notifications are unaffected.",
+        "ru": "По желанию можно получать редкие рекламные предложения и промо-напоминания о балансе, готовом ролике и условиях скачивания без водяного знака после оплаты, а также о возвращении к монтажу. Не чаще одного сообщения за 72 часа и двух за 7 дней. По умолчанию они выключены. Чтобы явно согласиться, отправьте /promo on +03:00 (замените +03:00 своим смещением относительно UTC). Отказаться можно в любой момент: /promo off. Уведомления об оплате и готовых роликах это не меняет.",
+        "en": "You can opt in to occasional promotional offers and reminders about your balance, a saved reel and the terms for downloading it without a watermark after payment, and returning to editing. At most one message per 72 hours and two per 7 days. They are off by default. To explicitly opt in, send /promo on +03:00 (replace +03:00 with your UTC offset). Opt out any time with /promo off. Payment and completed-reel notifications are unaffected.",
     },
     "promo.invalid_offset": {
         "ru": "Укажите своё смещение UTC в формате +03:00 или -05:30, от -12:00 до +14:00. Например: /promo on +03:00. Согласие пока не записано.",

@@ -203,3 +203,118 @@ async def test_even_configured_admin_cannot_enable_in_group_or_foreign_chat(wire
         msg.answer.assert_not_awaited()
     wired.set_enabled_scenarios.assert_not_awaited()
     wired.preview_counts.assert_not_awaited()
+
+
+def _callback(msg, data):
+    return SimpleNamespace(from_user=msg.from_user, message=msg, data=data, answer=AsyncMock())
+
+
+def _callbacks(markup):
+    return [b.callback_data for row in markup.inline_keyboard for b in row]
+
+
+def test_optional_promo_is_discoverable_without_blocking_start_or_support():
+    from src.bot.keyboards import welcome_inline_keyboard, support_keyboard
+    for lang in ("ru", "en"):
+        welcome = welcome_inline_keyboard(lang)
+        assert _callbacks(welcome)[0] == "menu:start"
+        assert _callbacks(welcome)[-1] == "promo:show"
+        assert _callbacks(support_keyboard(lang))[-1] == "promo:show"
+
+
+async def test_inline_disclosure_then_yes_and_skip_never_enroll(wired):
+    msg = FakeMessage()
+    wired.get_user.return_value = None
+    await h.on_promo_inline(_callback(msg, "promo:show"))
+    text = msg.answer.await_args.args[0]
+    assert "promotional offers" not in text  # no persisted user; client language Russian
+    assert "рекламные предложения" in text and "оплате и готовых роликах" in text
+    assert _callbacks(msg.answer.await_args.kwargs["reply_markup"]) == ["promo:yes", "promo:skip"]
+    await h.on_promo_inline(_callback(msg, "promo:yes"))
+    zones = _callbacks(msg.answer.await_args.kwargs["reply_markup"])
+    assert "promo:tz:+03:00" in zones and "promo:tz:+08:00" in zones
+    assert "promo:skip" in zones and "promo:other" in zones
+    await h.on_promo_inline(_callback(msg, "promo:skip"))
+    wired.set_consent.assert_not_awaited()
+    wired.upsert_user.assert_not_awaited()
+
+
+async def test_inline_only_final_valid_timezone_explicitly_enrolls(wired):
+    msg = FakeMessage()
+    await h.on_promo_inline(_callback(msg, "promo:show"))
+    await h.on_promo_inline(_callback(msg, "promo:yes"))
+    wired.set_consent.assert_not_awaited()
+    await h.on_promo_inline(_callback(msg, "promo:tz:+15:00"))
+    wired.set_consent.assert_not_awaited()
+    await h.on_promo_inline(_callback(msg, "promo:tz:+08:00"))
+    wired.upsert_user.assert_awaited_once()
+    wired.set_consent.assert_awaited_once_with(42, enabled=True, offset_minutes=480)
+    assert "UTC+08:00" in msg.answer.await_args.args[0]
+    assert _callbacks(msg.answer.await_args.kwargs["reply_markup"]) == ["promo:off"]
+
+
+async def test_inline_status_of_existing_opt_in_has_easy_off_and_skip(wired):
+    msg = FakeMessage()
+    wired.get_consent.return_value = SimpleNamespace(enabled=True, offset_minutes=180)
+    await h.on_promo_inline(_callback(msg, "promo:show"))
+    assert "UTC+03:00" in msg.answer.await_args.args[0]
+    assert _callbacks(msg.answer.await_args.kwargs["reply_markup"]) == ["promo:yes", "promo:off", "promo:skip"]
+    await h.on_promo_inline(_callback(msg, "promo:skip"))
+    wired.set_consent.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind,chat_id", [("group", 42), ("private", 99)])
+async def test_inline_consent_cannot_be_changed_for_another_user_or_group(wired, kind, chat_id):
+    msg = FakeMessage(chat_type=kind, chat_id=chat_id)
+    await h.on_promo_inline(_callback(msg, "promo:tz:+03:00"))
+    wired.get_user.assert_not_awaited()
+    wired.set_consent.assert_not_awaited()
+
+
+async def test_inline_alternate_offset_instructions_and_blocked_user_do_not_enroll(wired):
+    msg = FakeMessage()
+    await h.on_promo_inline(_callback(msg, "promo:other"))
+    assert "/promo on +05:30" in msg.answer.await_args.args[0]
+    wired.get_user.return_value.is_blocked = True
+    await h.on_promo_inline(_callback(msg, "promo:tz:+03:00"))
+    wired.set_consent.assert_not_awaited()
+    wired.upsert_user.assert_not_awaited()
+
+
+async def test_real_aiogram_callback_dispatch_keeps_optin_explicit(wired, monkeypatch):
+    from datetime import datetime, timezone
+    from aiogram import Bot, Dispatcher
+    from aiogram.types import CallbackQuery, Chat, Message, Update, User
+
+    answers = []
+    notices = []
+
+    async def answer_message(self, text, **kw):
+        notices.append((text, kw))
+
+    async def answer_callback(self, *args, **kwargs):
+        answers.append((self.data, args, kwargs))
+
+    monkeypatch.setattr(Message, "answer", answer_message)
+    monkeypatch.setattr(CallbackQuery, "answer", answer_callback)
+    dp = Dispatcher()
+    h.router._parent_router = None
+    dp.include_router(h.router)
+    bot = Bot("1:test")
+    user = User(id=42, is_bot=False, first_name="Synthetic", language_code="en")
+    try:
+        for i, data in enumerate(("promo:show", "promo:yes", "promo:skip", "promo:tz:+03:00", "promo:off"), 1):
+            message = Message(message_id=i, date=datetime.now(timezone.utc), chat=Chat(id=42, type="private"),
+                              text="settings", from_user=user)
+            callback = CallbackQuery(id=f"cb{i}", from_user=user, chat_instance="test", data=data, message=message)
+            await dp.feed_update(bot, Update(update_id=i, callback_query=callback))
+            if i <= 3:
+                wired.set_consent.assert_not_awaited()
+    finally:
+        await bot.session.close()
+        h.router._parent_router = None
+    assert wired.set_consent.await_count == 2
+    assert wired.set_consent.await_args_list[0].kwargs == {"enabled": True, "offset_minutes": 180}
+    assert wired.set_consent.await_args_list[1].kwargs == {"enabled": False}
+    assert [a[0] for a in answers] == ["promo:show", "promo:yes", "promo:skip", "promo:tz:+03:00", "promo:off"]
+    assert len(notices) == 3

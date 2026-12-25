@@ -36,14 +36,14 @@ def _rows(markup):
 
 def test_welcome_buttons_green_trial_and_neutral_channel():
     kb = keyboards.welcome_inline_keyboard("ru", trial=True)
-    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)]]
+    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)], [("Напоминания и предложения", None)]]
     assert kb.inline_keyboard[0][0].callback_data == "menu:start"
     assert kb.inline_keyboard[1][0].url == "https://t.me/brand_channel"
 
 
 def test_no_channel_button_without_a_channel(monkeypatch):
     monkeypatch.setattr(keyboards.settings, "channel_url", "")
-    assert _rows(keyboards.welcome_inline_keyboard("ru")) == [[("Начать монтаж", "success")]]
+    assert _rows(keyboards.welcome_inline_keyboard("ru")) == [[("Начать монтаж", "success")], [("Напоминания и предложения", None)]]
 
 
 def test_bottom_menu_colours():
@@ -107,7 +107,7 @@ def test_support_screen():
     )
     kb = keyboards.support_keyboard("ru")
     assert [[b.text for b in row] for row in kb.inline_keyboard] == [
-        ["FAQ"], ["Оператор"], ["🇬🇧 English"],
+        ["FAQ"], ["Оператор"], ["🇬🇧 English"], ["Напоминания и предложения"],
     ]
     assert kb.inline_keyboard[2][0].callback_data == "lang:en"
     assert keyboards.support_keyboard("en").inline_keyboard[2][0].callback_data == "lang:ru"

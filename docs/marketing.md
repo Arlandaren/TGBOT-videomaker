@@ -10,7 +10,7 @@ three gates are open:
    `/marketing enable balance,trial_offer,clean_trial,inactivity` in their own
    private bot chat. `/marketing preview` reports aggregate eligible counts
    without sending any messages. `/marketing disable` stops new claims.
-3. Each user explicitly opts in in private bot chat, e.g. `/promo on +03:00`
+3. Each user explicitly opts in in private bot chat. The optional **Reminders and offers** button appears on the welcome and support screens; choose Yes, then explicitly enable your UTC offset. Alternatively, enter `/promo on +03:00`
    with their actual timezone offset. `/promo` shows consent status and
    usage; `/promo off` or the unsubscribe button immediately withdraws it.
 

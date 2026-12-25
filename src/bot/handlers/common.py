@@ -5,7 +5,8 @@ from __future__ import annotations
 import contextlib
 import logging
 
-from aiogram import Bot, Router
+from aiogram import Bot, F, Router
+from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, Message, User
 
@@ -19,6 +20,7 @@ from src.core.options import theme_label
 from src.core.preset import available, load_preset
 from src.core.referral import parse_code
 from src.db import repo
+from src.services import channel_reward
 from src.db.models import User as DbUser
 
 log = logging.getLogger(__name__)
@@ -48,6 +50,8 @@ def offer_text(lang: str) -> str:
     pack = offer_pack(lang)
     if not pack:
         return ""
+    if settings.channel_reward_enabled:
+        return t("channel_reward.offer", lang) + "\n" + t("start.offer_paid", lang, cost=tokens_text(settings.tokens_per_video, lang), pack=pack)
     key = {0: "start.offer_paid", 1: "start.offer_trial_one"}.get(
         max(0, settings.trial_videos), "start.offer_trial_many"
     )
@@ -162,12 +166,37 @@ async def greet_with_menu(message: Message, lang: str, db_user: DbUser) -> None:
     from src.bot.handlers import menu  # круговой импорт: menu тянет common
 
     trial = can_try_first_reel(db_user)
+    reward_url = ""
+    # This is a normal greeting, never a proactive mailing. Existing users
+    # receive an optional offer too; their current tokens are not restricted.
+    if settings.channel_reward_enabled and not db_user.is_blocked:
+        with contextlib.suppress(Exception):
+            reward = await channel_reward.offer(settings, db_user)
+            if reward["enabled"] and not reward["claimed"]:
+                reward_url = reward["url"]
+    welcome = welcome_text(lang, trial=trial)
+    if reward_url:
+        welcome += "\n\n" + t("channel_reward.offer", lang)
     await message.answer(
-        welcome_text(lang, trial=trial), reply_markup=welcome_inline_keyboard(lang, trial=trial),
+        welcome, reply_markup=welcome_inline_keyboard(lang, trial=trial, reward_url=reward_url),
     )
     await menu.show_keyboard(message, lang)
     with contextlib.suppress(Exception):  # отметка — удобство, приветствие уже ушло
         await repo.set_user_settings(message.chat.id, **{menu.SEEN_FLAG: 1})
+
+
+@router.callback_query(F.data == "channel_reward:claim")
+async def on_channel_reward_claim(callback: CallbackQuery, bot: Bot) -> None:
+    # Do not act from groups or from another person's chat.
+    user = callback.from_user
+    msg = callback.message
+    if not isinstance(msg, Message) or msg.chat.type != ChatType.PRIVATE or msg.chat.id != user.id:
+        await callback.answer(t("channel_reward.unavailable", lang_of(user)), show_alert=True)
+        return
+    db_user = await _upsert(user)
+    lang = lang_of(db_user)
+    result = await channel_reward.claim(bot, settings, db_user)
+    await callback.answer(t("channel_reward." + result["status"], lang), show_alert=True)
 
 
 @router.message(Command("language"))

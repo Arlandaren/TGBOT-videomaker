@@ -136,7 +136,18 @@ def share_keyboard(link: str, lang: str | None = None, *, partner: bool = False)
     return kb.as_markup()
 
 
-def welcome_inline_keyboard(lang: str | None = None, *, trial: bool = False) -> InlineKeyboardMarkup:
+def channel_reward_keyboard(lang: str | None, reward_url: str) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text=t("channel_reward.subscribe", lang), url=reward_url)
+    kb.button(text=t("channel_reward.check", lang), callback_data="channel_reward:claim", style="success")
+    topup = app_keyboard("balance", lang, "btn.topup", style="success")
+    if topup:
+        kb.attach(InlineKeyboardBuilder.from_markup(topup))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def welcome_inline_keyboard(lang: str | None = None, *, trial: bool = False, reward_url: str = "") -> InlineKeyboardMarkup:
     """Под приветствием: зелёная кнопка монтажа и нейтральная ссылка на канал.
 
     Канал — только при заданном `CHANNEL_URL`: кнопка в никуда хуже, чем её нет.
@@ -145,7 +156,10 @@ def welcome_inline_keyboard(lang: str | None = None, *, trial: bool = False) -> 
     kb.button(text=t("btn.try_free" if trial else "kb.start", lang), callback_data="menu:start",
               icon_custom_emoji_id=None if trial else icons.icon("start"), style="success")
     url = settings.channel_url.strip()
-    if url:
+    if reward_url:
+        kb.button(text=t("channel_reward.subscribe", lang), url=reward_url)
+        kb.button(text=t("channel_reward.check", lang), callback_data="channel_reward:claim", style="success")
+    elif url:
         kb.button(text=t("btn.channel", lang), url=url, icon_custom_emoji_id=icons.icon("channel"))
     # Optional settings entry: never makes the main start button conditional.
     kb.button(text=t("promo.button_settings", lang), callback_data="promo:show")

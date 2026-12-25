@@ -100,6 +100,10 @@ def upsert_user_stmt(
     """
     preset = preset or default_settings.default_preset
     trial = default_settings.trial_tokens if trial is None else trial
+    # Only INSERT receives this value. Existing trial/paid/referral/admin
+    # balances cannot be changed by the feature flag or by subsequent opens.
+    if default_settings.channel_reward_enabled:
+        trial = 0
     return (
         pg_insert(User)
         .values(

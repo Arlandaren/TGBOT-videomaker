@@ -17,7 +17,8 @@ from aiogram.exceptions import (
 )
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
-from src.bot.keyboards import app_keyboard, result_keyboard
+from src.bot.keyboards import app_keyboard, channel_reward_keyboard, result_keyboard
+from src.services import channel_reward
 from src.core.config import settings
 from src.core.video_limits import long_video_error, long_space_ok
 from src.core.options import JobOptions, theme_label
@@ -237,10 +238,15 @@ async def on_video(message: Message, bot: Bot) -> None:
         return
     except repo.InsufficientBalance:
         await rejected("video.no_balance")
-        await message.answer(
-            t("video.no_balance", lang, cost=tokens_text(settings.tokens_per_video, lang)),
-            reply_markup=app_keyboard("balance", lang),
-        )
+        reply = t("video.no_balance", lang, cost=tokens_text(settings.tokens_per_video, lang))
+        keyboard = app_keyboard("balance", lang)
+        if settings.channel_reward_enabled:
+            with contextlib.suppress(Exception):
+                reward = await channel_reward.offer(settings, db_user)
+                if reward["enabled"] and not reward["claimed"]:
+                    reply += "\n\n" + t("channel_reward.offer", lang)
+                    keyboard = channel_reward_keyboard(lang, reward["url"])
+        await message.answer(reply, reply_markup=keyboard)
         return
 
     async def resolve_source() -> VideoSources:

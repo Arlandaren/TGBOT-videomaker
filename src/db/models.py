@@ -101,6 +101,17 @@ class User(Base):
     jobs: Mapped[list["Job"]] = relationship(back_populates="user", lazy="noload")
 
 
+class ChannelReward(Base):
+    """One durable reward per account; no channel-member list or media is stored."""
+
+    __tablename__ = "channel_rewards"
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"),
+                                         primary_key=True, autoincrement=False)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (CheckConstraint("tokens = 23", name="ck_channel_reward_tokens"),)
+
+
 class AdminAction(Base):
     __tablename__ = "admin_actions"
 

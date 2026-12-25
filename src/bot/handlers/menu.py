@@ -274,7 +274,9 @@ def faq_text(lang: str) -> str:
     # запретил писать где бы то ни было (16.11.2026, `test_i18n`).
     cost = tokens_text(settings.tokens_per_video, lang)
     trial = max(0, settings.trial_videos)
-    if trial == 0:
+    if settings.channel_reward_enabled:
+        trial_line = t("faq.channel_reward", lang)
+    elif trial == 0:
         trial_line = ""
     elif trial == 1:
         trial_line = t("faq.trial_one", lang)

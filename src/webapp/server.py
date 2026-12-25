@@ -44,6 +44,7 @@ from aiogram.types import LabeledPrice
 from aiohttp import web
 
 from src.core.video_limits import LONG_VIDEO_SECONDS, LONG_VIDEO_MAX_MB, long_video_error, long_space_ok
+from src.services import channel_reward
 from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings, STARTER_TOKENS, starter_package
 from src.core import looks
 from src.core.geometry import load_metrics, metrics_for, space_width
@@ -741,6 +742,7 @@ async def bootstrap(request: web.Request) -> web.Response:
         for name, p in loaded
     ]
     unlocked = await repo.clean_export_unlocked(user.id)
+    reward = await channel_reward.offer(cfg, user)
     return web.json_response(
         {
             "user": {
@@ -775,6 +777,7 @@ async def bootstrap(request: web.Request) -> web.Response:
             # объявляет их этим `unicode-range`, и список обязан быть
             # один с тем, которым они нарезаны (`core/ui_font.py`).
             "font_ui_range": unicode_range(),
+            "channel_reward": reward,
             "packages": _packages_view(cfg, include_starter=not unlocked and not user.is_admin and not user.is_blocked),
             # Способы оплаты по порядку показа: СБП через WATA (если есть токен) и звёзды.
             "pay_methods": _pay_methods_view(cfg),
@@ -2449,6 +2452,19 @@ async def _wata_lifecycle(app: web.Application):
         await client.aclose()
 
 
+async def claim_channel_reward(request: web.Request) -> web.Response:
+    cfg = request.app[CFG_KEY]
+    if not cfg.channel_reward_enabled:
+        return await _fail(request, 404, "channel_reward.unavailable")
+    user = await _db_user(request)
+    result = await channel_reward.claim(request.app[BOT_KEY], cfg, user)
+    if result["status"] == "not_member":
+        return await _fail(request, 403, "channel_reward.not_member")
+    if result["status"] == "unavailable":
+        return await _fail(request, 503, "channel_reward.unavailable")
+    return web.json_response(result)
+
+
 async def invoice(request: web.Request) -> web.Response:
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
@@ -2948,6 +2964,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_post("/api/covers", cover_create)
     app.router.add_get("/cover/{job_id}.jpg", cover_image)
     app.router.add_post("/api/invoice", invoice)
+    app.router.add_post("/api/channel-reward/claim", claim_channel_reward)
     app[WATA_LOCKS_KEY] = {}
     app.router.add_post("/api/wata/orders", wata_order)
     app.router.add_get("/api/wata/orders/{order_id}", wata_order_status)

@@ -1834,3 +1834,7 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 .trial-inline { margin: 0 0 10px; }
 .trial-tariff-hint { margin-bottom: 13px; }
 @media (max-width: 350px) { .trial-offer__hero { grid-template-columns: 65px 1fr; gap: 10px; padding: 10px; }.trial-offer__thumb,.trial-offer__fallback { width: 65px; height: 94px; } }
+
+/* Optional channel reward, shown in Home and Tariffs without blocking checkout. */
+.channel-reward-card { display: grid; gap: 10px; }
+.channel-reward-card > p { margin: 0; line-height: 1.4; }

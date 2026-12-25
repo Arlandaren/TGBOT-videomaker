@@ -2292,3 +2292,48 @@ async def test_long_video_rejected_before_charge(client, finish_env, monkeypatch
     assert resp.status == expected and finish_env["created"] == 0
     event, = [c.kwargs for c in events.await_args_list if c.kwargs["action"] == "upload_finish"]
     assert event["error_code"] == code and event["duration_s"] == 240.0
+
+
+async def test_channel_reward_bootstrap_and_auth_and_single_claim(booted, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.db import channel_rewards
+    from src.webapp import server as mod
+    cfg = booted.server.app[mod.CFG_KEY]
+    cfg.channel_reward_enabled = True
+    cfg.channel_url = "https://t.me/Example_Channel"
+    checked = AsyncMock(return_value=False)
+    grant = AsyncMock(return_value=(True, 26))
+    monkeypatch.setattr(channel_rewards, "claimed", checked)
+    monkeypatch.setattr(channel_rewards, "grant_verified", grant)
+    bot = booted.server.app[mod.BOT_KEY]
+    bot.id = 123
+    bot.get_chat_member = AsyncMock(side_effect=[SimpleNamespace(status="administrator"),
+                                                SimpleNamespace(status="member")])
+    boot = await booted.get("/api/bootstrap", headers=auth())
+    assert boot.status == 200
+    assert (await boot.json())["channel_reward"] == {
+        "enabled": True, "claimed": False, "tokens": 23, "url": cfg.channel_url,
+    }
+    assert (await booted.post("/api/channel-reward/claim", json={})).status == 401
+    bot.get_chat_member.assert_not_awaited()
+    got = await booted.post("/api/channel-reward/claim", json={"user_id":999}, headers=auth())
+    assert got.status == 200 and (await got.json())["status"] == "granted"
+    grant.assert_awaited_once_with(42)
+    assert bot.get_chat_member.await_args.kwargs["user_id"] == 42
+    checked.return_value = True
+    bot.get_chat_member.reset_mock()
+    again = await booted.post("/api/channel-reward/claim", json={}, headers=auth())
+    assert again.status == 200 and (await again.json())["status"] == "already_claimed"
+    bot.get_chat_member.assert_not_awaited()
+    grant.assert_awaited_once()
+
+
+async def test_channel_reward_disabled_has_no_lookup_or_grant(booted, monkeypatch):
+    from unittest.mock import AsyncMock
+    from src.db import channel_rewards
+    checked = AsyncMock()
+    monkeypatch.setattr(channel_rewards, "claimed", checked)
+    got = await booted.post("/api/channel-reward/claim", json={}, headers=auth())
+    assert got.status == 404
+    checked.assert_not_awaited()

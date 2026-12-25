@@ -167,6 +167,14 @@ const I18N = {
     "ed.global": "общие настройки для всего ролика",
     "jobs.edit": "Редактировать", "jobs.version": "{t} · версия {n}",
     "jobs.download": "Скачать оригинал (полное качество)", "jobs.download_cover": "Скачать изображение",
+    "channel_reward.title": "23 токена за подписку",
+    "channel_reward.desc": "Подпишись на канал ClipLy и проверь подписку, чтобы получить один ролик. Награда один раз на аккаунт; прежний баланс и оплата сохраняются.",
+    "channel_reward.subscribe": "Подписаться на канал",
+    "channel_reward.check": "Проверить · +23 токена",
+    "channel_reward.checking": "Проверяю подписку…",
+    "channel_reward.granted": "Готово! +23 токена на баланс.",
+    "channel_reward.already_claimed": "Награда уже получена.",
+    "channel_reward.trial": "Для бесплатного пробного ролика подпишись на канал и получи 23 токена. Можно также пополнить баланс без подписки.",
     "trial.ready": "Твой первый ролик готов!",
     "trial.starter": "Стартовый пакет · один раз",
     "trial.starter_terms": "Открой оригинал без водяного знака и получи {n} токенов на следующий ролик.",
@@ -410,6 +418,14 @@ const I18N = {
     "ed.global": "general settings apply to the whole reel",
     "jobs.edit": "Edit", "jobs.version": "{t} · version {n}",
     "jobs.download": "Download original (full quality)", "jobs.download_cover": "Download image",
+    "channel_reward.title": "23 tokens for subscribing",
+    "channel_reward.desc": "Subscribe to the ClipLy channel and check your membership to get one reel. One reward per account; existing balance and purchases stay intact.",
+    "channel_reward.subscribe": "Subscribe to channel",
+    "channel_reward.check": "Check · +23 tokens",
+    "channel_reward.checking": "Checking subscription…",
+    "channel_reward.granted": "Done! +23 tokens added to your balance.",
+    "channel_reward.already_claimed": "Reward already claimed.",
+    "channel_reward.trial": "For your free trial, subscribe to the channel and claim 23 tokens. You can also top up without subscribing.",
     "trial.ready": "Your first reel is ready!",
     "trial.starter": "Starter pack · one time",
     "trial.starter_terms": "Unlock the clean original and get {n} tokens for your next reel.",
@@ -1587,8 +1603,10 @@ function renderLimits() {
   const notice = $("#trial-upload-notice");
   notice.hidden = !!state.boot.user.clean_export_unlocked;
   const starter = cheapestTrialPackage();
-  notice.textContent = starter && starter.p.starter
-    ? tr("trial.preupload_starter", { price: starter.label, n: starter.p.tokens }) : tr("trial.preupload");
+  const reward = state.boot.channel_reward;
+  notice.textContent = reward && reward.enabled && !reward.claimed && state.boot.user.balance < videoCost()
+    ? tr("channel_reward.trial") : starter && starter.p.starter
+      ? tr("trial.preupload_starter", { price: starter.label, n: starter.p.tokens }) : tr("trial.preupload");
   $("#drop-limits").textContent = maxClips() > 1
     ? tr("edit.drop_many")
     : tr("edit.limits", { mb: l.max_upload_mb, min: l.min_seconds, max: l.max_minutes });
@@ -4991,6 +5009,48 @@ function renderProfile() {
   $("#open-privacy").hidden = !links.privacy;
 }
 
+let channelRewardBusy = false;
+
+function renderChannelReward() {
+  const reward = state.boot.channel_reward;
+  const show = !!(reward && reward.enabled && !reward.claimed && reward.url);
+  for (const card of $("[data-channel-reward]")) {
+    card.hidden = !show;
+    if (!show) continue;
+    card.replaceChildren(
+      el("h3", { text: tr("channel_reward.title") }),
+      el("p", { class: "muted small", text: tr("channel_reward.desc") }),
+      el("button", { class: "btn-soft", type: "button", text: tr("channel_reward.subscribe"),
+        onclick: () => openTelegram(reward.url) }),
+      el("button", { class: "cta cta--slim", type: "button", disabled: channelRewardBusy,
+        text: tr(channelRewardBusy ? "channel_reward.checking" : "channel_reward.check"),
+        onclick: () => claimChannelReward() }),
+    );
+  }
+}
+
+async function claimChannelReward() {
+  if (channelRewardBusy || !state.boot.channel_reward?.enabled || state.boot.channel_reward.claimed) return;
+  channelRewardBusy = true;
+  renderChannelReward();
+  try {
+    const result = await api("/api/channel-reward/claim", { method: "POST" });
+    if (result.status === "granted" || result.status === "already_claimed") {
+      state.boot.channel_reward.claimed = true;
+      if (typeof result.balance === "number") state.boot.user.balance = result.balance;
+      haptic("success");
+      toast(tr(result.status === "granted" ? "channel_reward.granted" : "channel_reward.already_claimed"));
+      await refreshBoot().catch(() => {});
+    }
+  } catch (e) {
+    popup(tr("err.title"), e.message);
+  } finally {
+    channelRewardBusy = false;
+    renderLimits();
+    renderBalance();
+  }
+}
+
 function renderBalance() {
   const u = state.boot.user;
   const n = u.balance;
@@ -5004,6 +5064,7 @@ function renderBalance() {
     { c: tokensText(videoCost()) },
   );
   renderCta();
+  renderChannelReward();
   if (state.screen === "cover") renderCoverCta();
 }
 
@@ -5172,6 +5233,8 @@ async function refreshBoot() {
   const wasUnlocked = !!state.boot.user.clean_export_unlocked;
   state.boot.user = fresh.user;
   state.boot.packages = fresh.packages;
+  state.boot.channel_reward = fresh.channel_reward;
+  renderLimits();
   state.boot.referral = fresh.referral;
   state.boot.links = fresh.links;
   renderBalance();

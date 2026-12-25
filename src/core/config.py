@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from urllib.parse import urlsplit
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -695,6 +697,11 @@ class Settings(BaseSettings):
     # Канал продукта для кнопки «Наш канал» в нижнем меню (https://t.me/…).
     # Пусто — кнопка отвечает, что канал скоро появится.
     channel_url: str = ""
+    # Optional channel-subscription reward. New-user trial is withheld only
+    # when enabled; old balances and purchases are never changed.
+    channel_reward_enabled: bool = False
+    # Numeric channel ID (-100…) or public @username; if absent use CHANNEL_URL.
+    channel_reward_chat_id: str = ""
     # Публичная оферта: ссылка внизу профиля в приложении. Пусто — ссылки нет.
     offer_url: str = ""
     webapp_tunnel: bool = False
@@ -798,6 +805,26 @@ class Settings(BaseSettings):
         if len({p.tokens for p in v}) != len(v):
             raise ValueError("TOKEN_PACKAGES: два пакета с одним числом токенов")
         return sorted(v, key=lambda p: p.tokens)
+
+    @property
+    def channel_reward_chat(self) -> int | str | None:
+        url = urlsplit(self.channel_url.strip())
+        if url.scheme != "https" or url.netloc.lower() != "t.me" or not url.path.strip("/"):
+            return None
+        target = self.channel_reward_chat_id.strip()
+        if target and re.fullmatch(r"-100[0-9]{5,20}", target):
+            return int(target)
+        if not target:
+            target = "@" + url.path.strip("/")
+        if re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{4,31}", target):
+            return target
+        return None
+
+    @model_validator(mode="after")
+    def _channel_reward_configured(self):
+        if self.channel_reward_enabled and self.channel_reward_chat is None:
+            raise ValueError("CHANNEL_REWARD_ENABLED requires valid CHANNEL_URL and channel ID/public username")
+        return self
 
     def package(self, tokens: int) -> TokenPackage | None:
         """Пакет по числу токенов — так его называют счёт и оплата."""

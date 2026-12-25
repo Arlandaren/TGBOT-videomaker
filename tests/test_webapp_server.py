@@ -2080,3 +2080,27 @@ def test_legal_markdown_escapes_html_and_keeps_only_https_links():
     assert "<strong>Жирно</strong>" in body
     assert '<a href="https://t.me/x">бот</a>' in body
     assert "javascript:" in body and 'href="javascript' not in body
+
+
+
+@pytest.mark.parametrize("client_code,chosen,expected", [
+    ("en-US", None, "en"), ("ru", None, "ru"),
+    ("ru", "en", "en"), ("en-US", "ru", "ru"),
+])
+async def test_bootstrap_detects_telegram_language_unless_user_chose_one(booted, monkeypatch, client_code, chosen, expected):
+    from src.db import repo
+    base_upsert = repo.upsert_user
+
+    async def upsert(uid, **fields):
+        got = await base_upsert(uid, **fields)
+        got.lang = chosen
+        return got
+
+    monkeypatch.setattr(repo, "upsert_user", upsert)
+    data = sign_init_data(
+        {"auth_date": str(int(time.time())),
+         "user": json.dumps({"id": 42, "first_name": "T", "language_code": client_code})}, TOKEN,
+    )
+    r = await booted.get("/api/bootstrap", headers={"Authorization": f"tma {data}"})
+    assert r.status == 200
+    assert (await r.json())["user"]["lang"] == expected

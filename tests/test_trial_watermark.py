@@ -117,11 +117,17 @@ async def test_bot_delivery_checks_paid_entitlement_and_never_falls_back_to_mast
     assert target.read_bytes() == b"master"
 
 
-async def test_real_ffmpeg_burns_visible_mark_and_keeps_master(tmp_path):
+@pytest.mark.parametrize(("width", "height", "background"), [
+    (360, 640, "black"),
+    (640, 360, "black"),
+    (360, 360, "black"),
+    (640, 360, "white"),
+])
+async def test_real_ffmpeg_burns_visible_grid_and_keeps_master(tmp_path, width, height, background):
     master = tmp_path / "master.mp4"
     trial = tmp_path / "trial.mp4"
     frame = tmp_path / "trial.png"
-    await affmpeg(["-f", "lavfi", "-i", "color=c=black:s=360x640:r=24:d=1",
+    await affmpeg(["-f", "lavfi", "-i", f"color=c={background}:s={width}x{height}:r=24:d=1",
                   "-c:v", "libx264", "-pix_fmt", "yuv420p", str(master)], timeout=60)
     before = hashlib.sha256(master.read_bytes()).digest()
     cfg = Settings(_env_file=None, work_dir=tmp_path)
@@ -129,7 +135,20 @@ async def test_real_ffmpeg_burns_visible_mark_and_keeps_master(tmp_path):
     assert hashlib.sha256(master.read_bytes()).digest() == before
     await affmpeg(["-ss", "0.5", "-i", str(trial), "-frames:v", "1", str(frame)], timeout=60)
     with Image.open(frame) as image:
-        assert image.size == (360, 640)
-        # Black background: the white text must be present visibly in the top-right.
-        region = image.convert("RGB").crop((100, 0, 360, 120))
-        assert sum(1 for pixel in region.getdata() if min(pixel) > 190) > 20
+        assert image.size == (width, height)
+        gray = image.convert("L")
+        # Every third of the frame, including its center and four corners,
+        # must contain both a legible mark and mostly-undisturbed footage.
+        for row in range(3):
+            for col in range(3):
+                region = gray.crop((col * width // 3, row * height // 3,
+                                    (col + 1) * width // 3, (row + 1) * height // 3))
+                histogram = region.histogram()
+                changed = sum(histogram[75:]) if background == "black" else sum(histogram[:215])
+                assert 30 < changed < region.width * region.height // 4, (row, col, changed)
+
+
+def test_trial_grid_invalidates_corner_label_cache(tmp_path):
+    key = "results/example/result.mp4"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    assert trial_preview.cache_path(key, tmp_path) == tmp_path / "media-cache" / f"trial-v2-{digest}.mp4"

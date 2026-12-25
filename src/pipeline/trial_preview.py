@@ -23,7 +23,7 @@ _lock = asyncio.Lock()
 
 def cache_path(key: str, work_dir: Path) -> Path:
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
-    return Path(work_dir) / "media-cache" / f"trial-v1-{digest}.mp4"
+    return Path(work_dir) / "media-cache" / f"trial-v2-{digest}.mp4"
 
 
 async def make_preview(source: Path, target: Path, fonts_dir: Path) -> None:
@@ -33,13 +33,22 @@ async def make_preview(source: Path, target: Path, fonts_dir: Path) -> None:
         raise FileNotFoundError("trial watermark font is not installed")
     # The filename comes from the installed font directory, not the viewer.
     font_arg = str(font).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
-    filters = (
+    # Stagger the rows diagonally. Keep each label inside its own third of the
+    # frame, including on portrait sources, so cropping a single corner cannot
+    # remove the watermark. The outline remains visible on both light and dark video.
+    marks = [
+        f"drawtext=fontfile='{font_arg}':text='ClipLy | TRIAL':"
+        "fontcolor=white@0.48:fontsize='min(w*0.043,h*0.075)':"
+        "borderw=2:bordercolor=black@0.32:"
+        f"x=w*{x:.3f}-tw/2:y=h*{y:.3f}-th/2"
+        for y, shift in ((0.17, -0.034), (0.50, 0.0), (0.83, 0.034))
+        for x in (0.173 + shift, 0.5 + shift, 0.827 + shift)
+    ]
+    filters = ",".join((
         "scale=w='min(iw,720)':h='min(ih,1280)':force_original_aspect_ratio=decrease:"
-        "force_divisible_by=2,"
-        f"drawtext=fontfile='{font_arg}':text='ClipLy  |  TRIAL':"
-        "fontcolor=white@0.95:fontsize=w*0.038:box=1:boxcolor=black@0.65:"
-        "boxborderw=10:x=w-tw-w*0.04:y=h*0.045"
-    )
+        "force_divisible_by=2",
+        *marks,
+    ))
     await affmpeg([
         "-threads", "2", "-filter_threads", "1", "-i", str(source),
         "-map", "0:v:0", "-map", "0:a:0?", "-vf", filters,

@@ -1822,6 +1822,7 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
 .trial-offer__thumb, .trial-offer__fallback { width: 86px; height: 116px; object-fit: cover; border-radius: 13px; background: var(--stage); }
 .trial-offer__fallback { display: grid; place-items: center; color: var(--ok); }
 .trial-offer__badge { display: inline-flex; align-items: center; gap: 5px; color: var(--ok); border-radius: 100px; background: var(--green-glow); padding: 5px 8px; font-size: 11px; font-weight: 700; }
+.trial-offer__player { max-height: 35vh; width: 100%; aspect-ratio: auto; }
 .trial-offer > p.muted { font-size: 14px; line-height: 1.5; }
 .trial-offer__benefits { padding: 12px 14px; border: 1px solid var(--line); border-radius: 15px; display: grid; gap: 11px; }
 .trial-offer__benefits > div { display: flex; align-items: center; gap: 9px; font-size: 14px; }

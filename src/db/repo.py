@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import aliased
 
-from src.core.config import Settings, settings as default_settings
+from src.core.config import Settings, STARTER_RUB, STARTER_TOKENS, settings as default_settings
 from src.core.i18n import DEFAULT_LANG, LANGS, lang_of
 from src.db.models import Base, Job, JobStatus, LLMCall, Payment, User, WataOrder
 from src.db import audit
@@ -671,7 +671,7 @@ async def credit_payment(
 
 def package_rub(tokens: int) -> int:
     """Цена пакета в рублях по числу токенов; 0 — такого пакета больше нет."""
-    return next((p.rub for p in default_settings.token_packages if p.tokens == tokens), 0)
+    return STARTER_RUB if tokens == STARTER_TOKENS else next((p.rub for p in default_settings.token_packages if p.tokens == tokens), 0)
 
 
 # ------------------------------------------------------------------ приглашения
@@ -1083,6 +1083,80 @@ async def cost_report(days: int = 7) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ WATA
+
+
+class StarterUnavailable(Exception):
+    """A first-purchase offer cannot create another payable attempt."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+_STARTER_CHECKOUT = "_starter_checkout_v1"
+
+
+async def _starter_reason(s: AsyncSession, user_id: int, *, checkout_id: str | None = None,
+                          reserve: bool = False) -> str | None:
+    """Serialize starter checkout across both payment methods under the owner row lock.
+
+    A successfully paid order always credits via the existing settlement path,
+    irrespective of any later purchase/expiration. These checks only issue new
+    payment attempts and never withhold already-confirmed money.
+    """
+    now = datetime.now(timezone.utc)
+    user = (await s.execute(select(User).where(User.id == user_id).with_for_update())).scalar_one_or_none()
+    if user is None or user.is_admin or user.is_blocked:
+        return "pay.starter_used"
+    paid = select(Payment.id).where(
+        Payment.user_id == user_id, Payment.tokens > 0,
+        or_(Payment.stars > 0, Payment.rub > 0),
+    ).exists()
+    if (await s.execute(select(paid))).scalar_one():
+        return "pay.starter_used"
+    # A live WATA link (including declined-but-retryable bank attempts) is still
+    # payable. A short hold protects the gap between order and link creation.
+    active_wata = select(WataOrder.id).where(
+        WataOrder.user_id == user_id, WataOrder.tokens == STARTER_TOKENS,
+        WataOrder.credited.is_(False), WataOrder.status.not_in(("mismatch", "link_failed")),
+        or_(WataOrder.expires_at > now - timedelta(minutes=2),
+            and_(WataOrder.link_id.is_(None), WataOrder.status == "created",
+                 WataOrder.created_at > now - timedelta(minutes=3))),
+    ).exists()
+    if (await s.execute(select(active_wata))).scalar_one():
+        return "pay.starter_pending"
+    # Telegram invoices can be created but not paid until pre-checkout. Reserve
+    # the successful pre-checkout for ten minutes, allowing identical retries
+    # of the provider query and avoiding permanent lockout if the user cancels.
+    options = dict(user.settings or {})
+    pending = options.get(_STARTER_CHECKOUT) or {}
+    if isinstance(pending, dict) and isinstance(pending.get("until"), int) and pending["until"] > int(now.timestamp()):
+        if not checkout_id or pending.get("id") != checkout_id:
+            return "pay.starter_pending"
+    if reserve and checkout_id:
+        options[_STARTER_CHECKOUT] = {"id": checkout_id[:128], "until": int(now.timestamp()) + 600}
+        user.settings = options
+    return None
+
+
+async def starter_checkout_reason(user_id: int, *, checkout_id: str | None = None,
+                                  reserve: bool = False) -> str | None:
+    async with session() as s:
+        return await _starter_reason(s, user_id, checkout_id=checkout_id, reserve=reserve)
+
+
+async def create_starter_wata_order(*, user_id: int, tokens: int, rub: int, amount_minor: int) -> WataOrder:
+    if (tokens, rub, amount_minor) != (STARTER_TOKENS, STARTER_RUB, STARTER_RUB * 100):
+        raise StarterUnavailable("pay.price_changed")
+    async with session() as s:
+        reason = await _starter_reason(s, user_id)
+        if reason:
+            raise StarterUnavailable(reason)
+        order = WataOrder(user_id=user_id, tokens=tokens, rub=rub, amount_minor=amount_minor)
+        s.add(order)
+        await s.flush()
+        await s.refresh(order)
+        return order
 
 
 async def create_wata_order(*, user_id: int, tokens: int, rub: int, amount_minor: int) -> WataOrder:

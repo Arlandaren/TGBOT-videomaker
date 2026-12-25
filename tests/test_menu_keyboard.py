@@ -277,7 +277,7 @@ async def test_start_sends_the_welcome_then_the_menu(monkeypatch, trial_videos, 
     assert [type(m) for _, m in msg.sent] == [InlineKeyboardMarkup, ReplyKeyboardMarkup]
     welcome, markup = msg.sent[0]
     assert welcome == common.welcome_text("ru", trial=trial)
-    assert ("Первый ролик бесплатно" in welcome) == trial
+    assert ("Первый ролик: бесплатное превью с водяным знаком" in welcome) == trial
     assert markup.inline_keyboard[0][0].text == ("🎁 Попробовать бесплатно" if trial else "Начать монтаж")
     assert msg.sent[1][0] == "Меню внизу 👇"
     assert {menu.SEEN_FLAG: 1} in saved, "иначе разовая доставка пришлёт клавиатуру ещё раз"
@@ -307,7 +307,7 @@ async def test_picking_a_language_greets_with_the_menu_too(monkeypatch):
     await common.on_language_pick(callback, bot=None)
     assert msg.deleted, "сообщение с выбором языка убирается, а не висит рядом с приветствием"
     assert [type(m) for _, m in msg.sent] == [InlineKeyboardMarkup, ReplyKeyboardMarkup]
-    assert msg.sent[0][0].endswith("🎁 Your first reel is free.")
+    assert "🎁 Your first reel: a free watermarked preview" in msg.sent[0][0]
     assert msg.sent[0][1].inline_keyboard[0][0].text == "🎁 Try for free"
     assert {menu.SEEN_FLAG: 1} in saved
 

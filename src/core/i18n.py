@@ -124,7 +124,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "You'll get the finished reel in this chat. You can fine-tune it in the editor."
         ),
     },
-    "start.trial": {"ru": "🎁 Первый ролик бесплатно.", "en": "🎁 Your first reel is free."},
+    "start.trial": {"ru": "🎁 Первый ролик: бесплатное превью с водяным знаком. Стартовый пакет за 199 ₽ (СБП при доступности) или 136 ⭐ открывает оригинал без знака и даёт 23 токена на следующий ролик. Только первая покупка.", "en": "🎁 Your first reel: a free watermarked preview. The starter pack (136 ⭐ or 199 ₽ via SBP where available) unlocks the clean original and adds 23 tokens for your next reel. First purchase only."},
     "btn.try_free": {"ru": "🎁 Попробовать бесплатно", "en": "🎁 Try for free"},
     "btn.channel": {"ru": "Официальный канал", "en": "Official channel"},
     "start.steps": {
@@ -133,14 +133,14 @@ TEXTS: dict[str, dict[str, str]] = {
             "1. Загрузите видео, где вы говорите на камеру.\n"
             "2. Выберите стиль монтажа.\n"
             "3. Заберите готовый ролик в чате.\n\n"
-            "Подойдёт и горизонтальное видео. Длительность: от {min_s} с до {max_m} мин."
+            "Подойдёт и горизонтальное видео. Длительность: от {min_s} с до {max_m} мин.\nГоворите на камеру: субтитры поддерживают кириллицу и латиницу (например русский и английский). Без разборчивой речи ролик не получится. Монтаж обычно занимает около 6–10 минут; готовое видео придёт в чат."
         ),
         "en": (
             "✨ Make a reel in three steps:\n\n"
             "1. Upload a video of you talking on camera.\n"
             "2. Pick an editing style.\n"
             "3. Get your finished reel in this chat.\n\n"
-            "Landscape video works too. Length: {min_s} s to {max_m} min."
+            "Landscape video works too. Length: {min_s} s to {max_m} min.\nUse clear speech: captions support Cyrillic and Latin scripts (such as Russian and English). Editing usually takes around 6–10 minutes; your result arrives in chat."
         ),
     },
     "btn.begin": {"ru": "Приступить", "en": "Get started"},
@@ -149,12 +149,12 @@ TEXTS: dict[str, dict[str, str]] = {
     # Условия одной строкой под приветствием (`handlers.common.offer_text`).
     # `cost` — цена ролика в токенах, `pack` — самый маленький пакет.
     "start.offer_trial_one": {
-        "ru": "🎁 Первый ролик бесплатно. Дальше ролик стоит {cost}, пакеты от {pack}.",
-        "en": "🎁 Your first reel is free. After that a reel is {cost}, packs from {pack}.",
+        "ru": "🎁 Первый ролик: бесплатное превью с водяным знаком. Стартовый пакет за 199 ₽ (СБП при доступности) или 136 ⭐ открывает оригинал без знака и даёт 23 токена на следующий ролик. Только первая покупка. Дальше ролик стоит {cost}, пакеты от {pack}.",
+        "en": "🎁 Your first reel: a free watermarked preview. The starter pack (136 ⭐ or 199 ₽ via SBP where available) unlocks the clean original and adds 23 tokens for your next reel. First purchase only. After that a reel is {cost}, packs from {pack}.",
     },
     "start.offer_trial_many": {
-        "ru": "🎁 Первые {trial} бесплатно. Дальше ролик стоит {cost}, пакеты от {pack}.",
-        "en": "🎁 Your first {trial} are free. After that a reel is {cost}, packs from {pack}.",
+        "ru": "🎁 Первые {trial}: бесплатные превью с водяным знаком. Дальше ролик стоит {cost}, пакеты от {pack}.",
+        "en": "🎁 Your first {trial}: free watermarked previews. After that a reel is {cost}, packs from {pack}.",
     },
     "start.offer_paid": {
         "ru": "💳 Ролик стоит {cost}, пакеты от {pack}.",
@@ -354,8 +354,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "💰 What does a reel cost?\nOne edit is {cost}.{trial} Token packs and prices are "
               "in the app, “Balance” section{pack}.",
     },
-    "faq.trial_one": {"ru": " Первый ролик бесплатно.", "en": " Your first reel is free."},
-    "faq.trial_many": {"ru": " Первые {trial} бесплатно.", "en": " Your first {trial} are free."},
+    "faq.trial_one": {"ru": " Первое превью бесплатно, с водяным знаком.", "en": " Your first watermarked preview is free."},
+    "faq.trial_many": {"ru": " Первые {trial}: бесплатные превью с водяным знаком.", "en": " Your first {trial}: free watermarked previews."},
     "faq.pack": {"ru": ": пакеты от {pack}", "en": ": packs from {pack}"},
     "faq.limits": {
         "ru": "🎬 Какие видео подходят?\nОт {min_s} с до {max_m} мин, где вы говорите на камеру. "
@@ -627,6 +627,8 @@ TEXTS: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------ оплата
     "pay.bad_payload": {"ru": "Счёт не распознан. Откройте приложение и выберите пакет заново.", "en": "Invoice not recognised. Open the app and pick a package again."},
     "pay.stars_only": {"ru": "Оплата принимается только звёздами.", "en": "Only Telegram Stars are accepted."},
+    "pay.starter_used": {"ru": "Стартовый пакет доступен только до первой подтверждённой покупки.", "en": "The starter pack is only available before your first confirmed purchase."},
+    "pay.starter_pending": {"ru": "У вас уже открыта оплата стартового пакета. Завершите её или дождитесь окончания действия ссылки.", "en": "A starter checkout is already open. Complete it or wait for its expiry."},
     "pay.price_changed": {"ru": "Цена изменилась. Откройте приложение и выберите пакет заново.", "en": "The price has changed. Open the app and pick a package again."},
     "pay.unrecognized": {"ru": "Оплата прошла, но пакет не распознан. Напишите нам, и мы зачислим токены вручную.", "en": "Payment went through but the package wasn't recognised. Contact us and we'll credit it manually."},
     "pay.credited": {"ru": "Зачислено: {tokens}. На балансе: {balance}.", "en": "Added {tokens}. Balance: {balance}."},
@@ -639,8 +641,8 @@ TEXTS: dict[str, dict[str, str]] = {
 
     # ------------------------------------------------------------ приложение (ответы API)
     "btn.unlock_original": {"ru": "Открыть видео без водяного знака", "en": "Unlock clean video"},
-    "video.trial_caption": {"ru": "Это пробная версия с водяным знаком ClipLy. После любого первого пополнения скачайте этот же ролик в полном качестве и без водяного знака — без повторного монтажа.",
-                            "en": "This is a watermarked ClipLy trial. Any first top-up unlocks this same video in full quality, without re-editing."},
+    "video.trial_caption": {"ru": "Это пробная версия с водяным знаком ClipLy. Стартовый пакет — 199 ₽ (СБП при доступности) или 136 ⭐ за 23 токена. После любого первого пополнения скачайте этот же ролик в полном качестве и без водяного знака — без повторного монтажа.",
+                            "en": "This is a watermarked ClipLy trial. Starter pack: 23 tokens for 136 ⭐ or 199 ₽ via SBP where available. Any first top-up unlocks this same video in full quality, without re-editing."},
     "api.trial_unavailable": {"ru": "Пробная версия пока недоступна. Попробуйте открыть ролик ещё раз.",
                               "en": "The trial preview is not available yet. Please open the video again."},
     "api.empty_file": {"ru": "Пустой файл.", "en": "The file is empty."},

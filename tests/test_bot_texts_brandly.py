@@ -120,7 +120,7 @@ def test_faq_takes_its_numbers_from_the_settings(monkeypatch):
     monkeypatch.setattr(s, "tokens_per_video", 23)
     monkeypatch.setattr(s, "storage_retention_days", 7)
     text = menu.faq_text("ru")
-    assert "Один монтаж стоит 23 токена. Первый ролик бесплатно." in text
+    assert "Один монтаж стоит 23 токена. Первое превью бесплатно, с водяным знаком." in text
     assert "7 дней" in text
     assert f"до {s.max_video_minutes:.0f} мин" in text
 
@@ -189,7 +189,7 @@ async def test_every_inline_button_answers(monkeypatch, action):
     assert answered and msg.sent, action
     if action == "start":
         (text, markup), = msg.sent
-        assert text.endswith("🎁 Первый ролик бесплатно.")
+        assert "🎁 Первый ролик: бесплатное превью с водяным знаком" in text
         assert _rows(markup) == [[("Приступить", "success")]]
         assert markup.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com"
 

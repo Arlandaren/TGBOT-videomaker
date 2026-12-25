@@ -638,8 +638,7 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
     job = await repo.get_job(job_id)
     if job is None:
         await _rerender_failed(redis, job_id, preset, "failed")
-        await audit.record(user_id=job.user_id, source="worker", action="rerender_failed",
-                           outcome="failed", reference_id=job.id, error_code="failed")
+        # No verified user exists for this missing job; do not invent an audit actor.
         raise RuntimeError(f"задача {job_id} не найдена")
 
     await audit.record(user_id=job.user_id, source="worker", action="rerender_running",
@@ -801,9 +800,20 @@ async def rerender_job(ctx: dict[str, Any], job_id: str, preset: str) -> dict[st
         await audit.record(user_id=job.user_id, source="worker", action="rerender_failed",
                            outcome="failed", reference_id=job.id, error_code=e.code)
         raise
-    except Exception:  # noqa: BLE001 — поломка обязана дойти до чата, а не только до лога
+    except Exception as exc:  # noqa: BLE001 — поломка обязана дойти до чата, а не только до лога
         log.exception("перерендер %s в «%s» упал", job.id, preset)
         await _rerender_failed(redis, job_id, preset, "failed")
+        code = {
+            "ProcError": "render_process_error", "CalledProcessError": "render_process_error",
+            "TimeoutError": "render_timeout", "ReadTimeout": "render_timeout",
+            "ConnectTimeout": "render_timeout", "MemoryError": "render_memory",
+            "ConnectionError": "render_connection", "ConnectionRefusedError": "render_connection",
+            "ConnectError": "render_connection",
+        }.get(type(exc).__name__, "failed")
+        if isinstance(exc, OSError) and exc.errno == 28:
+            code = "render_disk_full"
+        await audit.record(user_id=job.user_id, source="worker", action="rerender_failed",
+                           outcome="failed", reference_id=job.id, error_code=code)
         raise
     finally:
         if not settings.debug:

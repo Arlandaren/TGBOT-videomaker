@@ -27,6 +27,7 @@ import asyncio
 import html
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ from sqlalchemy import func, select
 
 from src.bot import stats
 from src.core.config import settings
+from src.core.i18n import TEXTS, stage_title
 from src.db import audit, repo
 from src.db.models import ActivityEvent, Job, JobStatus, Payment, User
 
@@ -149,13 +151,133 @@ def payment_text(payment: Payment, user: User | None, count: int) -> str:
     ])
 
 
+# Fixed operator explanations: do not interpolate raw exception text, filenames,
+# user content, provider URLs, or credentials in a group message.
+_ERROR_REASONS = {
+    "api.no_space": ("Недостаточно свободного места с учётом резерва и незавершённых загрузок.",
+                     "Свободное место на рабочем томе, размер файла и параллельные загрузки."),
+    "api.too_big": ("Файл превышает разрешённый размер загрузки.", "Лимит размера в настройках Mini App."),
+    "api.empty_file": ("Файл пустой.", "Размер выбранного исходника."),
+    "api.upload_not_found": ("Сессия загрузки не найдена или истекла.", "Начать загрузку заново."),
+    "api.bad_offset": ("Клиент передал некорректное смещение загрузки.", "Состояние клиента и повторную загрузку."),
+    "api.offset_mismatch": ("Смещение клиента не совпадает с уже принятыми байтами.", "Возобновить с подтверждённого смещения."),
+    "api.chunk_too_far": ("Часть файла выходит за заявленный размер.", "Размер и смещения частей файла."),
+    "api.incomplete": ("Не все байты исходника приняты.", "Дождаться окончания загрузки."),
+    "api.unreadable": ("Медиафайл не прошёл проверку.", "Формат, повреждение исходника и ffprobe."),
+    "api.clip_unreadable": ("Один из клипов не прошёл проверку.", "Формат и целостность каждого клипа."),
+    "api.top_unreadable": ("Верхнее видео не прошло проверку.", "Формат и целостность верхнего клипа."),
+    "api.enqueue_failed": ("Задачу не удалось передать в очередь.", "Redis, соединение с очередью и воркер."),
+    "video.queue_full": ("Очередь монтажа заполнена.", "Количество активных задач и состояние воркера."),
+    "video.one_in_flight": ("У пользователя уже есть выполняющаяся задача.", "Дождаться окончания текущего монтажа."),
+    "api.no_balance": ("Недостаточно токенов для монтажа.", "Баланс и стоимость выбранной операции."),
+    "api.no_balance_edit": ("Недостаточно токенов для новой версии.", "Баланс и стоимость перемонтажа."),
+    "api.no_balance_cover": ("Недостаточно токенов для обложки.", "Баланс и стоимость обложки."),
+    "api.pay_failed": ("Платёжная система не смогла создать счёт.", "Доступность платёжного API и ответ провайдера в логах."),
+    "api.resend_failed": ("Telegram не принял повторную отправку результата.", "Доступ бота к чату и доступность Telegram."),
+    "render_disk_full": ("На рабочем томе закончилось место при перемонтаже.", "Свободное место и рабочие файлы."),
+    "render_timeout": ("Перемонтаж превысил тайм-аут.", "Нагрузку и этапы воркера в логах."),
+    "render_process_error": ("Внешний процесс перемонтажа завершился ошибкой.", "Журнал FFmpeg/Remotion по ID задачи."),
+    "render_memory": ("Недостаточно памяти при перемонтаже.", "RAM и лимиты контейнера."),
+    "render_connection": ("Соединение с сервисом перемонтажа прервалось.", "Доступность хранилища и зависимых сервисов."),
+    "worker_lost": ("Воркер перестал подтверждать работу задачи.", "Heartbeat, память, перезапуск воркера и отдельное событие возврата."),
+    "source_lost": ("Исходник недоступен для обработки.", "Хранилище и наличие исходного файла."),
+    "edit_music_lost": ("Аудио редактора недоступно.", "Хранилище аудио; повторная загрузка."),
+    "too_short": ("Видео короче установленного минимума.", "Длительность исходника и настройки лимитов."),
+    "too_long": ("Видео длиннее установленного максимума.", "Длительность исходника и настройки лимитов."),
+    "no_audio": ("В исходнике отсутствует звуковая дорожка.", "Наличие аудиопотока."),
+    "no_speech": ("Речь не распознана.", "Качество звука, речь, настройки ASR."),
+    "unsupported_language": ("Распознанный язык не поддерживается субтитрами.", "Язык речи и поддерживаемые письменности."),
+    "edl_missing": ("Монтажный лист не найден.", "Сохранение результата предыдущего монтажа."),
+    "edl_invalid": ("Не удалось сформировать корректный монтажный лист.", "План монтажа, распознавание и ответ модели."),
+    "cut_broken": ("Нарезка не завершилась, исходник мог быть повреждён.", "Декодирование и нарезку FFmpeg."),
+    "crop_broken": ("Кадрирование прервалось, исходник мог быть повреждён.", "Декодирование, кадрирование и FFmpeg."),
+}
+
+
+@dataclass(frozen=True)
+class FailureInfo:
+    stage: str | None = None
+    progress: float | None = None
+    diagnostic: str | None = None
+
+
+def safe_exception_diagnostic(error: str | None) -> str | None:
+    """Translate known signatures to fixed labels. Never return raw text."""
+    if not isinstance(error, str):
+        return None
+    # ProcError is our subprocess wrapper. Only known executable names and
+    # numeric exit codes are extracted; stderr itself is never displayed.
+    match = re.match(r"^ProcError: (ffmpeg|ffprobe) завершился с кодом (-?[0-9]{1,10})(?:\\b|$)", error)
+    if match:
+        result = f"{match.group(1)}: ненулевой код выхода {match.group(2)}"
+        for signature, detail in (
+            ("No space left on device", "не хватило места на диске"),
+            ("Could not find tag for codec", "не удалось упаковать дорожку в контейнер"),
+            ("Invalid data found when processing input", "невалидные входные медиаданные"),
+            ("Cannot allocate memory", "не удалось выделить память"),
+        ):
+            if signature in error:
+                return f"{result}; {detail}"
+        return result
+    if re.match(r"^OSError: \\[Errno 28\\]", error):
+        return "ОС: ENOSPC (на диске не осталось места)"
+    known = {
+        "FileNotFoundError": "Файл не найден",
+        "PermissionError": "Недостаточно прав на файл или ресурс",
+        "TimeoutError": "Истёк тайм-аут операции",
+        "ReadTimeout": "Истёк тайм-аут чтения",
+        "ConnectTimeout": "Истёк тайм-аут соединения",
+        "ConnectionRefusedError": "Соединение отклонено",
+        "ConnectionError": "Ошибка соединения",
+        "ConnectError": "Ошибка установления соединения",
+        "MemoryError": "Не удалось выделить память",
+        "CalledProcessError": "Внешний процесс завершился с ошибкой",
+        "ProcError": "Внешний процесс завершился с ошибкой",
+        "RuntimeError": "Необработанная ошибка выполнения",
+        "ValueError": "Неожиданное значение на этапе обработки",
+        "TypeError": "Неожиданный тип данных на этапе обработки",
+    }
+    exception_type = error.partition(":")[0]
+    return known.get(exception_type)
+
+
+def job_failure_info(stage: str | None, progress: float | None, error: str | None) -> FailureInfo:
+    title = stage_title(stage, "ru")
+    if title is None and stage in {v.get("ru") for k, v in TEXTS.items() if k.startswith("stage.")}:
+        title = stage
+    if progress is None or not isinstance(progress, (int, float)) or not math.isfinite(progress) or not 0 <= progress <= 1:
+        progress = None
+    return FailureInfo(title, progress, safe_exception_diagnostic(error))
+
+
+def error_detail_lines(code: str | None, http_status: int | None = None,
+                       info: FailureInfo | None = None) -> list[str]:
+    lines = []
+    if info and (info.stage or info.progress is not None):
+        stage = info.stage or "не определён"
+        progress = f" · прогресс {info.progress:.0%}" if info.progress is not None else ""
+        lines.append(f"Этап: {stage}{progress}")
+    reason, check = _ERROR_REASONS.get(code or "", (None, None))
+    if reason is None and code and code != "failed":
+        entry = TEXTS.get(code) or TEXTS.get(f"err.{code}")
+        translated = entry.get("ru") if entry else None
+        if translated and "{" not in translated and "}" not in translated:
+            reason = translated
+    if reason is None:
+        reason = "Внутренняя ошибка сервера; точная причина требует проверки." if http_status and http_status >= 500 else "Точная причина не классифицирована."
+    if info and info.diagnostic:
+        lines.append(f"Диагностика: {info.diagnostic}")
+    lines.append(f"Причина: {reason}")
+    lines.append(f"Проверить: {check or 'подробный серверный лог по ID задачи или события.'}")
+    return [html.escape(line) for line in lines]
+
+
 def failure_text(job: Job, user: User | None, failed: int) -> str:
     what = {"video": "Ролик", "cover": "Обложка"}.get(job.kind, html.escape(job.kind))
     if job.version > 1:
         what += f" (версия {job.version} из редактора)"
     lines = [f"❌ <b>{what} не собрался</b>", who(job.user_id, user and user.first_name, user and user.username)]
-    if job.stage:
-        lines.append(f"Этап: {html.escape(job.stage)}")
+    info = job_failure_info(job.stage, job.progress, job.error)
     if job.source_duration or job.source_size:
         size = f"{job.source_size / 1e6:.0f} МБ" if job.source_size else "?"
         length = f"{job.source_duration:.0f} с" if job.source_duration else "?"
@@ -163,9 +285,7 @@ def failure_text(job: Job, user: User | None, failed: int) -> str:
     if failed > 1:
         lines.append(f"⚠ У этого человека за неделю упало уже {failed}")
     lines.append(f"Код: {html.escape(job.error_code or '?')} · <code>{job.id}</code>")
-    # Exception text may include user file names, provider URLs, request data
-    # or credentials. Group notifications contain only the stable error code
-    # and processing stage; detailed diagnosis stays in restricted server logs.
+    lines.extend(error_detail_lines(job.error_code, info=info))
     return "\n".join(lines)
 
 
@@ -322,7 +442,26 @@ async def activity_usernames(events: list[ActivityEvent]) -> dict[int, str | Non
         return {}
 
 
-def activity_text(event: ActivityEvent, username: str | None = None) -> str:
+async def activity_job_failures(events: list[ActivityEvent]) -> dict[tuple[object, int], FailureInfo]:
+    # A rerender uses an old completed job: do not attach its unrelated stage.
+    pairs = {(event.reference_id, event.user_id) for event in events
+             if event.action == "job_failed" and event.reference_id is not None}
+    if not pairs:
+        return {}
+    try:
+        async with repo.session() as session:
+            rows = await session.execute(select(Job.id, Job.user_id, Job.stage, Job.progress, Job.error)
+                                         .where(Job.id.in_({job_id for job_id, _ in pairs})))
+            return {(job_id, user_id): job_failure_info(stage, progress, error)
+                    for job_id, user_id, stage, progress, error in rows
+                    if (job_id, user_id) in pairs}
+    except Exception as exc:
+        log.warning("activity failure context lookup failed: %s", type(exc).__name__)
+        return {}
+
+
+def activity_text(event: ActivityEvent, username: str | None = None,
+                  failure: FailureInfo | None = None) -> str:
     label = _ACTIVITY_LABELS.get(event.action, "Действие")
     if event.action == "job_done" and event.kind == "cover":
         label = "Обложка сгенерирована"
@@ -353,6 +492,8 @@ def activity_text(event: ActivityEvent, username: str | None = None) -> str:
         details.append(html.escape(event.error_code))
     if details:
         lines.append(" · ".join(details))
+    if event.outcome in ("failed", "rejected"):
+        lines.extend(error_detail_lines(event.error_code, event.http_status, failure))
     return "\n".join(lines)
 
 
@@ -371,13 +512,22 @@ async def poll_activity(bot: Bot, *, path: Path = STATE_FILE, now: datetime | No
     if current is None or current.chat_id != state.chat_id or current.activity_since != state.activity_since:
         return 0
     usernames = await activity_usernames(events)
-    # A group change during the lookup must not publish events to the old group.
+    failures = await activity_job_failures(events)
+    # A group change during the lookups must not publish events to the old group.
     current = load_state(path)
     if current is None or current.chat_id != state.chat_id or current.activity_since != state.activity_since:
         return 0
-    text = "📋 <b>Действия Cliply</b>\n\n" + "\n\n".join(
-        activity_text(event, usernames.get(event.user_id)) for event in events
-    )
+    text = "📋 <b>Действия Cliply</b>"
+    included = []
+    # Longer reports must stay below Telegram's 4096-character limit.
+    # Publish only the events actually included; the remainder stays pending.
+    for event in events:
+        entry = "\n\n" + activity_text(event, usernames.get(event.user_id),
+                                         failures.get((event.reference_id, event.user_id)))
+        if included and len((text + entry).encode("utf-16-le")) // 2 > 3500:
+            break
+        text += entry
+        included.append(event)
     try:
         await bot.send_message(state.chat_id, text)
     except TelegramMigrateToChat as exc:
@@ -389,8 +539,8 @@ async def poll_activity(bot: Bot, *, path: Path = STATE_FILE, now: datetime | No
         await bot.send_message(current.chat_id, text)
     # At-least-once delivery on crash between Telegram and database write;
     # individual event IDs let the operators identify duplicates.
-    await audit.published([event.id for event in events])
-    return len(events)
+    await audit.published([event.id for event in included])
+    return len(included)
 
 
 async def run(bot: Bot) -> None:

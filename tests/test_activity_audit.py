@@ -170,7 +170,9 @@ async def test_db_job_transitions_are_durable_and_idempotent(db):
     await repo.mark_delivered(job.id)
     failed = await repo.create_job(42, source_file_id=None, source_key=None,
                                     source_size=1000, preset="pulse")
-    assert await repo.fail_if_still(failed.id, "sensitive exception", expect=JobStatus.QUEUED)
+    await repo.update_job(failed.id, stage="render", progress=0.8)
+    error = "ProcError: ffmpeg завершился с кодом 234\nCould not find tag for codec secret; sensitive exception"
+    assert await repo.fail_if_still(failed.id, error, expect=JobStatus.QUEUED)
     assert not await repo.fail_if_still(failed.id, "sensitive exception", expect=JobStatus.QUEUED)
     async with repo.session() as session:
         rows = (await session.execute(select(ActivityEvent).where(
@@ -181,7 +183,13 @@ async def test_db_job_transitions_are_durable_and_idempotent(db):
                    "job_done", "job_delivered", "job_created", "job_failed"]
     handles = await notify.activity_usernames(rows)
     assert handles == {42: "known_user"}
-    messages = "\n".join(notify.activity_text(row, handles.get(row.user_id)) for row in rows)
+    diagnostics = await notify.activity_job_failures(rows)
+    assert list(diagnostics) == [(failed.id, 42)]
+    messages = "\n".join(notify.activity_text(row, handles.get(row.user_id),
+                                               diagnostics.get((row.reference_id, row.user_id))) for row in rows)
+    assert "код выхода 234" in messages and "не удалось упаковать дорожку" in messages
+    assert "Рисую субтитры" in messages and "прогресс 80%" in messages
+    assert "Could not find tag" not in messages and "codec secret" not in messages
     assert messages.count("@known_user") == len(rows)
     assert "ID <code>42</code>" in messages
     assert "@known_user" not in notify.activity_text(rows[0])
@@ -193,3 +201,45 @@ async def test_db_job_transitions_are_durable_and_idempotent(db):
     assert len(pending) == len(rows)
     await audit.published([r.id for r in pending])
     assert await audit.pending(since=datetime.now(timezone.utc)-timedelta(minutes=1)) == []
+
+def test_detailed_api_error_is_safe():
+    event = ActivityEvent(id=uuid4(), user_id=42, source="webapp", action="upload_start",
+                          outcome="rejected", error_code="api.no_space",
+                          http_status=507, created_at=datetime.now(timezone.utc))
+    message = notify.activity_text(event, "example_user")
+    assert "HTTP 507" in message and "api.no_space" in message
+    assert "Недостаточно свободного места" in message and "Проверить:" in message
+    assert notify.safe_exception_diagnostic("OSError: [Errno 28] No space left on device: /private") == "ОС: ENOSPC (на диске не осталось места)"
+    assert notify.safe_exception_diagnostic("private message: user-token") is None
+
+
+async def test_long_error_batch_does_not_mark_unsent_events(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    path = tmp_path / "notify.json"
+    notify.save_state(notify.State(-100, now, now, activity_since=now), path)
+    rows = [ActivityEvent(id=uuid4(), user_id=42, source="webapp", action="upload_start",
+                          outcome="rejected", error_code="api.no_space", http_status=507,
+                          reference_id=uuid4(), size_bytes=1000000,
+                          created_at=now+timedelta(seconds=1)) for _ in range(10)]
+    sent_ids = []
+
+    async def pending(*, since, limit):
+        return [event for event in rows if event.id not in sent_ids][:limit]
+
+    async def mark(ids):
+        sent_ids.extend(ids)
+
+    async def usernames(events):
+        return {42: "example_user"}
+
+    monkeypatch.setattr(audit, "pending", pending)
+    monkeypatch.setattr(audit, "published", mark)
+    monkeypatch.setattr(notify, "activity_usernames", usernames)
+    bot = FakeBot()
+    first = await notify.poll_activity(bot, path=path)
+    assert 0 < first < len(rows)
+    assert sent_ids == [event.id for event in rows[:first]]
+    assert len(bot.sent[0][1].encode("utf-16-le")) // 2 <= 3500
+    while await notify.poll_activity(bot, path=path):
+        pass
+    assert sent_ids == [event.id for event in rows]

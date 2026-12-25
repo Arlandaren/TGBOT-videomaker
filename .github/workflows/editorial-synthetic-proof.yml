@@ -1,0 +1,48 @@
+name: Editorial Pop isolated visual proof
+on:
+  push:
+    branches: ["codex/cliply-editorial-proof-20261226"]
+permissions:
+  contents: read
+jobs:
+  synthetic-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: render/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install renderer dependencies
+        working-directory: render
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck and browser
+        working-directory: render
+        run: |
+          npx tsc --noEmit -p .
+          npm run browser
+      - name: Build synthetic portrait and mask, no real people or audio
+        run: |
+          python -m pip install pillow
+          python render/editorial-proof-assets.py
+          ffmpeg -hide_banner -loglevel error -y -loop 1 -i .proof-assets/portrait.png -t 10 -r 24 -c:v libx264 -preset veryfast -pix_fmt yuv420p .proof-assets/demo.mp4
+          cp assets/fonts/Montserrat-ExtraBold.ttf .proof-assets/demo-font.ttf
+      - name: Render five synthetic scenes
+        run: |
+          node --experimental-strip-types render/editorial-proof-plan.mjs > .proof-assets/request.json
+          node render/render.mjs < .proof-assets/request.json
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,duration -of json .proof-output/editorial-pop.mp4
+          ffmpeg -hide_banner -loglevel error -y -i .proof-output/editorial-pop.mp4 -vf "fps=1/2,scale=270:480,tile=5x1" -frames:v 1 .proof-output/contact.jpg
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: editorial-pop-synthetic-proof
+          path: .proof-output/
+          retention-days: 3

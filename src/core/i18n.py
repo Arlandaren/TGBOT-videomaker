@@ -107,6 +107,104 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     "lang.set": {"ru": "Язык интерфейса: русский", "en": "Interface language: English"},
 
+    # ------------------------------------------------------------ добровольные промо-уведомления
+    "promo.status_off": {
+        "ru": "Промо-уведомления выключены.",
+        "en": "Promotional notifications are off.",
+    },
+    "promo.status_on": {
+        "ru": "Промо-уведомления включены. Ваше время: UTC{offset}.",
+        "en": "Promotional notifications are on. Your local time: UTC{offset}.",
+    },
+    "promo.help": {
+        "ru": "По желанию можно получать редкие промо-напоминания о балансе, готовом ролике и условиях скачивания без водяного знака после оплаты, а также о возвращении к монтажу. Не чаще одного сообщения за 72 часа и двух за 7 дней. По умолчанию они выключены. Чтобы явно согласиться, отправьте /promo on +03:00 (замените +03:00 своим смещением относительно UTC). Отказаться можно в любой момент: /promo off. Уведомления об оплате и готовых роликах это не меняет.",
+        "en": "You can opt in to occasional promotional reminders about your balance, a saved reel and the terms for downloading it without a watermark after payment, and returning to editing. At most one message per 72 hours and two per 7 days. They are off by default. To explicitly opt in, send /promo on +03:00 (replace +03:00 with your UTC offset). Opt out any time with /promo off. Payment and completed-reel notifications are unaffected.",
+    },
+    "promo.invalid_offset": {
+        "ru": "Укажите своё смещение UTC в формате +03:00 или -05:30, от -12:00 до +14:00. Например: /promo on +03:00. Согласие пока не записано.",
+        "en": "Enter your UTC offset as +03:00 or -05:30, between -12:00 and +14:00. Example: /promo on +03:00. Consent has not been recorded.",
+    },
+    "promo.enabled": {
+        "ru": "Вы согласились на промо-уведомления. Ваше время: UTC{offset}. Не чаще одного сообщения за 72 часа и двух за 7 дней. Отказаться можно в любой момент: /promo off.",
+        "en": "You opted in to promotional notifications. Your local time: UTC{offset}. At most one message per 72 hours and two per 7 days. Opt out any time with /promo off.",
+    },
+    "promo.disabled": {
+        "ru": "Промо-уведомления выключены. Сообщения об оплате и готовых роликах продолжат приходить.",
+        "en": "Promotional notifications are off. Payment and completed-reel messages will continue.",
+    },
+    "promo.blocked": {
+        "ru": "Промо-уведомления недоступны для заблокированного аккаунта.",
+        "en": "Promotional notifications are unavailable for a blocked account.",
+    },
+    "promo.button_off": {
+        "ru": "Отключить промо",
+        "en": "Opt out of promotions",
+    },
+    "promo.scenario.balance": {
+        "ru": "Напоминание о балансе",
+        "en": "Balance reminder",
+    },
+    "promo.scenario.inactivity": {
+        "ru": "Возврат к монтажу",
+        "en": "Return to editing",
+    },
+    "promo.scenario.clean_trial": {
+        "ru": "Готовый ролик доступен без водяного знака",
+        "en": "Watermark-free download available",
+    },
+    "promo.scenario.trial_offer": {
+        "ru": "Открытие скачивания без водяного знака после оплаты",
+        "en": "Unlock watermark-free download after payment",
+    },
+    "marketing.none": {
+        "ru": "нет",
+        "en": "none",
+    },
+    "marketing.denied": {
+        "ru": "Команда доступна только администратору.",
+        "en": "This command is admin-only.",
+    },
+    "marketing.disabled": {
+        "ru": "Все промо-сценарии выключены.",
+        "en": "All promotional scenarios are disabled.",
+    },
+    "marketing.gate_on": {
+        "ru": "разрешена",
+        "en": "allowed",
+    },
+    "marketing.gate_off": {
+        "ru": "запрещена",
+        "en": "not allowed",
+    },
+    "marketing.gate_closed": {
+        "ru": "Рассылка запрещена настройкой сервера. Сценарии не изменены.",
+        "en": "Dispatch is disabled by server configuration. No scenarios were changed.",
+    },
+    "marketing.bad_scenarios": {
+        "ru": "Укажите один или несколько сценариев через запятую: balance,trial_offer,clean_trial,inactivity. Скидки не настроены.",
+        "en": "Specify one or more scenarios separated by commas: balance,trial_offer,clean_trial,inactivity. Discounts are not configured.",
+    },
+    "marketing.enabled": {
+        "ru": "Включены сценарии: {scenarios}. Только пользователи, явно согласившиеся на промо. Сообщения не отправляются этой командой.",
+        "en": "Enabled scenarios: {scenarios}. Explicitly opted-in users only. This command sends no promotional messages.",
+    },
+    "marketing.status": {
+        "ru": "Промо-рассылка: {dispatch}. Включённые сценарии: {scenarios}. Согласие по умолчанию выключено.",
+        "en": "Promotional dispatch: {dispatch}. Enabled scenarios: {scenarios}. Consent is off by default.",
+    },
+    "marketing.preview": {
+        "ru": "Предпросмотр подходящих получателей сейчас (по сценариям, не суммировать; 1000+ — верхняя граница подсчёта). Ничего не отправлено.",
+        "en": "Eligible recipients right now (per scenario, do not sum; 1000+ is the count cap). Nothing was sent.",
+    },
+    "marketing.help": {
+        "ru": "/marketing preview — агрегированный предпросмотр\n/marketing enable balance,trial_offer,clean_trial,inactivity — установить список сценариев\n/marketing disable — выключить все сценарии",
+        "en": "/marketing preview — aggregate preview\n/marketing enable balance,trial_offer,clean_trial,inactivity — set the enabled scenarios\n/marketing disable — turn all scenarios off",
+    },
+    "marketing.discount_disabled": {
+        "ru": "Скидки выключены: реальная акция не настроена.",
+        "en": "Discounts are disabled: no actual offer has been configured.",
+    },
+
     # ------------------------------------------------------------ старт и помощь
     "start.welcome": {
         "ru": (
@@ -397,10 +495,11 @@ TEXTS: dict[str, dict[str, str]] = {
             "2. Решаю, что вырезать и что выделить.\n"
             "3. Режу паузы, кадрирую 9:16, рисую субтитры.\n\n"
             "Команды:\n"
-            "/start: начало и выбор языка\n"
+            "/start: приветствие и меню\n"
             "/language: сменить язык\n"
             "/preset: стиль субтитров\n"
-            "/stats: что уже сделано\n\n"
+            "/stats: что уже сделано\n"
+            "/promo: согласие на промо-уведомления\n\n"
             "Если ролик не получился, пришлите его ещё раз, "
             "а лучше напишите, что именно не так."
         ),
@@ -410,10 +509,11 @@ TEXTS: dict[str, dict[str, str]] = {
             "2. I decide what to cut and what to highlight.\n"
             "3. I cut the pauses, reframe to 9:16 and draw the captions.\n\n"
             "Commands:\n"
-            "/start: welcome and language\n"
+            "/start: welcome and menu\n"
             "/language: change language\n"
             "/preset: caption style\n"
-            "/stats: what's been done\n\n"
+            "/stats: what's been done\n"
+            "/promo: promotional notification preferences\n\n"
             "If a reel didn't turn out right, send it again "
             "or better, tell us what went wrong."
         ),

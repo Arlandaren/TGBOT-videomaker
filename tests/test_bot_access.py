@@ -505,3 +505,29 @@ async def test_free_mode_lets_an_empty_balance_send_a_video_from_the_chat(monkey
     with pytest.raises(Stop):
         await video.on_video(msg, Boom())
     assert seen["charge"] is False
+
+
+@pytest.mark.parametrize("message_fields, expected", [({}, None), ({"message_id": 721}, "bot:5:upload:721:rejected")])
+async def test_rejected_upload_audit_uses_dedupe_key_only_for_known_message(monkeypatch, message_fields, expected):
+    async def upsert_user(*a, **kw):
+        return SimpleNamespace(is_blocked=True, is_admin=False, lang="ru", language_code="ru")
+
+    events, replies = [], []
+
+    async def record(**kw):
+        events.append(kw)
+
+    async def answer(text, **kw):
+        replies.append(text)
+
+    monkeypatch.setattr(video.repo, "upsert_user", upsert_user)
+    monkeypatch.setattr(video.audit, "record", record)
+    msg = SimpleNamespace(
+        from_user=SimpleNamespace(id=5, username=None, first_name=None, language_code="ru"),
+        video=SimpleNamespace(mime_type="video/mp4"), video_note=None, document=None,
+        answer=answer, **message_fields,
+    )
+    await video.on_video(msg, Boom())
+    assert replies and len(events) == 1
+    assert events[0]["outcome"] == "rejected"
+    assert events[0]["event_key"] == expected

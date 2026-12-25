@@ -147,12 +147,13 @@ async def on_video(message: Message, bot: Bot) -> None:
         return
     async def rejected(code: str) -> None:
         kind = "video" if message.video else "video_note" if message.video_note else "document"
+        message_id = getattr(message, "message_id", None)
         await audit.record(
             user_id=user.id, source="bot", action={"video": "video_upload",
                 "video_note": "video_note_upload", "document": "file_upload"}[kind],
             outcome="rejected", kind=kind, size_bytes=getattr(media, "file_size", None),
             duration_s=getattr(media, "duration", None), error_code=code,
-            event_key=f"bot:{user.id}:upload:{message.message_id}:rejected",
+            event_key=f"bot:{user.id}:upload:{message_id}:rejected" if message_id is not None else None,
         )
 
     db_user = await repo.upsert_user(

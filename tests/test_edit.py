@@ -576,3 +576,20 @@ def test_casing_follows_the_place_it_lands_in():
     assert _swap("МАГАЗИН CJ", "cj", "Sj") == "МАГАЗИН SJ"
     assert _swap("магазин cj рядом", "CJ", "SJ") == "магазин SJ рядом"
     assert _swap("CJX и CJ", "CJ", "SJ") == "CJX и SJ"
+
+
+def test_six_photo_series_has_ordered_contiguous_windows_and_roundtrips():
+    from src.core.render_plan import build_plan
+
+    keys = [f"photo{i}" for i in range(6)]
+    new, cut_on = apply_edits(edl9(), {"scenes": {"1": {"media": {"op": "set", "keys": keys}}}}, apply_cuts=True)
+    assert [b.photo_keys for b in new.broll] == [keys]
+    assert scenes_of(new, apply_cuts=True)[1]["photo_keys"] == keys
+    reconstructed = type(new).model_validate_json(new.model_dump_json())
+    plan = build_plan(reconstructed, "video.mp4", fps=30, width=1080, height=1920, apply_cuts=cut_on)
+    assert len(plan.broll) == 6
+    first, last = plan.broll[0].start, plan.broll[-1].end
+    assert all(b.series == (first, last) and b.start < b.end for b in plan.broll)
+    assert all(a.end == b.start for a, b in zip(plan.broll, plan.broll[1:]))
+    with pytest.raises(EditError):
+        apply_edits(edl9(), {"scenes": {"1": {"media": {"op": "set", "keys": keys + ["extra"]}}}}, apply_cuts=True)

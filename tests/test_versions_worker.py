@@ -229,3 +229,22 @@ async def test_a_dropped_picture_drops_its_sound_too(tmp_path):
         raise AssertionError("качать нечего")
 
     assert await stage_pictures(edl, tmp_path, download) == 0 and edl.sfx == []
+
+
+async def test_a_six_photo_series_keeps_order_and_survives_one_failed_download(tmp_path):
+    from src.core.edl import ScenePhoto
+    from src.pipeline.reedit import stage_pictures
+
+    keys = [f"image{i}" for i in range(6)]
+    edl = base_edl(broll=[Broll(word_idx=3, duration=2.0, query="q", anim=BrollAnim.POP_IN, anchor="card",
+                                asset_key=keys[0], extra_photos=[ScenePhoto(asset_key=k) for k in keys[1:]])])
+
+    async def download(key, path):
+        if key == keys[0]:
+            raise OSError("not found")
+        Path(path).write_bytes(_jpeg((400, 200)))
+
+    assert await stage_pictures(edl, tmp_path, download) == 1
+    assert edl.broll[0].photo_keys == keys[1:]
+    assert all(p.asset and Path(p.asset).is_file() for p in [edl.broll[0], *edl.broll[0].extra_photos])
+    assert not list(tmp_path.glob("*.src"))

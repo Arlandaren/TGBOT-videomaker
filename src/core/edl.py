@@ -274,6 +274,14 @@ class BrollAnim(str, Enum):
     FULLSCREEN_TO_INSET = "fullscreen_to_inset"
 
 
+class ScenePhoto(BaseModel):
+    """Снимок в серии редактора. Путь и пропорцию узнаёт воркер перед сборкой."""
+
+    asset_key: str
+    asset: str | None = None
+    asset_aspect: float | None = Field(default=None, gt=0.0)
+
+
 class Broll(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -294,6 +302,10 @@ class Broll(BaseModel):
     # Своя картинка человека из редактора сцен: ключ файла в хранилище. Перед
     # рендером воркер скачивает его и ставит путь в `asset` (`pipeline/reedit.py`).
     asset_key: str | None = None
+    # Первое фото остаётся в обычных полях вставки, следующие делят с ним
+    # одно окно и один звуковой акцент. Старые листы содержат только первое.
+    extra_photos: list[ScenePhoto] = []
+
     # Пропорция ФАЙЛА (ширина/высота). Карточка наследует её, иначе `cover`
     # срезает картинку (AUDIT §8.3). Меряется файл, а не заказ: провайдер отдаёт
     # вертикаль на пиксель мимо заказанной.
@@ -304,6 +316,10 @@ class Broll(BaseModel):
     # быть воспроизводимым (инвариант 4), иначе перерендер сохранённого листа даёт
     # другое видео. Ставит Python, не LLM.
     kb_dir: Literal[-1, 1] = 1
+
+    @property
+    def photo_keys(self) -> list[str]:
+        return [self.asset_key, *(p.asset_key for p in self.extra_photos)] if self.asset_key else []
 
 
 class Sfx(BaseModel):

@@ -139,8 +139,12 @@ const I18N = {
     "ed.save": "Сохранить", "ed.done": "Готово", "ed.no_text": "Без текста", "ed.no_scenes": "В этом ролике нет речи, поэтому нет сцен для правки",
     "ed.speech": "Речь · текста в кадре нет", "ed.show_text": "Текст в кадре", "ed.show.on": "показан", "ed.show.off": "скрыт",
     "ed.cut_hint": "Нажмите на слова, чтобы убрать их из кадра и звука.",
-    "ed.upload": "Загрузить фото", "ed.uploading": "Загружаю фото…", "ed.remove_pic": "Убрать картинку",
-    "ed.media_hint": "Фото появится карточкой поверх видео, пока звучит эта сцена.",
+    "ed.upload": "Добавить фото", "ed.uploading": "Загружаю фото…", "ed.remove_pic": "Убрать картинку",
+    "ed.media_hint": "Выберите до {n} фото. Они появятся по очереди поверх видео в этой сцене.",
+    "ed.replace_pic": "Свои фото заменят текущую картинку.", "ed.photos": "{n} фото",
+    "ed.photo": "Фото {n}", "ed.earlier": "Показать фото {n} раньше", "ed.later": "Показать фото {n} позже",
+    "ed.remove_photo": "Убрать фото {n}", "ed.photo_limit": "В одной сцене может быть до {n} фото.",
+    "ed.upload_progress": "Загружаю фото {n} из {m}…", "ed.upload_error": "Не удалось добавить: {files}. {error}",
     "ed.title": "Заголовок в начале", "ed.sound": "Звук", "ed.undo": "Отменить", "ed.redo": "Вернуть",
     "ed.confirm": "Собрать новую версию ролика? Спишется {c}.",
     "ed.started": "Собираю версию {n}. Готовый ролик придёт в чат.", "ed.nothing": "Сначала что-нибудь поменяйте",
@@ -349,8 +353,12 @@ const I18N = {
     "ed.save": "Save", "ed.done": "Done", "ed.no_text": "No text", "ed.no_scenes": "This reel has no speech, so there are no scenes to edit",
     "ed.speech": "Speech · no text on screen", "ed.show_text": "Text on screen", "ed.show.on": "shown", "ed.show.off": "hidden",
     "ed.cut_hint": "Tap the words you want to remove from the video and audio.",
-    "ed.upload": "Upload a photo", "ed.uploading": "Uploading the photo…", "ed.remove_pic": "Remove the picture",
-    "ed.media_hint": "The photo appears as a card over the video while this scene is spoken.",
+    "ed.upload": "Add photos", "ed.uploading": "Uploading the photo…", "ed.remove_pic": "Remove the picture",
+    "ed.media_hint": "Choose up to {n} photos. They’ll appear one at a time over the video in this scene.",
+    "ed.replace_pic": "Your photos will replace the current picture.", "ed.photos": "{n} photos",
+    "ed.photo": "Photo {n}", "ed.earlier": "Show photo {n} earlier", "ed.later": "Show photo {n} later",
+    "ed.remove_photo": "Remove photo {n}", "ed.photo_limit": "You can add up to {n} photos per scene.",
+    "ed.upload_progress": "Uploading photo {n} of {m}…", "ed.upload_error": "Couldn’t add: {files}. {error}",
     "ed.title": "Opening title", "ed.sound": "Sound", "ed.undo": "Undo", "ed.redo": "Redo",
     "ed.confirm": "Build a new version of the reel? It costs {c}.",
     "ed.started": "Building version {n}. The finished reel will arrive in the chat.", "ed.nothing": "Change something first",
@@ -2900,6 +2908,7 @@ const editor = {
   preset: null,
   accent: null,
   grade: true,
+  photoThumbs: new Map(),
   past: [],
   future: [],
   current: 0,
@@ -2970,6 +2979,7 @@ function edScene(n) {
   const base = words.map((w) => w.text).join(" ");
   let media = s.media;
   if (e.media) media = e.media.op === "set" ? { custom: true, word: words[0] ? words[0].text : "" } : null;
+  const photos = e.media ? (e.media.keys || []) : (s.photo_keys || []);
   return {
     s, e, cut, words, base,
     // Скрытая сцена — речь без текста в кадре (вшитые субтитры исходника,
@@ -2978,7 +2988,8 @@ function edScene(n) {
     text: e.text !== undefined ? e.text : base,
     position: e.position || s.position,
     size: e.size || s.size,
-    media,
+    media, photos,
+    photoLabel: photos.length > 1 ? tr("ed.photos", { n: photos.length }) : tr("ed.own_picture"),
   };
 }
 
@@ -2993,6 +3004,7 @@ function edPatch(n, patch) {
     if (e.size === s.size) delete e.size;
     // Своё фото поставили и убрали на сцене, где картинки не было, — правки нет.
     if (e.media && e.media.op === "remove" && !s.media) delete e.media;
+    if (e.media?.op === "set" && JSON.stringify(e.media.keys) === JSON.stringify(s.photo_keys)) delete e.media;
     const cut = new Set(e.cut || []);
     const base = s.words.filter((w) => !cut.has(w.idx)).map((w) => w.text).join(" ");
     if (s.hidden) {
@@ -3020,6 +3032,7 @@ async function loadEditor() {
   editor.past = [];
   editor.future = [];
   editor.current = 0;
+  editor.photoThumbs = new Map();
   editor.trimMode = false;
   editor.splits = [];
   editor.pick = null;
@@ -3196,7 +3209,7 @@ function renderEdPreview() {
   }
   const notes = [];
   if (v.cut.size) notes.push(tr("ed.preview_cut", { w: v.s.words.filter((w) => v.cut.has(w.idx)).map((w) => w.text).join(" ") }));
-  if (v.e.media) notes.push(tr(v.e.media.op === "set" ? "ed.own_picture" : "ed.remove_pic"));
+  if (v.e.media) notes.push(v.media ? v.photoLabel : tr("ed.remove_pic"));
   if (gone) notes.push(tr("ed.layout_gone"));
   if (global) notes.push(tr("ed.global"));
   $("#ed-preview-note").textContent = notes.join(" · ");
@@ -3294,10 +3307,10 @@ function edCard(n) {
         : [v.text || tr("ed.no_text")]),
     icon("pencil", 17, "ed-text__pen"),
   ]);
-  const mediaValue = v.media ? tr(v.media.custom ? "ed.media_own" : "ed.media_pic") : "";
+  const mediaValue = v.photos.length > 1 ? v.photoLabel : v.media ? tr(v.media.custom ? "ed.media_own" : "ed.media_pic") : "";
   const rows = [
     edRow(tr("ed.cut_words"), v.cut.size ? tr("ed.cut_n", { n: v.cut.size }) : "", () => edCutSheet(n)),
-    edRow(tr("ed.media"), mediaValue, () => edMediaSheet(n)),
+    edRow(tr("ed.media"), mediaValue, () => edMediaSheet(n), !v.words.length && !v.media),
   ];
   for (const l of edLayoutsIn(v.s)) {
     const off = edDropped().includes(l.n);
@@ -3321,7 +3334,7 @@ function edCard(n) {
     ]),
     textBox,
     v.media
-      ? el("div", { class: "ed-card__note muted", text: v.media.custom ? tr("ed.own_picture") : tr("ed.on_picture", { w: v.media.word }) })
+      ? el("div", { class: "ed-card__note muted", text: v.media.custom ? v.photoLabel : tr("ed.on_picture", { w: v.media.word }) })
       : null,
     el("div", { class: "ed-rows" }, rows),
   ]);
@@ -3630,6 +3643,7 @@ async function shrinkImage(file) {
     canvas.width = Math.round(bitmap.width * k);
     canvas.height = Math.round(bitmap.height * k);
     canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
     const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.88));
     return blob || file;
   } catch (_) {
@@ -3643,34 +3657,106 @@ async function uploadPicture(file) {
 }
 
 function edMediaSheet(n) {
-  const v = edScene(n);
-  const input = el("input", { type: "file", accept: "image/*", hidden: true });
+  const data = editor.data;
+  const thumbs = editor.photoThumbs;
+  const limit = data.limits.photos;
+  const hint = el("p", { class: "muted small" });
+  const list = el("div", { class: "clips__list ed-photos" });
+  const input = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
   const pick = el("button", { class: "cta cta--slim", type: "button", onclick: () => input.click() }, [
-    el("span", { class: "cta__title", text: tr("ed.upload") }),
+    el("span", { class: "cta__title", "aria-live": "polite", text: tr("ed.upload") }),
   ]);
-  input.addEventListener("change", async () => {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    pick.disabled = true;
-    pick.firstChild.textContent = tr("ed.uploading");
-    try {
-      const got = await uploadPicture(file);
-      closeSheet();
-      edPatch(n, { media: { op: "set", key: got.key } });
-    } catch (e) {
-      pick.disabled = false;
-      pick.firstChild.textContent = tr("ed.upload");
-      popup(tr("err.title"), e.message);
-    }
+  const remove = el("button", {
+    class: "btn-soft ed-remove", type: "button", text: tr("ed.remove_pic"), onclick: () => save([]),
   });
-  openSheet(tr("ed.media"), [
-    el("p", { class: "muted small", text: tr("ed.media_hint") }),
-    input,
-    pick,
-    v.media
-      ? el("button", { class: "btn-soft ed-remove", type: "button", text: tr("ed.remove_pic"), onclick: () => { closeSheet(); edPatch(n, { media: { op: "remove" } }); } })
-      : null,
-  ]);
+  const done = el("button", {
+    class: "btn-soft ed-remove", type: "button", text: tr("ed.done"), onclick: closeSheet,
+  });
+
+  function save(keys) {
+    edPatch(n, { media: keys.length ? { op: "set", keys } : { op: "remove" } });
+    render();
+  }
+
+  function render() {
+    const { photos, media, words } = edScene(n);
+    remove.hidden = !media || !!photos.length;
+    done.hidden = !photos.length;
+    pick.hidden = photos.length >= limit || !words.length;
+    hint.textContent = tr("ed.media_hint", { n: limit }) + (remove.hidden ? "" : " " + tr("ed.replace_pic"));
+    list.replaceChildren(...photos.map((key, i) => {
+      const number = { n: i + 1 };
+      const thumb = el("span", { class: "clip__thumb" }, [icon("film", 20)]);
+      // Только для уже собранной версии: новые миниатюры приходят с загрузкой.
+      if (!thumbs.has(key)) {
+        thumbs.set(key, api(`/api/edit-media?key=${encodeURIComponent(key)}`)
+          .then((res) => res.thumb).catch(() => { thumbs.delete(key); }));
+      }
+      thumbs.get(key).then((url) => {
+        if (!url) return;
+        thumb.style.backgroundImage = `url(${url})`;
+        thumb.classList.add("has-image");
+      });
+      function move(delta) {
+        const keys = photos.slice();
+        [keys[i], keys[i + delta]] = [keys[i + delta], keys[i]];
+        save(keys);
+      }
+      return el("div", { class: "clip" }, [
+        thumb,
+        el("span", { class: "clip__text" }, [el("b", { text: tr("ed.photo", number) })]),
+        el("button", {
+          class: "clip__remove", type: "button", "aria-label": tr("ed.earlier", number),
+          disabled: i === 0, onclick: () => move(-1),
+        }, [icon("arrow", 18, "ed-earlier")]),
+        el("button", {
+          class: "clip__remove", type: "button", "aria-label": tr("ed.later", number),
+          disabled: i === photos.length - 1, onclick: () => move(1),
+        }, [icon("arrow", 18, "ed-later")]),
+        el("button", {
+          class: "clip__remove", type: "button", "aria-label": tr("ed.remove_photo", number),
+          onclick: () => save(photos.filter((_, j) => i !== j)),
+        }, [icon("close", 18)]),
+      ]);
+    }));
+  }
+
+  input.addEventListener("change", async () => {
+    const files = Array.from(input.files || []);
+    input.value = "";
+    if (!files.length || pick.disabled) return;
+    const keys = edScene(n).photos.slice();
+    if (keys.length + files.length > limit) {
+      popup(tr("err.title"), tr("ed.photo_limit", { n: limit }));
+      return;
+    }
+    pick.disabled = remove.disabled = done.disabled = true;
+    list.inert = true;
+    const failed = [];
+    let error = "";
+    // По одному: сохраняем порядок выбора и не декодируем сразу несколько
+    // больших фото на телефоне. Вся пачка отменяется одним нажатием.
+    for (const [i, file] of files.entries()) {
+      pick.firstChild.textContent = tr("ed.upload_progress", { n: i + 1, m: files.length });
+      try {
+        const got = await uploadPicture(file);
+        keys.push(got.key);
+        thumbs.set(got.key, Promise.resolve(got.thumb));
+      } catch (e) {
+        failed.push(file.name);
+        error = e.message;
+      }
+      // Лист закрыли или открыли другой ролик, пока шёл запрос.
+      if (!input.isConnected || data !== editor.data) return;
+    }
+    pick.disabled = remove.disabled = done.disabled = false;
+    list.inert = false;
+    pick.firstChild.textContent = tr("ed.upload");
+    if (failed.length < files.length) save(keys);
+    if (failed.length) popup(tr("err.title"), tr("ed.upload_error", { files: failed.join(", "), error }));
+  });
+  render();
+  openSheet(tr("ed.media"), [hint, list, input, pick, remove, done]);
 }
 
 function edMusicSettings(d) {

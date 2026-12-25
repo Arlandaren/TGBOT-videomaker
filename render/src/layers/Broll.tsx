@@ -178,9 +178,12 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
   const { fps, width, height } = useVideoConfig();
   if (!item.asset) return null;
 
-  const startFrame = Math.round(item.start * fps);
-  const endFrame = Math.round(item.end * fps);
-  if (frame < startFrame || frame > endFrame) return null;
+  // На стыке виден только следующий снимок. Вход и уход играют один раз
+  // на всю серию, иначе короткие снимки не успевали бы проявиться.
+  if (frame < Math.round(item.start * fps) || frame >= Math.round(item.end * fps)) return null;
+  const startFrame = Math.round((item.series?.[0] ?? item.start) * fps);
+  const endFrame = Math.round((item.series?.[1] ?? item.end) * fps);
+  const edge = item.series ? Math.max(1, Math.round((endFrame - startFrame) / 10)) : Infinity;
 
   const framesIn = frame - startFrame;
   // План без прямоугольника (собран до Ф4) — вставка полноэкранная: это
@@ -193,9 +196,9 @@ const Item: React.FC<{ item: PlanBroll; preset: Preset; backdrop: boolean }> = (
   // Вырезка без фона: предмет без рамки (см. `CUTOUT_*`).
   const cutout = isCard && item.glass === true;
   const veil = fadeFrames(CUTOUT_BACKDROP_MS, fps);
-  const fade = cutout ? veil : animFrames(FADE_MS, fps);
+  const fade = cutout ? veil : Math.min(edge, animFrames(FADE_MS, fps));
   const a = preset.animation;
-  const enterFrames = animFrames(animNum(a, "broll_in_ms", ENTER_MS), fps);
+  const enterFrames = Math.min(edge, animFrames(animNum(a, "broll_in_ms", ENTER_MS), fps));
   const appear = interpolate(framesIn, [0, enterFrames], [0, 1], { ...clamp, easing: SOFT });
   // Геометрия карточки в углу: тот же вход, но тормозящий к концу. Пружина
   // здесь стояла раньше и проскакивала цель на 4-7 %, то есть картинка
@@ -503,7 +506,7 @@ const LightLeak: React.FC<{ item: PlanBroll; preset: Preset; seed: number }> = (
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const leakMs = animNum(preset.animation, "leak_ms", 0);
-  if (!item.asset || leakMs <= 0) return null;
+  if (!item.asset || leakMs <= 0 || (item.series && item.start !== item.series[0])) return null;
   const span = animFrames(leakMs, fps);
 
   const rest = item.rect;

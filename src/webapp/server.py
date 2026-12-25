@@ -16,10 +16,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import gzip
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
@@ -1830,7 +1832,7 @@ async def edit_music_saved_preview(request: web.Request) -> web.StreamResponse:
 
 async def job_scenes(request: web.Request) -> web.Response:
     """Сцены ролика для редактора: текст, слова, место и размер текста, картинка."""
-    from src.core.edit import MAX_SCENE_TEXT, MAX_TITLE, layouts_of, music_of, scenes_of
+    from src.core.edit import MAX_SCENE_PHOTOS, MAX_SCENE_TEXT, MAX_TITLE, layouts_of, music_of, scenes_of
 
     cfg = request.app[CFG_KEY]
     got = await _edit_context(request)
@@ -1877,9 +1879,39 @@ async def job_scenes(request: web.Request) -> web.Response:
             "title": edl.title,
             # Сколько спишется за сборку версии; владельцу и в бесплатном режиме — ноль.
             "cost": cfg.tokens_per_edit if cfg.charges(is_admin=user.is_admin) else 0,
-            "limits": {"text": MAX_SCENE_TEXT, "title": MAX_TITLE},
+            "limits": {"text": MAX_SCENE_TEXT, "title": MAX_TITLE, "photos": MAX_SCENE_PHOTOS},
         }
     )
+
+
+def _photo_thumb(path: Path) -> str:
+    """Маленькое превью для списка фото, без повторной загрузки оригинала на телефон."""
+    from PIL import Image
+
+    with Image.open(path) as img:
+        img.draft("RGB", (128, 128))
+        img.thumbnail((128, 128))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=80)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+async def edit_media_preview(request: web.Request) -> web.Response:
+    """Превью при повторном открытии собранной версии. Только свои фото."""
+    key = request.query.get("key")
+    if not key or not _own_media_key(request[USER_KEY].id, key):
+        raise web.HTTPNotFound()
+    folder = Path(request.app[CFG_KEY].work_dir) / "edit-media-in"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{uuid.uuid4().hex}.jpg"
+    try:
+        await storage.download(key, path)
+        thumb = await asyncio.to_thread(_photo_thumb, path)
+    except (OSError, ValueError):
+        raise web.HTTPNotFound() from None
+    finally:
+        path.unlink(missing_ok=True)
+    return web.json_response({"thumb": thumb})
 
 
 async def edit_media(request: web.Request) -> web.Response:
@@ -1908,11 +1940,12 @@ async def edit_media(request: web.Request) -> web.Response:
             return await _fail(request, 415, "api.media_bad")
         day = datetime.now(timezone.utc).strftime("%Y/%m/%d")
         key = f"{EDIT_MEDIA_PREFIX}/{day}/{user.id}/{name}.jpg"
+        thumb = await asyncio.to_thread(_photo_thumb, out)
         await storage.upload(out, key, content_type="image/jpeg")
     finally:
         raw.unlink(missing_ok=True)
         out.unlink(missing_ok=True)
-    return web.json_response({"key": key, "aspect": round(aspect, 4)})
+    return web.json_response({"key": key, "aspect": round(aspect, 4), "thumb": thumb})
 
 
 async def job_edit(request: web.Request) -> web.Response:
@@ -1990,9 +2023,9 @@ async def job_edit(request: web.Request) -> web.Response:
         log.warning("редактор: правки ролика %s отклонены (%s): %s", job.id, e.code, e)
         return await _fail(request, 400, f"api.{e.code}")
     # Картинки: либо те, что уже были в листе, либо загруженные этим человеком.
-    known = {b.asset_key for b in edl.broll if b.asset_key}
+    known = {key for b in edl.broll for key in b.photo_keys}
     for item in new.broll:
-        if item.asset_key and item.asset_key not in known and not _own_media_key(user.id, item.asset_key):
+        if any(key not in known and not _own_media_key(user.id, key) for key in item.photo_keys):
             return await _fail(request, 400, "api.edit_bad")
 
     # Цветокоррекция включается и выключается и после сборки (Кирилл 11.12.2026).
@@ -2714,6 +2747,7 @@ def create_app(bot: Bot, cfg: Settings) -> web.Application:
     app.router.add_post("/api/jobs/{job_id}/music-upload", edit_music_upload)
     app.router.add_post("/api/wish", read_wish)
     app.router.add_post("/api/edit-media", edit_media)
+    app.router.add_get("/api/edit-media", edit_media_preview)
     app.router.add_post("/api/covers", cover_create)
     app.router.add_get("/cover/{job_id}.jpg", cover_image)
     app.router.add_post("/api/invoice", invoice)

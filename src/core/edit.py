@@ -68,6 +68,7 @@ from src.core.edl import (
     CaptionWord,
     Cut,
     Music,
+    ScenePhoto,
     Timeline,
     Word,
     list_runs,
@@ -79,6 +80,8 @@ SIZES = ("s", "m", "l")
 # стоит от случайно вставленного абзаца, а не от длинной фразы.
 MAX_SCENE_TEXT = 160
 MAX_TITLE = 80
+# Карточка длится всего 1.5–2.5 с, серия делит это время между снимками.
+MAX_SCENE_PHOTOS = 6
 # Пауза после вырезанного слова уходит вместе с ним, если она короче этого:
 # иначе на месте слова остаётся двойная тишина — до него и после.
 SWALLOW_GAP = 0.5
@@ -201,6 +204,7 @@ def scenes_of(edl: EDL, *, apply_cuts: bool) -> list[dict[str, Any]]:
                 "movable": _movable(block),
                 # Текста этой сцены в кадре нет: карточка показывает речь.
                 "hidden": hidden,
+                "photo_keys": media.photo_keys if media else [],
                 "media": (
                     {
                         # Слово, на котором картинка появляется, — подпись «На картинке».
@@ -445,7 +449,8 @@ def _apply_edits(
     `drop_layouts` — номера сцен `edl.visuals.scenes` (`layouts_of`), `music` —
     `quiet` | `loud` | `off` | `on`; `trim` — `[[с, по], ...]`
     в секундах ролика, каким его видит человек (таймлайн результата); `media` — `{"op": "remove"}` или
-    `{"op": "set", "key": "<ключ файла>"}`. `show` понимает только скрытая
+    `{"op": "set", "keys": [...]}` (для старых клиентов — один `key`).
+    `show` понимает только скрытая
     сцена (`w<слово>`): её текст встаёт в кадр блоком — как звучит или каким
     его написали в `text`.
 
@@ -561,20 +566,24 @@ def _apply_edits(
                 raise EditError("edit_bad", f"сцена {bi}: картинка")
             new.broll = [b for b in new.broll if b.word_idx not in ids]
             if media["op"] == "set":
-                key = media.get("key")
-                first = next((cw for cw in live if cw.word_idx not in dropped), None)
-                if not isinstance(key, str) or not key or first is None:
+                keys = media.get("keys", [media.get("key")])
+                if (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_SCENE_PHOTOS
+                        or not all(isinstance(k, str) and k.strip() for k in keys)
+                        or ("key" in media and "keys" in media)):
+                    raise EditError("edit_bad", f"сцена {bi}: неверный список фото")
+                words = [by_idx[cw.word_idx] for cw in live if cw.word_idx not in trimmed]
+                if not words:
                     raise EditError("edit_bad", f"сцена {bi}: картинке не к чему привязаться")
-                words = [by_idx[cw.word_idx] for cw in live if cw.word_idx not in dropped]
                 spoken = words[-1].end - words[0].start
                 custom.append(
                     Broll(
-                        word_idx=first.word_idx,
+                        word_idx=words[0].idx,
                         duration=round(min(MEDIA_MAX, max(MEDIA_MIN, spoken)), 2),
                         query="photo",
                         anim=BrollAnim.POP_IN,
                         anchor="card",
-                        asset_key=key,
+                        asset_key=keys[0],
+                        extra_photos=[ScenePhoto(asset_key=key) for key in keys[1:]],
                     )
                 )
 

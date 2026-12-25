@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 from src.core.camera import filmed_plan
 from src.core.config import Settings
-from src.core.edl import EDL
+from src.core.edl import EDL, ScenePhoto
 from src.core.options import JobOptions, apply_accent, apply_font, apply_grade, job_settings
 from src.core.preset import load_preset
 from src.core.track import load_track
@@ -78,17 +78,22 @@ async def stage_pictures(edl: EDL, work: Path, download: Callable[[str, Path], A
     kept = []
     for n, item in enumerate(edl.broll):
         if item.asset_key:
-            raw = work / f"picture-{n}.src"
-            out = work / f"picture-{n}.jpg"
-            try:
-                await download(item.asset_key, raw)
-                item.asset_aspect = round(await asyncio.to_thread(_normalise_picture, raw, out), 4)
-                item.asset = str(out)
-            except Exception as e:  # noqa: BLE001 — без картинки ролик всё равно едет
-                log.warning("своя картинка %s не доехала: %s", item.asset_key, e)
+            photos = []
+            for i, key in enumerate(item.photo_keys):
+                raw = work / f"picture-{n}-{i}.src"
+                out = work / f"picture-{n}-{i}.jpg"
+                try:
+                    await download(key, raw)
+                    aspect = await asyncio.to_thread(_normalise_picture, raw, out)
+                    photos.append(ScenePhoto(asset_key=key, asset=str(out), asset_aspect=round(aspect, 4)))
+                except Exception as e:  # noqa: BLE001 — остальные фото серии остаются
+                    log.warning("своя картинка %s не доехала: %s", key, e)
+                finally:
+                    raw.unlink(missing_ok=True)
+            if not photos:
                 continue
-            finally:
-                raw.unlink(missing_ok=True)
+            first, *item.extra_photos = photos
+            item.asset_key, item.asset, item.asset_aspect = first.asset_key, first.asset, first.asset_aspect
         elif not item.asset or not Path(item.asset).is_file():
             log.info("вставка %r выпала: файла в кеше уже нет", item.query)
             continue

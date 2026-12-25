@@ -511,7 +511,14 @@ def card_backdrops(plan: RenderPlan) -> list[CardBackdrop]:
         if size[0] >= w - 1 and size[1] >= h - 1:
             continue
         first, last = _js_round(item.start * fps), _js_round(item.end * fps)
-        if getattr(item, "glass", False):  # `cutout` из `Broll.tsx`
+        if item.series:
+            # Одна подложка на серию, без мигания на стыках (см. Broll.tsx).
+            if item.start != item.series[0]:
+                continue
+            last = _js_round(item.series[1] * fps)
+            edge = max(1, _js_round((last - first) / 10))
+            out.append(CardBackdrop(first, last, min(edge, enter), min(edge, fade)))
+        elif getattr(item, "glass", False):  # `cutout` из `Broll.tsx`
             out.append(CardBackdrop(first, last, veil, veil))
         else:
             out.append(CardBackdrop(first, last, enter, fade))

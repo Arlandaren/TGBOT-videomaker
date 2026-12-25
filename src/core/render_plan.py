@@ -235,6 +235,9 @@ class PlanBroll:
     # рисуется БЕЗ рамки поверх размытого кадра, как в образцах конкурента
     # (08.12.2026); до того, с 04.12, — в стеклянной рамке, отсюда имя поля.
     glass: bool = False
+    # У фото серии start/end отведены одному снимку, а вход, уход и подложка
+    # общие на всю вставку. Обычные картинки этого поля не требуют.
+    series: tuple[float, float] | None = None
 
 
 # Блок, который живёт вместе с вырезкой: центр блока на этой доле высоты кадра,
@@ -333,6 +336,7 @@ class RenderPlan:
                     kb_dir=int(x.get("kb_dir", 1) or 1),
                     aspect=(float(x["aspect"]) if x.get("aspect") else None),
                     glass=bool(x.get("glass", False)),
+                    series=tuple(x["series"]) if x.get("series") else None,
                 )
                 for x in data.get("broll", [])
             ],
@@ -381,6 +385,7 @@ class RenderPlan:
                     "kb_dir": x.kb_dir,
                     "aspect": (round(x.aspect, 4) if x.aspect else None),
                     "glass": x.glass,
+                    **({"series": list(x.series)} if x.series else {}),
                 }
                 for x in self.broll
             ],
@@ -1751,34 +1756,33 @@ def build_plan(
         anim = b.anim.value if hasattr(b.anim, "value") else str(b.anim)
         # Картинка входит РАНЬШЕ слова и стоит, пока оно звучит (`broll_window`).
         start, end = (round(t, 3) for t in broll_window(window, b.duration, duration))
-        cutout = has_alpha(getattr(b, "asset", None))
-        broll.append(
-            PlanBroll(
-                start=start,
-                end=end,
-                anim=anim,
-                anchor=b.anchor,
-                asset=b.asset,
-                query=b.query,
-                rect=broll_rect(
-                    resting_anchor(b.anchor, anim),
-                    ps,
-                    frame,
-                    # Пропорция нарисованного ФАЙЛА. Без неё `broll_rect` берёт
-                    # пропорцию по умолчанию, и карточка выходит другой высоты,
-                    # чем содержимое: `object-fit: cover` режет источник (§8.3).
-                    aspect=getattr(b, "asset_aspect", None),
-                    zones=text_zones(start, end),
-                    # Вырезка без фона висит в верхней-средней части кадра, а
-                    # субтитр идёт ПОД ней — как в образцах конкурента. Фото в
-                    # рамке остаётся посередине свободной полосы.
-                    center=CUTOUT_CENTER if cutout and b.anchor == "card" else None,
-                ),
-                kb_dir=1 if getattr(b, "kb_dir", 1) >= 0 else -1,
-                aspect=getattr(b, "asset_aspect", None),
-                glass=cutout,
+        # Сначала ограничиваем окно концом ролика, затем делим его без дыр.
+        # Полоса у серии общая, но каждый снимок сохраняет свои пропорции.
+        photos = [b, *b.extra_photos]
+        zones = text_zones(start, end)
+        edges = [round(start + (end - start) * i / len(photos), 3) for i in range(len(photos) + 1)]
+        for i, photo in enumerate(photos):
+            cutout = has_alpha(photo.asset)
+            broll.append(
+                PlanBroll(
+                    start=edges[i],
+                    end=edges[i + 1],
+                    series=(start, end) if len(photos) > 1 else None,
+                    anim=anim,
+                    anchor=b.anchor,
+                    asset=photo.asset,
+                    query=b.query,
+                    rect=broll_rect(
+                        resting_anchor(b.anchor, anim), ps, frame,
+                        aspect=photo.asset_aspect,
+                        zones=zones,
+                        center=CUTOUT_CENTER if cutout and b.anchor == "card" else None,
+                    ),
+                    kb_dir=1 if getattr(b, "kb_dir", 1) >= 0 else -1,
+                    aspect=photo.asset_aspect,
+                    glass=cutout,
+                )
             )
-        )
 
     def occupied(item_laid: _Laid) -> dict[str, bool]:
         """Какие позиции блока картинка перекрывает за время его жизни.

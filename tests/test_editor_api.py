@@ -51,7 +51,7 @@ def done_job(**extra):
 async def stand(tmp_path, monkeypatch):
     """Клиент и журнал того, что сервер сделал с базой, очередью и чатом."""
     from src.bot.handlers import video
-    from src.db import repo
+    from src.db import audit, repo
     from src.webapp.server import create_app
     from src.worker import tasks
 
@@ -106,6 +106,7 @@ async def stand(tmp_path, monkeypatch):
     async def me():
         return SimpleNamespace(username="bot", first_name="Бот")
 
+    monkeypatch.setattr(audit, "record", nothing)
     monkeypatch.setattr(repo, "upsert_user", upsert)
     monkeypatch.setattr(repo, "get_job", get_job)
     monkeypatch.setattr(repo, "active_jobs_count", active_jobs_count)
@@ -650,3 +651,53 @@ def test_the_strip_grid_keeps_the_sprite_small_and_covers_the_reel():
     step, cols, count = strip_grid(600.0)
     assert count <= STRIP_MAX and step * count >= 600.0 and cols == STRIP_COLS
     assert strip_grid(1.2) == (0.5, 3, 3)
+
+
+async def test_six_photos_upload_preview_and_edit_with_ownership(stand, monkeypatch):
+    import base64
+    import io
+    from pathlib import Path
+    from PIL import Image
+    from src.webapp import server as mod
+
+    client, log = stand
+    stored = {}
+
+    async def upload(path, key, **kw):
+        stored[key] = Path(path).read_bytes()
+        return key
+
+    async def download(key, path):
+        Path(path).write_bytes(stored[key])
+
+    monkeypatch.setattr(mod.storage, "upload", upload)
+    monkeypatch.setattr(mod.storage, "download", download)
+    keys = []
+    for i in range(6):
+        buf = io.BytesIO()
+        Image.new("RGB", (300, 150), (i * 30, 80, 40)).save(buf, "PNG")
+        r = await client.post("/api/edit-media", data=buf.getvalue(), headers=auth())
+        assert r.status == 200
+        body = await r.json()
+        keys.append(body["key"])
+        with Image.open(io.BytesIO(base64.b64decode(body["thumb"].split(",", 1)[1]))) as image:
+            assert max(image.size) == 128
+
+    r = await client.get("/api/edit-media", params={"key": keys[0]}, headers=auth())
+    assert r.status == 200 and (await r.json())["thumb"].startswith("data:image/jpeg;base64,")
+    r = await client.get("/api/edit-media", params={"key": keys[0]}, headers=auth(77))
+    assert r.status == 404
+
+    foreign = "edit-media/2026/11/27/77/" + "a" * 32 + ".jpg"
+    r = await client.post(
+        f"/api/jobs/{JOB_ID}/edit",
+        json={"edits": {"scenes": {"0": {"media": {"op": "set", "keys": keys[:-1] + [foreign]}}}}}, headers=auth(),
+    )
+    assert r.status == 400 and log.created == []
+    r = await client.post(
+        f"/api/jobs/{JOB_ID}/edit",
+        json={"edits": {"scenes": {"0": {"media": {"op": "set", "keys": keys[::-1]}}}}}, headers=auth(),
+    )
+    assert r.status == 200
+    broll = log.created[0]["edl"]["broll"][0]
+    assert [broll["asset_key"], *[p["asset_key"] for p in broll["extra_photos"]]] == keys[::-1]

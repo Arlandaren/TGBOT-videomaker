@@ -136,6 +136,8 @@ export type PlanBlock = {
 export type PlanBroll = {
   start: number;
   end: number;
+  /** Общее окно анимации серии фото, в секундах. */
+  series?: [number, number];
   anim: BrollAnim;
   anchor: Anchor;
   asset: string | null;

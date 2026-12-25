@@ -429,3 +429,13 @@ def test_sample_background() -> None:
     assert bg.std() > 10  # не заливка
     # Нарисованный силуэт — не лицо: детектор его не находит, кадр идёт по центру.
     assert cover._main_face(sample_background(540, 960)) is None
+
+
+@pytest.mark.parametrize("format,size", cover.FORMATS.items())
+def test_create_standalone_graphic_banner(tmp_path, format, size):
+    out = tmp_path / "graphic.jpg"
+    make_cover(None, out, text="НОВЫЙ ВЫПУСК", style="neon", from_video=False, format=format)
+    with Image.open(out) as img:
+        assert img.size == size and img.format == "JPEG"
+        assert np.std(np.asarray(img)) > 10
+    assert not out.with_name(out.name + ".part").exists()

@@ -55,6 +55,7 @@ from src.db import audit, repo
 from src.db.models import Job, JobStatus
 from src.payments import wata as wata_mod
 from src.pipeline.music import Track, load_catalog, music_spec
+from src.pipeline import trial_preview
 from src.storage.s3 import SOURCES, storage
 from src.webapp.auth import AuthError, WebAppUser, validate_init_data
 from src.worker.submission import SubmissionError, VideoSources, enqueue_processing, submit_video
@@ -391,6 +392,7 @@ def _promised_bytes(open_uploads: list[tuple[Path, dict[str, Any]]]) -> int:
 
 def _job_view(
     job: Job, *, live: dict[str, Any] | None, secret: str, lang: str, cfg: Settings, source_gone: bool = False,
+    clean_unlocked: bool = False,
 ) -> dict[str, Any]:
     from src.pipeline.job import STAGE_KEYS_BY_TITLE
 
@@ -446,7 +448,11 @@ def _job_view(
             if job.files_purged_at is None:
                 view["image_url"] = f"/cover/{job.id}.jpg?t={token}"
         else:
-            view["video_url"] = f"/media/{job.id}.mp4?t={token}"
+            view["watermarked"] = not clean_unlocked
+            variant = "clean" if clean_unlocked else "trial"
+            # The server independently enforces entitlement; the variant
+            # merely prevents stale preview-cache URLs after payment.
+            view["video_url"] = f"/media/{job.id}.mp4?t={token}&v={variant}"
         if job.files_purged_at is None:
             view["thumb_url"] = f"/media/{job.id}.jpg?t={token}"
             born = getattr(job, "finished_at", None) or job.created_at
@@ -657,6 +663,7 @@ async def bootstrap(request: web.Request) -> web.Response:
                 "username": user.username,
                 "is_admin": user.is_admin,
                 "balance": user.balance,
+                "clean_export_unlocked": await repo.clean_export_unlocked(user.id),
                 "videos_done": user.videos_done,
                 "preset": user.preset,
                 # Запомненные цвет, шрифт и переключатели эффектов. Приложение
@@ -1450,6 +1457,7 @@ async def jobs_list(request: web.Request) -> web.Response:
     live = await _live_progress(active)
     db_user = await repo.get_user(user.id)
     lang = lang_of(db_user) if db_user else lang_of(user)
+    clean_unlocked = await repo.clean_export_unlocked(user.id)
     # У версий исходник лежит у исходной задачи: удалён он — редактор не открыть.
     by_id = {j.id: j for j in jobs}
     gone: set[Any] = set()
@@ -1461,10 +1469,11 @@ async def jobs_list(request: web.Request) -> web.Response:
         {
             "jobs": [
                 _job_view(j, live=live.get(str(j.id)), secret=cfg.bot_token, lang=lang, cfg=cfg,
-                          source_gone=getattr(j, "root_id", None) in gone)
+                          source_gone=getattr(j, "root_id", None) in gone, clean_unlocked=clean_unlocked)
                 for j in jobs
             ],
             "balance": db_user.balance if db_user else 0,
+            "clean_export_unlocked": clean_unlocked,
         }
     )
 
@@ -1512,7 +1521,7 @@ async def cover_create(request: web.Request) -> web.Response:
     Обложка — задача вида `cover`: своя строка в «Результатах», возврат токенов
     при сбое и доставка в чат идут тем же путём, что у ролика.
     """
-    from src.pipeline.cover import MAX_TEXT, style_keys
+    from src.pipeline.cover import FORMATS, MAX_TEXT, style_keys
 
     cfg = request.app[CFG_KEY]
     bot = request.app[BOT_KEY]
@@ -1524,26 +1533,40 @@ async def cover_create(request: web.Request) -> web.Response:
         body = None
     if not isinstance(body, dict):
         return await _fail(request, 400, "api.cover_bad")
-    try:
-        job = await repo.get_job(str(body.get("job_id") or ""))
-    except ValueError:
-        job = None
-    status = None if job is None else (job.status.value if isinstance(job.status, JobStatus) else str(job.status))
-    if job is None or job.user_id != user.id or getattr(job, "kind", "video") != "video" \
-            or status != JobStatus.DONE.value:
-        return await _fail(request, 404, "api.video_not_found")
-
+    mode = body.get("source", "video")
+    format = body.get("format", "portrait")
+    if mode not in ("video", "photo", "graphic") or not isinstance(format, str) or format not in FORMATS:
+        return await _fail(request, 400, "api.cover_bad")
     style = body.get("style") if body.get("style") in style_keys() else style_keys()[0]
     text = " ".join(str(body.get("text") or "").split())[:MAX_TEXT]
     photo_key = body.get("photo_key") or None
     if photo_key is not None and not _own_media_key(user.id, photo_key):
         return await _fail(request, 400, "api.cover_bad")
-    # Кадр берётся из исходника ролика, а он лежит у исходной задачи.
-    root = getattr(job, "root_id", None) or job.id
-    if photo_key is None:
-        origin = job if root == job.id else await repo.get_job(root)
-        if origin is None or origin.files_purged_at is not None:
-            return await _fail(request, 410, "api.cover_unavailable")
+    # Keep legacy video requests compatible. New standalone orders do not
+    # need a completed reel and do not expose a different user's inputs.
+    job = root = None
+    if mode == "video":
+        try:
+            job = await repo.get_job(str(body.get("job_id") or ""))
+        except ValueError:
+            pass
+        status = None if job is None else (job.status.value if isinstance(job.status, JobStatus) else str(job.status))
+        if job is None or job.user_id != user.id or getattr(job, "kind", "video") != "video" \
+                or status != JobStatus.DONE.value:
+            return await _fail(request, 404, "api.video_not_found")
+        root = getattr(job, "root_id", None) or job.id
+        if photo_key is None:
+            origin = job if root == job.id else await repo.get_job(root)
+            if origin is None or origin.user_id != user.id or origin.files_purged_at is not None:
+                return await _fail(request, 410, "api.cover_unavailable")
+    elif (mode == "photo" and not photo_key) or (mode == "graphic" and (photo_key or not text)):
+        return await _fail(request, 400, "api.cover_bad")
+    spec = {"style": style, "text": text, "photo_key": photo_key}
+    if "source" in body:
+        spec["source"] = mode
+    if "format" in body:
+        spec["format"] = format
+    preset = job.preset if job is not None else cfg.default_preset
     gate = await _new_job_gate(request, user, cfg)
     if gate is not None:
         return gate
@@ -1554,9 +1577,9 @@ async def cover_create(request: web.Request) -> web.Response:
             source_file_id=None,
             source_key=None,
             source_size=None,
-            preset=job.preset,
+            preset=preset,
             chat_id=user.id,
-            options={"cover": {"style": style, "text": text, "photo_key": photo_key}},
+            options={"cover": spec},
             charge=cfg.charges(is_admin=user.is_admin) and cfg.tokens_per_cover > 0,
             cost=cfg.tokens_per_cover,
             queue_limit=cfg.queue_max_size,
@@ -1573,7 +1596,7 @@ async def cover_create(request: web.Request) -> web.Response:
     except SubmissionError:
         return await _fail(request, 500, "api.enqueue_failed")
 
-    await _notify_queued_job(bot, made, user.id, t("cover.accepted", lang), job.preset)
+    await _notify_queued_job(bot, made, user.id, t("cover.accepted", lang), preset)
     latest = await repo.get_job(made.id)
     return web.json_response(
         {"job": _job_view(latest or made, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg)}
@@ -1599,7 +1622,10 @@ async def cover_image(request: web.Request) -> web.StreamResponse:
         part = cache.with_suffix(".part")
         await storage.download(job.result_key, part)
         part.replace(cache)
-    return web.FileResponse(cache, headers={"Cache-Control": "private, max-age=3600"})
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if request.query.get("dl") == "1":
+        headers["Content-Disposition"] = f'attachment; filename="ClipLy-{str(job.id)[:8]}.jpg"'
+    return web.FileResponse(cache, headers=headers)
 
 
 async def _new_job_gate(request: web.Request, user: Any, cfg: Settings) -> web.Response | None:
@@ -1859,7 +1885,8 @@ async def job_scenes(request: web.Request) -> web.Response:
         }
     return web.json_response(
         {
-            "job": _job_view(job, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg),
+            "job": _job_view(job, live=None, secret=cfg.bot_token, lang=lang, cfg=cfg,
+                             clean_unlocked=await repo.clean_export_unlocked(user.id)),
             "scenes": scenes_of(edl, apply_cuts=options.cut),
             # Смены раскладки кадра (смена фона, доска, телефон) — их можно убрать.
             "layouts": layouts_of(edl, apply_cuts=options.cut),
@@ -2443,19 +2470,37 @@ async def media(request: web.Request) -> web.StreamResponse:
         job = await repo.get_job(job_id)
     except ValueError:
         job = None
-    if job is None or not job.result_key:
+    if (job is None or not job.result_key or job.files_purged_at is not None
+            or getattr(job, "kind", "video") == "cover"):
         return _json_error(404, t("api.video_not_found", _browser_lang(request)))
-    cache = Path(cfg.work_dir) / "media-cache" / f"{job.id}.mp4"
-    if not cache.exists():
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        part = cache.with_suffix(".part")
-        await storage.download(job.result_key, part)
-        part.replace(cache)
-    headers = {"Cache-Control": "private, max-age=3600"}
+    # Media URLs are signed bearer links. Even a forged variant=clean or old
+    # signed URL must not expose the original until the owner's paid entitlement.
+    clean = await repo.clean_export_unlocked(job.user_id) and request.query.get("v") != "trial"
+    if not clean:
+        try:
+            cache = await trial_preview.ensure_preview(job.result_key, cfg)
+        except Exception as exc:
+            log.warning("trial preview could not be generated for job %s: %s", job.id, type(exc).__name__)
+            await audit.record(user_id=job.user_id, source="webapp", action="trial_preview_failed",
+                               outcome="failed", reference_id=job.id,
+                               error_code="render_disk_full" if isinstance(exc, OSError) and exc.errno == 28 else "trial_preview_failed")
+            return _json_error(503, t("api.trial_unavailable", _browser_lang(request)))
+    else:
+        cache = Path(cfg.work_dir) / "media-cache" / f"{job.id}.mp4"
+        if not cache.exists():
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            part = cache.with_suffix(f".{uuid.uuid4().hex}.part")
+            try:
+                await storage.download(job.result_key, part)
+                part.replace(cache)
+            finally:
+                part.unlink(missing_ok=True)
+    headers = {"Cache-Control": "private, no-store"}
     if request.query.get("dl"):
         # «Скачать файл»: мастер в полном качестве, мимо сжатия Telegram
         # (Кирилл 13.12.2026). Тот же файл, только браузер сохраняет, а не играет.
-        headers["Content-Disposition"] = f'attachment; filename="ClipLy-{str(job.id)[:8]}.mp4"'
+        suffix = "" if clean else "-trial"
+        headers["Content-Disposition"] = f'attachment; filename="ClipLy-{str(job.id)[:8]}{suffix}.mp4"'
     return web.FileResponse(cache, headers=headers)
 
 

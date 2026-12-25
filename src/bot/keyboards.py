@@ -47,7 +47,7 @@ def presets_keyboard(current: str, lang: str | None = None) -> InlineKeyboardMar
     return kb.as_markup()
 
 
-def result_keyboard(job_id: str, current: str, lang: str | None = None) -> InlineKeyboardMarkup | None:
+def result_keyboard(job_id: str, current: str, lang: str | None = None, *, trial: bool = False) -> InlineKeyboardMarkup | None:
     """Под готовым роликом — одна кнопка «Редактировать»: открывает его в
     редакторе сцен приложения. Там же, в «Общих», меняется стиль.
 
@@ -59,7 +59,12 @@ def result_keyboard(job_id: str, current: str, lang: str | None = None) -> Inlin
     if not _webapp_url:
         return None
     kb = InlineKeyboardBuilder()
+    if trial:
+        kb.button(text=t("btn.unlock_original", lang),
+                  web_app=WebAppInfo(url=f"{_webapp_url}/?screen=videos&unlock_job={job_id}"),
+                  style="success")
     kb.button(text=t("btn.edit", lang), web_app=WebAppInfo(url=f"{_webapp_url}/?screen=editor&job={job_id}"))
+    kb.adjust(1)
     return kb.as_markup()
 
 

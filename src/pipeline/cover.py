@@ -57,6 +57,7 @@ FONTS_DIR = REPO_ROOT / "assets" / "fonts"
 YUNET_MODEL = REPO_ROOT / "assets" / "models" / "face_detection_yunet_2023mar.onnx"
 
 MAX_TEXT = 80
+FORMATS = {"portrait": (1080, 1920), "square": (1080, 1080), "landscape": (1280, 720)}
 
 # Кадры для оценки: длинная сторона не больше этого. Детектору и резкости хватает,
 # а 24 кадра 4K в памяти были бы под гигабайт.
@@ -1453,11 +1454,23 @@ def compose(
     return Image.composite(captioned, base, guard)
 
 
-def make_cover(src: Path, out: Path, *, text: str, style: str, from_video: bool) -> None:
+def make_cover(src: Path | None, out: Path, *, text: str, style: str, from_video: bool,
+               format: str = "portrait") -> None:
     """Собрать обложку из видео или фото и записать JPEG 1080×1920 в `out`."""
-    src, out = Path(src), Path(out)
-    image = pick_frame(src) if from_video else read_image(src)
-    cover = compose(image, text, style)
+    out = Path(out)
+    width, height = FORMATS[format]
+    if src is None:
+        # Original abstract studio graphic, not an image of a fictitious person.
+        ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+        u, v = xs / width, ys / height
+        glow = np.exp(-((u - .72)**2 + (v - .20)**2) * 5)
+        rim = np.exp(-((u + .10)**2 + (v - .42)**2) * 9)
+        rgb = (np.array([18, 23, 43], dtype=np.float32) + glow[..., None] *
+               np.array([107, 65, 194]) + rim[..., None] * np.array([34, 115, 135]))
+        image = np.ascontiguousarray(rgb.clip(0, 255).astype(np.uint8)[:, :, ::-1])
+    else:
+        image = pick_frame(Path(src)) if from_video else read_image(Path(src))
+    cover = compose(image, text, style, width=width, height=height)
     buf = io.BytesIO()
     cover.save(buf, "JPEG", quality=90, optimize=True)
     out.parent.mkdir(parents=True, exist_ok=True)

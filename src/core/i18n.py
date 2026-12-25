@@ -636,6 +636,11 @@ TEXTS: dict[str, dict[str, str]] = {
     "pay.invoice_label": {"ru": "{tokens}", "en": "{tokens}"},
 
     # ------------------------------------------------------------ приложение (ответы API)
+    "btn.unlock_original": {"ru": "Открыть видео без водяного знака", "en": "Unlock clean video"},
+    "video.trial_caption": {"ru": "Это пробная версия с водяным знаком ClipLy. После любого первого пополнения скачайте этот же ролик в полном качестве и без водяного знака — без повторного монтажа.",
+                            "en": "This is a watermarked ClipLy trial. Any first top-up unlocks this same video in full quality, without re-editing."},
+    "api.trial_unavailable": {"ru": "Пробная версия пока недоступна. Попробуйте открыть ролик ещё раз.",
+                              "en": "The trial preview is not available yet. Please open the video again."},
     "api.empty_file": {"ru": "Пустой файл.", "en": "The file is empty."},
     "api.too_big": {"ru": "Файл больше {mb} МБ.", "en": "The file is larger than {mb} MB."},
     "api.upload_not_found": {"ru": "Загрузка не найдена. Начните заново.", "en": "Upload not found. Please start again."},

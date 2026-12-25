@@ -75,3 +75,21 @@ async def test_an_unknown_user_is_not_created_by_a_save(db):
     assert await repo.get_user(999999) is None
     async with repo.session() as s:
         assert (await s.execute(text("select count(*) from users"))).scalar_one() == 0
+
+
+
+async def test_menu_refresh_includes_auto_english_and_respects_explicit_language(db):
+    from src.core.i18n import lang_of
+
+    for uid, code in [(101, "en-US"), (102, "ru"), (103, None), (104, "ru"), (105, "en-US")]:
+        await repo.upsert_user(uid, language_code=code)
+    await repo.set_user_lang(104, "en")
+    await repo.set_user_lang(105, "ru")
+    assert dict(await repo.user_ids_with_menu_lang()) == {101: "en", 104: "en", 105: "ru"}
+
+    # The user's manual preference survives the next Telegram update.
+    manual = await repo.upsert_user(104, language_code="ru")
+    assert lang_of(manual) == "en" and manual.lang == "en"
+    # In auto mode the effective language changes along with Telegram.
+    auto = await repo.upsert_user(101, language_code="ru")
+    assert lang_of(auto) == "ru" and auto.lang is None

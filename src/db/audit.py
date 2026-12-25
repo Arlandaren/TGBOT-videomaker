@@ -39,7 +39,7 @@ ACTIONS = {
     "music_upload", "wish", "edit_media", "cover", "settings", "partner",
     "payment_history", "wata_order", "wata_status", "wata_decline", "job_created", "source_stored",
     "job_running", "job_done", "job_failed", "job_cancelled", "job_delivered",
-    "job_refund", "rerender", "rerender_running", "rerender_done", "rerender_failed",
+    "job_refund", "trial_preview_failed", "rerender", "rerender_running", "rerender_done", "rerender_failed",
 }
 
 

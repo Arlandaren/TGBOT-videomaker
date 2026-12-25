@@ -1808,3 +1808,24 @@ html.is-design .design { padding-bottom: calc(12px + var(--safe-bottom)); }
   .snow i { animation: none; top: var(--p); }
   .garland i { animation: none; }
 }
+
+
+/* Trial conversion: one compact native-style sheet, real preview and a clear free alternative. */
+.trial-offer { display: grid; gap: 14px; padding: 2px 0 6px; }
+.trial-offer__hero { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 14px; padding: 14px; border-radius: 18px; background: var(--card-2); border: 1px solid var(--line); }
+.trial-offer__hero-text { min-width: 0; }
+.trial-offer__hero-text h2 { margin-top: 10px; font-family: var(--display); font-size: clamp(19px, 5vw, 24px); line-height: 1.19; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.trial-offer__thumb, .trial-offer__fallback { width: 86px; height: 116px; object-fit: cover; border-radius: 13px; background: var(--stage); }
+.trial-offer__fallback { display: grid; place-items: center; color: var(--ok); }
+.trial-offer__badge { display: inline-flex; align-items: center; gap: 5px; color: var(--ok); border-radius: 100px; background: var(--green-glow); padding: 5px 8px; font-size: 11px; font-weight: 700; }
+.trial-offer > p.muted { font-size: 14px; line-height: 1.5; }
+.trial-offer__benefits { padding: 12px 14px; border: 1px solid var(--line); border-radius: 15px; display: grid; gap: 11px; }
+.trial-offer__benefits > div { display: flex; align-items: center; gap: 9px; font-size: 14px; }
+.trial-offer__benefits svg { color: var(--ok); }
+.trial-offer__cta, .trial-offer__secondary { width: 100%; }
+.trial-offer__secondary { padding: 11px; text-align: center; }
+.trial-offer__hint { text-align: center; }
+.trial-inline,.trial-tariff-hint { color: var(--text); background: var(--green-glow); border-radius: 12px; padding: 11px 13px; font-size: 13px; line-height: 1.4; }
+.trial-inline { margin: 0 0 10px; }
+.trial-tariff-hint { margin-bottom: 13px; }
+@media (max-width: 350px) { .trial-offer__hero { grid-template-columns: 65px 1fr; gap: 10px; padding: 10px; }.trial-offer__thumb,.trial-offer__fallback { width: 65px; height: 94px; } }

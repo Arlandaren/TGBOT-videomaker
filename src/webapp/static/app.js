@@ -156,10 +156,23 @@ const I18N = {
     "ed.hint": "Правок: {n}. Нажмите «Собрать», чтобы получить новую версию ролика с этими правками.",
     "ed.global": "общие настройки для всего ролика",
     "jobs.edit": "Редактировать", "jobs.version": "{t} · версия {n}",
-    "jobs.download": "Скачайть файл(полное качество, без сжатия)",
-    "studio.more": "Ещё в студии", "cover.title": "Обложка", "cover.sub": "Для Reels из ролика", "cover.reel": "Ролик",
+    "jobs.download": "Скачать оригинал (полное качество)", "jobs.download_cover": "Скачать изображение",
+    "trial.ready": "Твой первый ролик готов!",
+    "trial.badge": "Пробная версия",
+    "trial.title": "Забери видео без водяного знака",
+    "trial.subtitle": "Ролик уже смонтирован. Пополни баланс на любую доступную сумму, и оригинал сразу станет доступен.",
+    "trial.benefit_quality": "Полное качество исходного результата",
+    "trial.benefit_clean": "Никакого водяного знака",
+    "trial.benefit_keep": "Токены остаются на следующие ролики",
+    "trial.price": "Пакеты от {price}",
+    "trial.unlock": "Открыть чистый ролик",
+    "trial.free_download": "Скачать пробную версию",
+    "trial.free_hint": "Можно скачать сейчас с водяным знаком",
+    "trial.unlocked": "Оригинал разблокирован!",
+    "trial.pay_hint": "Первое пополнение открывает все твои оригиналы без повторного монтажа.",
+    "studio.more": "Ещё в студии", "cover.title": "Баннеры и обложки", "cover.sub": "Для Reels, YouTube и соцсетей", "cover.reel": "Ролик",
     "cover.random": "Случайные", "cover.all": "Все стили", "cover.less": "Свернуть", "cover.caption": "Надпись",
-    "cover.who": "Кто на обложке", "cover.from_video": "Из ролика", "cover.from_photo": "Своё фото",
+    "cover.format": "Формат", "cover.who": "Источник изображения", "cover.graphic": "Графика", "cover.graphic_hint": "Создадим абстрактный фон с надписью — не нужно загружать фото.", "cover.need_text": "Введите надпись для баннера", "cover.from_video": "Из ролика", "cover.from_photo": "Своё фото",
     "cover.video_hint": "Возьмём кадр, где вас хорошо видно анфас.",
     "cover.photo_hint": "Загрузите фото, где вас хорошо видно. Надпись появится под лицом.",
     "cover.photo_pick": "Выбрать фото", "cover.photo_done": "Фото загружено · заменить",
@@ -370,10 +383,23 @@ const I18N = {
     "ed.hint": "Edits: {n}. Tap “Build” to get a new version of the reel with your edits.",
     "ed.global": "general settings apply to the whole reel",
     "jobs.edit": "Edit", "jobs.version": "{t} · version {n}",
-    "jobs.download": "Download file (full quality, no compression)",
-    "studio.more": "More in the studio", "cover.title": "Cover", "cover.sub": "For Reels, from your reel", "cover.reel": "Reel",
+    "jobs.download": "Download original (full quality)", "jobs.download_cover": "Download image",
+    "trial.ready": "Your first reel is ready!",
+    "trial.badge": "Trial preview",
+    "trial.title": "Get your video without the watermark",
+    "trial.subtitle": "Your video is already edited. Make any available first top-up to unlock the original instantly.",
+    "trial.benefit_quality": "Full-quality original export",
+    "trial.benefit_clean": "No watermark",
+    "trial.benefit_keep": "Keep your tokens for future reels",
+    "trial.price": "Packages from {price}",
+    "trial.unlock": "Unlock clean video",
+    "trial.free_download": "Download trial preview",
+    "trial.free_hint": "You can download a watermarked preview now",
+    "trial.unlocked": "Original unlocked!",
+    "trial.pay_hint": "Your first top-up unlocks all your original videos, without re-editing.",
+    "studio.more": "More in the studio", "cover.title": "Banners & covers", "cover.sub": "For Reels, YouTube and social media", "cover.reel": "Reel",
     "cover.random": "Shuffle", "cover.all": "All styles", "cover.less": "Show fewer", "cover.caption": "Caption",
-    "cover.who": "Who's on the cover", "cover.from_video": "From the reel", "cover.from_photo": "My photo",
+    "cover.format": "Format", "cover.who": "Image source", "cover.graphic": "Graphic", "cover.graphic_hint": "Create an abstract backdrop with a caption — no photo required.", "cover.need_text": "Enter a banner caption", "cover.from_video": "From the reel", "cover.from_photo": "My photo",
     "cover.video_hint": "We'll take a frame where your face is clearly visible.",
     "cover.photo_hint": "Upload a photo where you're clearly visible. The caption will appear below your face.",
     "cover.photo_pick": "Choose a photo", "cover.photo_done": "Photo uploaded · replace",
@@ -497,6 +523,8 @@ const state = {
   payMethod: null,
   refDays: 30,
   refs: null,
+  trialTarget: null,
+  trialPrompted: false,
 };
 
 // ------------------------------------------------------------------ сеть
@@ -2429,7 +2457,10 @@ function jobSub(j) {
   const parts = [fmtClock(j.created_at)];
   if (j.status !== "done") parts.push(tr(`status.${j.status}`));
   else if (j.purged) parts.push(tr("jobs.purged_short"));
-  else if (j.expires_at) parts.push(tr("jobs.keep", { d: fmtDate(j.expires_at) }));
+  else {
+    if (j.watermarked) parts.push(tr("trial.badge"));
+    if (j.expires_at) parts.push(tr("jobs.keep", { d: fmtDate(j.expires_at) }));
+  }
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -2484,9 +2515,12 @@ async function sendToChat(j, btn) {
 // клиенты Telegram показывают своё окно загрузки (`downloadFile`, Bot API 8.0),
 // старые открывают ссылку в браузере.
 function downloadJob(j) {
+  j = state.jobs.find((item) => item.id === j.id) || j;
   haptic();
-  const url = new URL(`${j.video_url}&dl=1`, location.href).href;
-  const name = `ClipLy-${String(j.id).slice(0, 8)}.mp4`;
+  const mediaUrl = isCover(j) ? j.image_url : j.video_url;
+  if (!mediaUrl) return;
+  const url = new URL(`${mediaUrl}&dl=1`, location.href).href;
+  const name = `ClipLy-${String(j.id).slice(0, 8)}${j.watermarked ? "-trial" : ""}.${isCover(j) ? "jpg" : "mp4"}`;
   try {
     if (tg && tg.downloadFile && tg.isVersionAtLeast && tg.isVersionAtLeast("8.0")) {
       tg.downloadFile({ url, file_name: name });
@@ -2497,7 +2531,89 @@ function downloadJob(j) {
   else window.open(url, "_blank");
 }
 
+// A single honest, dismissible offer, based on the actual package catalogue.
+function cheapestTrialPackage() {
+  const packs = packageFacts();
+  const methods = state.boot.pay_methods || [];
+  const usable = packs.flatMap((p) => methods.filter((m) => m.kind === "stars" ? p.stars > 0 :
+    p.rub > 0 && p.rub >= (m.min_rub || 0)).map((m) => ({ p, m })));
+  // Prefer the user's chosen method, then the cheapest package in each
+  // currency. Do not compare different currencies as if they were equivalent.
+  const chosen = usable.find(({ m }) => m.key === state.payMethod) || usable[0];
+  if (!chosen) return null;
+  const same = usable.filter(({ m }) => m.key === chosen.m.key);
+  const price = (x) => x.m.kind === "stars" ? x.p.stars : x.p.rub;
+  const cheapest = same.reduce((a, b) => price(a) <= price(b) ? a : b);
+  return {
+    ...cheapest,
+    label: cheapest.m.kind === "stars" ? `${cheapest.p.stars} ⭐` : `${fmtRub(cheapest.p.rub)} ₽`,
+  };
+}
+
+function openTrialUpsell(j) {
+  const current = state.jobs.find((item) => item.id === j.id) || j;
+  if (!playable(current) || !current.watermarked) { if (playable(current)) openPlayer(current); return; }
+  const pkg = cheapestTrialPackage();
+  const thumb = thumbOf(current);
+  const benefits = ["trial.benefit_quality", "trial.benefit_clean", "trial.benefit_keep"];
+  openSheet(tr("trial.ready"), [
+    el("div", { class: "trial-offer" }, [
+      el("div", { class: "trial-offer__hero" }, [
+        thumb ? el("img", { src: thumb, alt: "", class: "trial-offer__thumb" }) :
+          el("span", { class: "trial-offer__fallback" }, icon("film", 34)),
+        el("div", { class: "trial-offer__hero-text" }, [
+          el("span", { class: "trial-offer__badge" }, [icon("spark", 14), el("span", { text: tr("trial.badge") })]),
+          el("h2", { text: tr("trial.title") }),
+        ]),
+      ]),
+      el("p", { class: "muted", text: tr("trial.subtitle") }),
+      el("div", { class: "trial-offer__benefits" }, benefits.map((key) =>
+        el("div", {}, [icon("check", 17), el("span", { text: tr(key) })]))),
+      el("button", { class: "cta cta--slim trial-offer__cta", type: "button", onclick: () => {
+        state.trialTarget = current.id;
+        if (pkg) { state.pkg = pkg.p.tokens; state.payMethod = pkg.m.key; }
+        go("tariffs");
+      } }, [
+        el("span", { class: "cta__title", text: tr("trial.unlock") }),
+        pkg ? el("span", { class: "cta__sub", text: tr("trial.price", { price: pkg.label }) }) : null,
+      ]),
+      el("button", { class: "btn-soft trial-offer__secondary", type: "button",
+        text: tr("trial.free_download"), onclick: () => downloadJob(current) }),
+      el("p", { class: "muted small trial-offer__hint", text: tr("trial.free_hint") }),
+    ]),
+  ]);
+}
+
+function maybeTrialOffer() {
+  if (state.busy || !$("#sheet").hidden) return;
+  if (state.boot.user.clean_export_unlocked) {
+    if (state.trialTarget && state.screen === "videos") {
+      const original = state.jobs.find((j) => j.id === state.trialTarget && playable(j) && !j.watermarked);
+      if (original) { state.trialTarget = null; openPlayer(original); }
+    }
+    return;
+  }
+  if (!["home", "studio", "videos"].includes(state.screen)) return;
+  if (state.trialTarget) {
+    const target = state.jobs.find((j) => j.id === state.trialTarget && playable(j));
+    if (target && target.watermarked && !state.trialPrompted) {
+      state.trialPrompted = true;
+      openTrialUpsell(target);
+    }
+    return;
+  }
+  const ready = state.jobs.filter((j) => playable(j) && j.watermarked && !isCover(j));
+  if (!ready.length || state.trialPrompted) return;
+  const key = `cliply-trial-offer-v1:${state.boot.user.id}`;
+  try { if (localStorage.getItem(key)) { state.trialPrompted = true; return; } } catch (_) {}
+  const first = ready[ready.length - 1];
+  state.trialPrompted = true;
+  try { localStorage.setItem(key, first.id); } catch (_) {}
+  openTrialUpsell(first);
+}
+
 function openPlayer(j) {
+  j = state.jobs.find((item) => item.id === j.id) || j;
   haptic();
   openSheet(jobTitle(j), [
     isCover(j)
@@ -2505,15 +2621,19 @@ function openPlayer(j) {
       // `#t=0.1` — пока ролик не запущен, плеер показывает кадр, а не чёрный прямоугольник.
       : el("video", { class: "player", src: `${j.video_url}#t=0.1`, controls: true, playsinline: true, preload: "metadata" }),
     el("p", { class: "muted small player__meta", text: jobSub(j) }),
+    j.watermarked ? el("div", { class: "trial-inline", text: tr("trial.pay_hint") }) : null,
     el("div", { class: "player__actions" }, [
-      el("button", { class: "cta cta--slim", type: "button", onclick: (ev) => sendToChat(j, ev.currentTarget) }, [
-        el("span", { class: "cta__title", text: tr("jobs.send") }),
+      j.watermarked ? el("button", { class: "cta cta--slim", type: "button", onclick: () => openTrialUpsell(j) }, [
+        el("span", { class: "cta__title", text: tr("trial.unlock") }),
+      ]) : null,
+      el("button", { class: j.watermarked ? "btn-soft" : "cta cta--slim", type: "button", onclick: (ev) => sendToChat(j, ev.currentTarget) }, [
+        el("span", { class: j.watermarked ? "" : "cta__title", text: tr("jobs.send") }),
       ]),
       j.editable ? el("button", {
         class: "btn-soft", type: "button", text: tr("jobs.edit"), onclick: () => openEditor(j.id),
       }) : null,
-      isCover(j) ? null : el("button", {
-        class: "btn-soft", type: "button", text: tr("jobs.download"), onclick: () => downloadJob(j),
+      el("button", {
+        class: "btn-soft", type: "button", text: tr(isCover(j) ? "jobs.download_cover" : j.watermarked ? "trial.free_download" : "jobs.download"), onclick: () => downloadJob(j),
       }),
     ]),
   ]);
@@ -2714,11 +2834,13 @@ async function loadJobs() {
   try {
     const data = await api("/api/jobs");
     if (request !== jobsRefresh) return;
-    const sig = (list) => JSON.stringify(list.map((j) => [j.id, j.status, j.progress, j.stage]));
+    const sig = (list) => JSON.stringify(list.map((j) => [j.id, j.status, j.progress, j.stage, j.watermarked]));
     const changed = !state.jobsLoaded || sig(data.jobs) !== sig(state.jobs);
     state.jobs = data.jobs;
     state.jobsLoaded = true;
     state.boot.user.balance = data.balance;
+    if (typeof data.clean_export_unlocked === "boolean")
+      state.boot.user.clean_export_unlocked = data.clean_export_unlocked;
     renderBalance();
     renderActivity();
     // Перерисовываем только при изменениях: иначе плеер готового ролика
@@ -2729,6 +2851,7 @@ async function loadJobs() {
       if (state.screen === "studio") renderStudio();
       if (state.screen === "cover") renderCover();
     }
+    maybeTrialOffer();
   } catch (e) {
     if (request === jobsRefresh && state.screen === "videos") toast(e.message);
   }
@@ -2749,6 +2872,11 @@ function packageFacts() {
 }
 
 function renderTariffs() {
+  const hint = $("#trial-tariff-hint");
+  if (hint) {
+    hint.hidden = !state.trialTarget || state.boot.user.clean_export_unlocked;
+    hint.textContent = tr("trial.pay_hint");
+  }
   const facts = packageFacts();
   if (state.pkg === null || !facts.some((p) => p.tokens === state.pkg)) {
     const pop = facts.find((p) => p.popular) || facts[0];
@@ -4117,7 +4245,7 @@ function initEditor() {
 
 // Заказ обложки: ролик, стиль, надпись и кто на обложке. Рисует её сервер
 // (`pipeline/cover.py`), сюда приходит только готовая картинка в «Результаты».
-const cover = { jobId: null, style: null, text: "", typed: false, who: "video", photoKey: null, all: false, order: null, busy: false };
+const cover = { jobId: null, style: null, text: "", typed: false, who: "graphic", format: "portrait", photoKey: null, all: false, order: null, busy: false };
 
 function coverReels() {
   return state.jobs.filter((j) => !isCover(j) && j.status === "done");
@@ -4134,12 +4262,17 @@ function coverLimit() {
 function coverPickReel(job) {
   cover.jobId = job.id;
   // Надпись по умолчанию — заголовок ролика; набранную человеком не трогаем.
-  if (!cover.typed) cover.text = (job.title || "").slice(0, coverLimit());
+  if (!cover.typed && cover.who === "video") cover.text = (job.title || "").slice(0, coverLimit());
 }
 
 function renderCover() {
   const reels = coverReels();
   const box = $("#cover-reels");
+  $("#cover-reel-card").hidden = cover.who !== "video";
+  $("#cover-format").replaceChildren(...[["portrait", "9:16"], ["square", "1:1"], ["landscape", "16:9"]].map(([value, label]) =>
+    el("button", { type: "button", role: "radio", class: value === cover.format ? "is-active" : "",
+      "aria-checked": value === cover.format ? "true" : "false", text: label,
+      onclick: () => { cover.format = value; haptic(); renderCover(); } })));
   if (!state.jobsLoaded) {
     box.replaceChildren(el("div", { class: "skeleton skeleton--flat" }));
   } else if (!reels.length) {
@@ -4179,13 +4312,13 @@ function renderCover() {
   $("#cover-count").textContent = `${cover.text.length} / ${coverLimit()}`;
   $("#cover-clear").hidden = !cover.text;
 
-  $("#cover-who").replaceChildren(...[["video", "cover.from_video"], ["photo", "cover.from_photo"]].map(([value, key]) =>
+  $("#cover-who").replaceChildren(...[["video", "cover.from_video"], ["photo", "cover.from_photo"], ["graphic", "cover.graphic"]].map(([value, key]) =>
     el("button", {
       type: "button", role: "radio", class: value === cover.who ? "is-active" : "",
       "aria-checked": value === cover.who ? "true" : "false", text: tr(key),
-      onclick: () => { if (cover.who !== value) { cover.who = value; haptic(); renderCover(); } },
+      onclick: () => { if (cover.who !== value) { cover.who = value; if (value === "video" && !cover.typed) { const reel = coverReels().find((r) => r.id === cover.jobId); if (reel) coverPickReel(reel); } haptic(); renderCover(); } },
     })));
-  $("#cover-who-hint").textContent = tr(cover.who === "video" ? "cover.video_hint" : "cover.photo_hint");
+  $("#cover-who-hint").textContent = tr(cover.who === "video" ? "cover.video_hint" : cover.who === "photo" ? "cover.photo_hint" : "cover.graphic_hint");
   const photo = $("#cover-photo");
   photo.hidden = cover.who !== "photo";
   if (!photo.disabled) photo.textContent = tr(cover.photoKey ? "cover.photo_done" : "cover.photo_pick");
@@ -4201,14 +4334,14 @@ function renderCoverCta() {
   const btn = $("#cover-go");
   const cost = coverCost();
   const short = cost > 0 && u.balance < cost;
-  const ready = !!cover.jobId && (cover.who === "video" || !!cover.photoKey);
+  const ready = cover.who === "video" ? !!cover.jobId : cover.who === "photo" ? !!cover.photoKey : !!cover.text.trim();
   btn.disabled = cover.busy;
   btn.classList.toggle("is-idle", !ready && !short);
   $("#cover-go-title").textContent = tr(short ? "cta.topup" : "cover.go");
   $("#cover-go-sub").textContent = short
     ? tr("cover.missing", { n: tokensText(cost - u.balance) })
-    : (!cover.jobId ? tr("cover.need_reel")
-      : (!ready ? tr("cover.need_photo")
+    : (cover.who === "video" && !cover.jobId ? tr("cover.need_reel")
+      : (!ready ? tr(cover.who === "graphic" ? "cover.need_text" : "cover.need_photo")
         : (cost ? tr("cover.charge", { c: tokensText(cost), n: u.balance }) : tr("cover.free"))));
 }
 
@@ -4216,14 +4349,15 @@ async function coverSubmit() {
   if (cover.busy) return;
   const cost = coverCost();
   if (cost > 0 && state.boot.user.balance < cost) { go("tariffs"); return; }
-  if (!cover.jobId) { haptic("warning"); go("studio"); return; }
+  if (cover.who === "video" && !cover.jobId) { haptic("warning"); go("studio"); return; }
+  if (cover.who === "graphic" && !cover.text.trim()) { haptic("warning"); $("#cover-text").focus(); return; }
   if (cover.who === "photo" && !cover.photoKey) { haptic("warning"); $("#cover-photo-input").click(); return; }
   cover.busy = true;
   renderCoverCta();
   try {
     const res = await api("/api/covers", {
       method: "POST",
-      body: { job_id: cover.jobId, style: cover.style, text: cover.text, photo_key: cover.who === "photo" ? cover.photoKey : null },
+      body: { job_id: cover.who === "video" ? cover.jobId : null, source: cover.who, format: cover.format, style: cover.style, text: cover.text, photo_key: cover.who === "photo" ? cover.photoKey : null },
     });
     haptic("success");
     await refreshBoot();
@@ -4249,6 +4383,7 @@ function initCover() {
     cover.typed = true;
     $("#cover-count").textContent = `${cover.text.length} / ${coverLimit()}`;
     $("#cover-clear").hidden = !cover.text;
+    renderCoverCta();
   });
   input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") input.blur(); });
   $("#cover-clear").addEventListener("click", () => { cover.text = ""; cover.typed = true; haptic(); renderCover(); input.focus(); });
@@ -4783,11 +4918,25 @@ function go(screen, { push = true, replace = false } = {}) {
 
 async function refreshBoot() {
   const fresh = await api("/api/bootstrap");
+  const wasUnlocked = !!state.boot.user.clean_export_unlocked;
   state.boot.user = fresh.user;
   state.boot.referral = fresh.referral;
   state.boot.links = fresh.links;
   renderBalance();
   renderUser();
+  if (!wasUnlocked && fresh.user.clean_export_unlocked) {
+    const wanted = state.trialTarget;
+    state.trialTarget = null;
+    await loadJobs();
+    if (wanted && state.screen === "tariffs") {
+      const original = state.jobs.find((j) => j.id === wanted && playable(j) && !j.watermarked);
+      if (original) {
+        go("videos");
+        toast(tr("trial.unlocked"));
+        openPlayer(original);
+      }
+    }
+  }
 }
 
 const COLLAPSE_KEY = "reel-sidebar";
@@ -4932,6 +5081,11 @@ async function main() {
   // Кнопка «Редактировать» под роликом в чате открывает `?screen=editor&job=<id>`.
   const query = new URLSearchParams(location.search);
   if (query.get("screen") === "editor") editor.jobId = query.get("job");
+  if (query.get("unlock_job")) state.trialTarget = query.get("unlock_job");
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.boot && !state.boot.user.clean_export_unlocked)
+      refreshBoot().catch(() => {});
+  });
   go(query.get("screen") || "home", { push: false });
   if (!["home", "videos", "studio", "cover"].includes(state.screen)) loadJobs();
 }

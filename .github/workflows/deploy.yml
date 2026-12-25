@@ -115,6 +115,7 @@ jobs:
             tests/test_bot_access.py \
             tests/test_webapp_auth.py \
             tests/test_webapp_server.py \
+            tests/test_trial_watermark.py \
             tests/test_editor_api.py \
             tests/test_money.py \
             tests/test_payments.py \

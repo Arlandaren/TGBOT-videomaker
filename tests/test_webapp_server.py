@@ -39,6 +39,9 @@ async def client(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(repo, "get_user", no_user)
+    async def locked(_user_id):
+        return False
+    monkeypatch.setattr(repo, "clean_export_unlocked", locked)
     cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path, webapp_chunk_mb=1,
                    webapp_max_upload_mb=5)
     app = create_app(bot=None, cfg=cfg)  # type: ignore[arg-type] — бот этим ручкам не нужен
@@ -461,6 +464,9 @@ async def booted(tmp_path, monkeypatch):
         return SimpleNamespace(username="bot", first_name="Бот")
 
     monkeypatch.setattr(repo, "get_user", no_user)
+    async def locked(_user_id):
+        return False
+    monkeypatch.setattr(repo, "clean_export_unlocked", locked)
     monkeypatch.setattr(repo, "upsert_user", upsert)
     cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path, webapp_chunk_mb=1,
                    webapp_max_upload_mb=5)
@@ -1045,6 +1051,9 @@ async def paying(tmp_path, monkeypatch):
 
     monkeypatch.setattr(repo, "upsert_user", upsert)
     monkeypatch.setattr(repo, "get_user", no_user)
+    async def locked(_user_id):
+        return False
+    monkeypatch.setattr(repo, "clean_export_unlocked", locked)
     monkeypatch.setattr(repo, "create_wata_order", create_order)
     monkeypatch.setattr(repo, "set_wata_link", set_link)
     monkeypatch.setattr(repo, "get_wata_order", get_order)
@@ -2080,3 +2089,27 @@ def test_legal_markdown_escapes_html_and_keeps_only_https_links():
     assert "<strong>Жирно</strong>" in body
     assert '<a href="https://t.me/x">бот</a>' in body
     assert "javascript:" in body and 'href="javascript' not in body
+
+
+
+@pytest.mark.parametrize("client_code,chosen,expected", [
+    ("en-US", None, "en"), ("ru", None, "ru"),
+    ("ru", "en", "en"), ("en-US", "ru", "ru"),
+])
+async def test_bootstrap_detects_telegram_language_unless_user_chose_one(booted, monkeypatch, client_code, chosen, expected):
+    from src.db import repo
+    base_upsert = repo.upsert_user
+
+    async def upsert(uid, **fields):
+        got = await base_upsert(uid, **fields)
+        got.lang = chosen
+        return got
+
+    monkeypatch.setattr(repo, "upsert_user", upsert)
+    data = sign_init_data(
+        {"auth_date": str(int(time.time())),
+         "user": json.dumps({"id": 42, "first_name": "T", "language_code": client_code})}, TOKEN,
+    )
+    r = await booted.get("/api/bootstrap", headers={"Authorization": f"tma {data}"})
+    assert r.status == 200
+    assert (await r.json())["user"]["lang"] == expected

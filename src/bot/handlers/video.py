@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import shutil
 from pathlib import Path
 
 from aiogram import Bot, F, Router
@@ -23,7 +24,7 @@ from src.core.i18n import error_text, lang_of, stage_title, t, tokens_text
 from src.core.preset import available
 from src.db import audit, repo
 from src.db.models import JobStatus
-from src.pipeline import fit
+from src.pipeline import fit, trial_preview
 from src.storage.s3 import storage
 from src.worker.submission import SubmissionError, VideoSources, submit_video
 from src.worker.tasks import (
@@ -294,9 +295,9 @@ async def send_result(bot: Bot, chat_id: int, job) -> None:
         return
     dst = Path(settings.work_dir) / f"resend-{job.id}.mp4"
     try:
-        squeezed = await _fetch_for_chat(job.result_key, dst)
+        squeezed, trial = await _fetch_delivery(job, job.result_key, dst)
         await _send_video(bot, chat_id, job, dst, job.preset, await _lang_for_job(str(job.id)),
-                          squeezed=squeezed)
+                          squeezed=squeezed, trial=trial)
         await repo.mark_delivered(job.id)
     finally:
         dst.unlink(missing_ok=True)
@@ -423,6 +424,21 @@ async def _fetch_for_chat(key: str, dst: Path) -> bool:
     return False
 
 
+async def _fetch_delivery(job, key: str, dst: Path) -> tuple[bool, bool]:
+    """Always check the owner’s paid entitlement, even for rerenders/resends."""
+    if await repo.clean_export_unlocked(job.user_id):
+        return await _fetch_for_chat(key, dst), False
+    try:
+        preview = await trial_preview.ensure_preview(key, settings)
+        await asyncio.to_thread(shutil.copyfile, preview, dst)
+    except Exception as exc:
+        await audit.record(user_id=job.user_id, source="bot", action="trial_preview_failed",
+                           outcome="failed", reference_id=job.id,
+                           error_code="render_disk_full" if isinstance(exc, OSError) and exc.errno == 28 else "trial_preview_failed")
+        raise
+    return False, True
+
+
 async def _send_video(
     bot: Bot,
     chat_id: int,
@@ -434,6 +450,7 @@ async def _send_video(
     caption: str | None = None,
     filename: str = "reel.mp4",
     squeezed: bool = False,
+    trial: bool = False,
 ) -> None:
     """Отдать ролик в чат: сначала размер, потом заливка.
 
@@ -442,6 +459,8 @@ async def _send_video(
     копию здесь (`fit.for_chat`), иначе он не уйдёт ни с какой попытки. Ужатый
     ролик говорит об этом в подписи: полное качество — в приложении.
     """
+    if trial:
+        caption = (caption if caption is not None else _caption(job, lang)) + "\n\n" + t("video.trial_caption", lang)
     fitted = await fit.for_chat(dst, fit.send_limit_bytes(settings))
     if squeezed or fitted != dst:
         caption = (caption if caption is not None else _caption(job, lang)) + "\n\n" + t(
@@ -449,7 +468,7 @@ async def _send_video(
         )
     try:
         await _upload_video(
-            bot, chat_id, job, fitted, preset, lang, caption=caption, filename=filename
+            bot, chat_id, job, fitted, preset, lang, caption=caption, filename=filename, trial=trial
         )
     finally:
         if fitted != dst:
@@ -467,6 +486,7 @@ async def _upload_video(
     *,
     caption: str | None = None,
     filename: str = "reel.mp4",
+    trial: bool = False,
 ) -> None:
     """Отправка ролика, переживающая обрыв связи.
 
@@ -488,7 +508,7 @@ async def _upload_video(
                 **dims,
                 caption=caption if caption is not None else _caption(job, lang),
                 supports_streaming=True,
-                reply_markup=result_keyboard(str(job.id), preset, lang),
+                reply_markup=result_keyboard(str(job.id), preset, lang, trial=trial),
             )
             dst.with_suffix(".thumb.jpg").unlink(missing_ok=True)
             return
@@ -568,8 +588,8 @@ async def _deliver(bot: Bot, chat_id: int, message_id: int, job_id: str, preset:
 
     dst = Path(settings.work_dir) / f"deliver-{job_id}.mp4"
     try:
-        squeezed = await _fetch_for_chat(job.result_key, dst)
-        await _send_video(bot, chat_id, job, dst, preset, lang, squeezed=squeezed)
+        squeezed, trial = await _fetch_delivery(job, job.result_key, dst)
+        await _send_video(bot, chat_id, job, dst, preset, lang, squeezed=squeezed, trial=trial)
         # Отмечаем только ПОСЛЕ успешной отправки: если заливка сорвалась,
         # задача должна остаться в очереди на доставку.
         await repo.mark_delivered(job_id)
@@ -757,7 +777,7 @@ async def _deliver_rerender(
         return
     dst = Path(settings.work_dir) / f"rerender-{job_id}-{preset}.mp4"
     try:
-        squeezed = await _fetch_for_chat(key, dst)
+        squeezed, trial = await _fetch_delivery(job, key, dst)
         # Через `_send_video`, а не голым `send_video`: обрыв связи на заливке
         # стоил бы пользователю всего перерендера, как когда-то стоил монтажа.
         await _send_video(
@@ -766,7 +786,7 @@ async def _deliver_rerender(
                 t("video.caption_style", lang, preset=theme_label(preset, lang, preset)),
                 duration_seconds, lang, show_details=True,
             ),
-            filename=f"reel-{preset}.mp4", squeezed=squeezed,
+            filename=f"reel-{preset}.mp4", squeezed=squeezed, trial=trial,
         )
         await _safe_edit(bot, chat_id, message_id, t("video.done", lang))
     except Exception:  # noqa: BLE001

@@ -65,7 +65,7 @@ class User(Base):
     first_name: Mapped[str | None] = mapped_column(String(128))
     language_code: Mapped[str | None] = mapped_column(String(8))
     # Язык интерфейса, выбранный руками (`ru`/`en`). NULL — ещё не выбирал:
-    # тогда язык угадывается по `language_code`, а /start предлагает выбор.
+    # тогда язык автоматически определяется по `language_code`.
     # Отдельно от `language_code`, потому что тот перезаписывается из Telegram
     # при каждом сообщении и выбор пользователя стирал бы.
     lang: Mapped[str | None] = mapped_column(String(8))

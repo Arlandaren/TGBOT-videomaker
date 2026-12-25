@@ -21,6 +21,7 @@ pytestmark = pytest.mark.anyio
 @dataclass
 class FakeJob:
     id: uuid.UUID
+    user_id: int = 1
     preset: str = "glass"
     source_duration: float | None = 30.0
     result_duration: float | None = 20.0
@@ -146,6 +147,7 @@ async def test_a_failure_report_survives_the_html_parser(tmp_path, monkeypatch):
         return FakeJob(id=uuid.uuid4())
 
     monkeypatch.setattr(mod.repo, "get_job", one_job)
+    monkeypatch.setattr(mod.repo, "clean_export_unlocked", AsyncMock(return_value=True))
     monkeypatch.setattr(mod.repo, "get_user", lambda _id: _none())
     monkeypatch.setattr(
         mod.storage, "download", lambda *a, **k: _boom("<class 'aiohttp.Timeout'> & co")
@@ -172,7 +174,7 @@ async def _boom(message: str):
 
 
 def _job_for_caption(**over):
-    base = dict(source_duration=30.0, result_duration=25.0, preset="pulse", music_key=None, edl={})
+    base = dict(user_id=1, source_duration=30.0, result_duration=25.0, preset="pulse", music_key=None, edl={})
     base.update(over)
     return SimpleNamespace(**base)
 
@@ -213,6 +215,7 @@ async def test_the_rerender_caption_uses_its_own_time(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_lang_for_job", AsyncMock(return_value="ru"))
     monkeypatch.setattr(mod.repo, "get_job", AsyncMock(return_value=job))
     monkeypatch.setattr(mod, "_fetch_for_chat", AsyncMock(return_value=False))
+    monkeypatch.setattr(mod.repo, "clean_export_unlocked", AsyncMock(return_value=True))
     bot = SimpleNamespace(send_video=AsyncMock(), edit_message_text=AsyncMock())
 
     await mod._watch_rerender(bot, 1, 2, str(job.id), "glass")

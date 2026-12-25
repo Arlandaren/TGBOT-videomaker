@@ -108,9 +108,10 @@ async def apply_menu_button(bot: Bot, chat_id: int, lang: str) -> None:
 async def refresh_menu_buttons(bot: Bot) -> int:
     """После смены адреса приложения — привести кнопки в чатах к свежему адресу.
 
-    Касается всех, кто выбирал язык: английским перевешивается своя кнопка,
-    русским своя копия сбрасывается на общую. Второе чинит чаты, где копию с
-    русской подписью успела завести прошлая версия, — у владельца бота кнопка
+    Касается пользователей с явно выбранным языком и тех, у кого язык
+    клиента определён автоматически как английский: их кнопка обновляется,
+    а русским с явным выбором своя копия сбрасывается на общую. Второе
+    чинит чаты, где копию с русской подписью успела завести прошлая версия, — у владельца бота кнопка
     вела именно в такой мёртвый туннель.
 
     Идёт фоном и медленно: у Telegram лимит на частоту запросов, а старт бота
@@ -118,7 +119,7 @@ async def refresh_menu_buttons(bot: Bot) -> int:
     """
     import asyncio
 
-    ids = await repo.user_ids_with_chosen_lang()
+    ids = await repo.user_ids_with_menu_lang()
     for user_id, lang in ids:
         await apply_menu_button(bot, user_id, lang)
         await asyncio.sleep(0.05)
@@ -128,7 +129,7 @@ async def refresh_menu_buttons(bot: Bot) -> int:
 
 
 @router.message(CommandStart())
-async def on_start(message: Message, command: CommandObject | None = None) -> None:
+async def on_start(message: Message, command: CommandObject | None = None, bot: Bot | None = None) -> None:
     user = message.from_user
     if user is None:
         return
@@ -141,11 +142,13 @@ async def on_start(message: Message, command: CommandObject | None = None) -> No
         with contextlib.suppress(Exception):  # приглашение не повод ронять приветствие
             if await repo.attach_referrer(user.id, referrer):
                 log.info("приглашение: %s пришёл от %s", user.id, referrer)
-    if db_user.lang not in LANGS:
-        # Первый запуск: сначала язык, приветствие — уже на нём.
-        await message.answer(t("lang.pick", lang_of(db_user)), reply_markup=language_keyboard())
-        return
-    await greet_with_menu(message, db_user.lang, db_user)
+    # Ручной выбор важнее языка Telegram; без него определяем язык автоматически.
+    # NULL в users.lang сохраняем: это признак автоматического режима, а не
+    # ручной выбор, и при смене языка клиента интерфейс должен следовать ему.
+    lang = lang_of(db_user)
+    await greet_with_menu(message, lang, db_user)
+    if bot is not None:
+        await apply_menu_button(bot, message.chat.id, lang)
 
 
 async def greet_with_menu(message: Message, lang: str, db_user: DbUser) -> None:
@@ -173,7 +176,8 @@ async def on_language(message: Message) -> None:
     if user is None:
         return
     db_user = await _upsert(user)
-    await message.answer(t("lang.pick", lang_of(db_user)), reply_markup=language_keyboard(db_user.lang))
+    lang = lang_of(db_user)
+    await message.answer(t("lang.pick", lang), reply_markup=language_keyboard(lang))
 
 
 @router.callback_query(lambda c: c.data and c.data.startswith("lang:"))

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import aliased
 
 from src.core.config import Settings, settings as default_settings
+from src.core.i18n import DEFAULT_LANG, LANGS, lang_of
 from src.db.models import Base, Job, JobStatus, LLMCall, Payment, User, WataOrder
 from src.db import audit
 from src.llm.client import Usage
@@ -156,11 +157,21 @@ async def set_user_lang(user_id: int, lang: str) -> None:
         await s.execute(update(User).where(User.id == user_id).values(lang=lang))
 
 
-async def user_ids_with_chosen_lang() -> list[tuple[int, str]]:
-    """Пользователи, выбиравшие язык руками, — только у них в чате бывает своя кнопка меню."""
+async def user_ids_with_menu_lang() -> list[tuple[int, str]]:
+    """Свои кнопки меню есть у пользователей с английским интерфейсом,
+    в том числе определённым автоматически; явный русский сбрасывает копию.
+    Для остальных русских достаточно общей кнопки бота.
+    """
     async with session() as s:
-        q = select(User.id, User.lang).where(User.lang.isnot(None))
-        return [(row.id, row.lang) for row in (await s.execute(q)).all()]
+        q = select(User.id, User.lang, User.language_code).where(
+            or_(User.lang.isnot(None), User.language_code.isnot(None))
+        )
+        result = []
+        for row in (await s.execute(q)).all():
+            lang = lang_of(row)
+            if row.lang in LANGS or lang != DEFAULT_LANG:
+                result.append((row.id, lang))
+        return result
 
 
 async def set_user_preset(user_id: int, preset: str) -> None:
@@ -853,6 +864,23 @@ async def referral_summary(user_id: int, *, since: datetime | None = None) -> di
             )
         ).one()
     return {"came": int(came), "paid": int(paid[0]), "earned": int(paid[1]), "earned_kopecks": int(paid[2])}
+
+
+async def clean_export_unlocked(user_id: int) -> bool:
+    """Only an actual positive, confirmed payment unlocks clean downloads.
+
+    Trial, referral and administrator-granted tokens do not create Payment
+    rows. Administrator accounts retain their existing owner access.
+    """
+    async with session() as s:
+        paid = select(Payment.id).where(
+            Payment.user_id == user_id, Payment.tokens > 0,
+            or_(Payment.stars > 0, Payment.rub > 0),
+        ).exists()
+        row = (await s.execute(
+            select(User.is_admin, paid.label("paid")).where(User.id == user_id)
+        )).one_or_none()
+        return bool(row and (row.is_admin or row.paid))
 
 
 async def user_payments(user_id: int, limit: int = 50) -> list[Payment]:

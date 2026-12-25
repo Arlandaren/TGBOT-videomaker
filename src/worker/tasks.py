@@ -34,8 +34,8 @@ from src.db.models import JobStatus
 from src.core.options import JobOptions, apply_accent, apply_font, apply_grade, job_settings
 from src.llm.client import LLMClient, Usage
 from src.pipeline.job import STAGE_KEYS_BY_TITLE, JobError, process_video
-from src.pipeline import fit
-from src.storage.s3 import RESULTS, SOURCES, storage
+from src.pipeline import fit, trial_preview
+from src.storage.s3 import RESULTS, SOURCES, LocalStorage, RemoteStorage, storage
 
 log = logging.getLogger(__name__)
 
@@ -259,7 +259,9 @@ async def build_cover(job: Any, work: Path, publish: Any) -> str:
 
     spec = (job.options or {}).get("cover") or {}
     await publish("Скачиваю файл", 0.05, "download")
-    if spec.get("photo_key"):
+    if spec.get("source") == "graphic":
+        src = None
+    elif spec.get("photo_key"):
         src = work / "photo.jpg"
         await storage.download(spec["photo_key"], src)
     else:
@@ -273,7 +275,8 @@ async def build_cover(job: Any, work: Path, publish: Any) -> str:
         await asyncio.to_thread(
             make_cover, src, out,
             text=str(spec.get("text") or ""), style=str(spec.get("style") or ""),
-            from_video=not spec.get("photo_key"),
+            from_video=src is not None and not spec.get("photo_key"),
+            format=str(spec.get("format") or "portrait"),
         )
     except CoverError as e:
         raise JobError(str(e), "cover_failed")
@@ -519,6 +522,15 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
             await publish("Загружаю результат", 0.99, "upload")
             result_key = storage.key_for(RESULTS, str(job.id), "result.mp4")
             files = await upload_result(result.output, result_key)
+            # Warm the bounded trial cache while the local worker still has the
+            # master. If prewarming fails, delivery retries the safe derivative;
+            # a completed clean master is never discarded or exposed as fallback.
+            if isinstance(storage, LocalStorage) and not isinstance(storage, RemoteStorage):
+                try:
+                    if not await repo.clean_export_unlocked(job.user_id):
+                        await trial_preview.ensure_preview(result_key, settings, master=result.output)
+                except Exception as exc:
+                    log.warning("trial preview cache warmup failed (%s)", type(exc).__name__)
 
             if not await finish(
                 result_key,

@@ -108,6 +108,9 @@ async def stand(tmp_path, monkeypatch):
 
     monkeypatch.setattr(audit, "record", nothing)
     monkeypatch.setattr(repo, "upsert_user", upsert)
+    async def unlocked(_user_id):
+        return log.admin
+    monkeypatch.setattr(repo, "clean_export_unlocked", unlocked)
     monkeypatch.setattr(repo, "get_job", get_job)
     monkeypatch.setattr(repo, "active_jobs_count", active_jobs_count)
     monkeypatch.setattr(repo, "create_job", create_job)
@@ -701,3 +704,33 @@ async def test_six_photos_upload_preview_and_edit_with_ownership(stand, monkeypa
     assert r.status == 200
     broll = log.created[0]["edl"]["broll"][0]
     assert [broll["asset_key"], *[p["asset_key"] for p in broll["extra_photos"]]] == keys[::-1]
+
+
+@pytest.mark.parametrize("source,format,photo", [
+    ("graphic", "landscape", None),
+    ("photo", "square", "edit-media/2026/11/27/42/" + "a" * 32 + ".jpg"),
+])
+async def test_standalone_banner_orders_without_a_reel(stand, source, format, photo):
+    client, log = stand
+    log.jobs.clear()
+    r = await client.post("/api/covers", json={"source": source, "format": format,
+                          "text": "Новый выпуск", "photo_key": photo}, headers=auth())
+    assert r.status == 200
+    made = log.created[0]
+    assert made["kind"] == "cover" and made["root_id"] is None
+    assert made["cost"] == 5 and made["charge"]
+    assert made["options"]["cover"]["source"] == source
+    assert made["options"]["cover"]["format"] == format
+    assert len(log.queued) == 1
+
+
+@pytest.mark.parametrize("body", [
+    {"source": "graphic", "format": "9000x9000", "text": "Hello"},
+    {"source": "graphic", "format": "square", "text": "  "},
+    {"source": "photo", "format": "square"},
+    {"source": "photo", "format": "square", "photo_key": "edit-media/2026/11/27/77/" + "a" * 32 + ".jpg"},
+])
+async def test_invalid_standalone_banner_does_not_charge(stand, body):
+    client, log = stand
+    r = await client.post("/api/covers", json=body, headers=auth())
+    assert r.status == 400 and not log.created and not log.queued

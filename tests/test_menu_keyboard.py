@@ -231,7 +231,7 @@ class _StartMsg:
         self.deleted = True
 
 
-def _patch_db(monkeypatch, lang="ru", *, balance=23, videos_done=0):
+def _patch_db(monkeypatch, lang="ru", *, balance=23, videos_done=0, language_code="ru"):
     from types import SimpleNamespace
 
     from src.bot.handlers import common
@@ -241,7 +241,7 @@ def _patch_db(monkeypatch, lang="ru", *, balance=23, videos_done=0):
 
     async def upsert(*a, **k):
         return SimpleNamespace(
-            id=5, lang=lang, language_code="ru", interface_lang=lang,
+            id=5, lang=lang, language_code=language_code, interface_lang=lang,
             balance=balance, videos_done=videos_done, is_admin=False,
         )
 
@@ -277,7 +277,7 @@ async def test_start_sends_the_welcome_then_the_menu(monkeypatch, trial_videos, 
     assert [type(m) for _, m in msg.sent] == [InlineKeyboardMarkup, ReplyKeyboardMarkup]
     welcome, markup = msg.sent[0]
     assert welcome == common.welcome_text("ru", trial=trial)
-    assert ("Первый ролик — бесплатно" in welcome) == trial
+    assert ("Первый ролик бесплатно" in welcome) == trial
     assert markup.inline_keyboard[0][0].text == ("🎁 Попробовать бесплатно" if trial else "Начать монтаж")
     assert msg.sent[1][0] == "Меню внизу 👇"
     assert {menu.SEEN_FLAG: 1} in saved, "иначе разовая доставка пришлёт клавиатуру ещё раз"
@@ -310,3 +310,50 @@ async def test_picking_a_language_greets_with_the_menu_too(monkeypatch):
     assert msg.sent[0][0].endswith("🎁 Your first reel is free.")
     assert msg.sent[0][1].inline_keyboard[0][0].text == "🎁 Try for free"
     assert {menu.SEEN_FLAG: 1} in saved
+
+
+@pytest.mark.parametrize("chosen,client_language,expected", [
+    (None, "ru", "ru"),
+    (None, "en-US", "en"),
+    (None, "de", "en"),
+    (None, "kk", "ru"),
+    (None, None, "ru"),
+    ("en", "ru", "en"),
+    ("ru", "en-US", "ru"),
+])
+async def test_start_detects_the_language_without_asking_and_keeps_manual_choice(
+    monkeypatch, chosen, client_language, expected
+):
+    from src.bot.handlers import common
+    from src.db import repo
+
+    _patch_db(monkeypatch, lang=chosen, language_code=client_language, videos_done=1)
+    menu_langs = []
+    async def apply_menu(_bot, chat_id, lang):
+        menu_langs.append((chat_id, lang))
+
+    async def never_set_lang(*args, **kwargs):
+        pytest.fail("Автоопределение не должно записываться как ручной выбор")
+
+    monkeypatch.setattr(common, "apply_menu_button", apply_menu)
+    monkeypatch.setattr(repo, "set_user_lang", never_set_lang)
+    msg = _StartMsg()
+    msg.from_user.language_code = client_language
+    await common.on_start(msg, None, bot=object())
+    assert len(msg.sent) == 2
+    assert msg.sent[0][0] == common.welcome_text(expected)
+    assert msg.sent[1][0] == t("kb.ready", expected)
+    assert menu_langs == [(5, expected)]
+    assert all(button.callback_data is None or not button.callback_data.startswith("lang:")
+               for row in msg.sent[0][1].inline_keyboard for button in row)
+
+
+async def test_language_command_is_still_available_and_marks_detected_language(monkeypatch):
+    from src.bot.handlers import common
+
+    _patch_db(monkeypatch, lang=None, language_code="en-US")
+    msg = _StartMsg()
+    await common.on_language(msg)
+    assert msg.sent[0][0] == t("lang.pick", "en")
+    assert [b.callback_data for b in msg.sent[0][1].inline_keyboard[0]] == ["lang:ru", "lang:en"]
+    assert msg.sent[0][1].inline_keyboard[0][1].text.startswith("● ")

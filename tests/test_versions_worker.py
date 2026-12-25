@@ -248,3 +248,28 @@ async def test_a_six_photo_series_keeps_order_and_survives_one_failed_download(t
     assert edl.broll[0].photo_keys == keys[1:]
     assert all(p.asset and Path(p.asset).is_file() for p in [edl.broll[0], *edl.broll[0].extra_photos])
     assert not list(tmp_path.glob("*.src"))
+
+
+async def test_standalone_graphic_uploads_without_fetching_source(tmp_path, monkeypatch):
+    from src.worker import tasks
+
+    stored = {}
+    async def upload(path, key, **kw):
+        stored[key] = Path(path).read_bytes()
+        return key
+
+    async def forbidden(*a, **kw):
+        raise AssertionError("Standalone graphic should not fetch any media")
+
+    async def publish(*a, **kw):
+        pass
+
+    monkeypatch.setattr(tasks.storage, "upload", upload)
+    monkeypatch.setattr(tasks.storage, "download", forbidden)
+    monkeypatch.setattr(tasks, "fetch_source", forbidden)
+    job = SimpleNamespace(id=uuid.uuid4(), root_id=None, kind="cover",
+                          options={"cover": {"style": "plate", "text": "Новый выпуск",
+                                              "source": "graphic", "format": "landscape"}})
+    key = await tasks.build_cover(job, tmp_path, publish)
+    with Image.open(io.BytesIO(stored[key])) as img:
+        assert img.format == "JPEG" and img.size == (1280, 720)

@@ -199,6 +199,36 @@ class FailureInfo:
     stage: str | None = None
     progress: float | None = None
     diagnostic: str | None = None
+    language: str | None = None
+
+
+# Only the detector's language code from the exact JobError template is used.
+_LANGUAGE_NAMES = {
+    "zh": "китайский", "cmn": "китайский (мандарин)", "yue": "кантонский",
+    "ja": "японский", "ko": "корейский", "ar": "арабский", "th": "тайский",
+    "hi": "хинди", "bn": "бенгальский", "he": "иврит", "fa": "персидский",
+    "ur": "урду", "ta": "тамильский", "te": "телугу", "mr": "маратхи",
+    "gu": "гуджарати", "kn": "каннада", "ml": "малаялам", "pa": "панджаби",
+    "ne": "непальский", "si": "сингальский", "my": "бирманский",
+    "km": "кхмерский", "lo": "лаосский", "ka": "грузинский", "hy": "армянский",
+    "am": "амхарский", "el": "греческий", "yi": "идиш", "ru": "русский",
+    "en": "английский", "vi": "вьетнамский", "uk": "украинский", "kk": "казахский",
+    "uz": "узбекский", "tr": "турецкий", "de": "немецкий", "fr": "французский",
+    "es": "испанский", "pt": "португальский", "it": "итальянский",
+}
+
+
+def detected_language(error: str | None) -> str | None:
+    if not isinstance(error, str):
+        return None
+    match = re.match(r"^Язык ролика \\(([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}|\\?)\\) не поддерживается:", error)
+    if not match:
+        return None
+    code = match.group(1).lower()
+    if code == "?":
+        return "не определён"
+    name = _LANGUAGE_NAMES.get(code.split("-")[0])
+    return f"{code} — {name}" if name else code
 
 
 def safe_exception_diagnostic(error: str | None) -> str | None:
@@ -247,7 +277,7 @@ def job_failure_info(stage: str | None, progress: float | None, error: str | Non
         title = stage
     if progress is None or not isinstance(progress, (int, float)) or not math.isfinite(progress) or not 0 <= progress <= 1:
         progress = None
-    return FailureInfo(title, progress, safe_exception_diagnostic(error))
+    return FailureInfo(title, progress, safe_exception_diagnostic(error), detected_language(error))
 
 
 def error_detail_lines(code: str | None, http_status: int | None = None,
@@ -265,6 +295,8 @@ def error_detail_lines(code: str | None, http_status: int | None = None,
             reason = translated
     if reason is None:
         reason = "Внутренняя ошибка сервера; точная причина требует проверки." if http_status and http_status >= 500 else "Точная причина не классифицирована."
+    if code == "unsupported_language":
+        lines.append(f"Распознанный язык: {info.language if info and info.language else 'не определён (код не сохранился)'}")
     if info and info.diagnostic:
         lines.append(f"Диагностика: {info.diagnostic}")
     lines.append(f"Причина: {reason}")

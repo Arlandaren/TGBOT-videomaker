@@ -243,3 +243,38 @@ async def test_long_error_batch_does_not_mark_unsent_events(tmp_path, monkeypatc
     while await notify.poll_activity(bot, path=path):
         pass
     assert sent_ids == [event.id for event in rows]
+
+
+def test_unsupported_language_reports_actual_detector_code_without_raw_message():
+    event = ActivityEvent(id=uuid4(), user_id=42, source="job", action="job_failed",
+                          outcome="failed", error_code="unsupported_language",
+                          created_at=datetime.now(timezone.utc))
+    error = "Язык ролика (zh) не поддерживается: субтитры рисуются кириллицей и латиницей."
+    info = notify.job_failure_info("asr", 0.2, error)
+    text = notify.activity_text(event, "example_user", info)
+    assert "Распознанный язык: zh — китайский" in text
+    assert notify.detected_language("Язык ролика (ja) не поддерживается: субтитры") == "ja — японский"
+    assert notify.detected_language("Язык ролика (<secret>) не поддерживается:") is None
+    assert notify.detected_language("Язык ролика (?) не поддерживается:") == "не определён"
+
+
+async def test_purge_preserves_all_errors_but_expires_normal_activity(db):
+    from sqlalchemy import select, update
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=8)
+    async with repo.session() as session:
+        for outcome in ("accepted", "failed", "rejected"):
+            await audit.add(session, user_id=42, source="webapp", action="upload_start",
+                            outcome=outcome, error_code="api.no_space" if outcome != "accepted" else None,
+                            event_key=f"retention-test:{outcome}")
+        await session.execute(update(ActivityEvent).where(ActivityEvent.event_key.startswith("retention-test:"))
+                              .values(created_at=old))
+    await audit.purge()
+    async with repo.session() as session:
+        rows = (await session.execute(select(ActivityEvent.outcome)
+                                     .where(ActivityEvent.event_key.startswith("retention-test:")))).scalars().all()
+    assert set(rows) == {"failed", "rejected"}
+    older_pending = await audit.pending(since=old-timedelta(seconds=1), limit=20)
+    assert {row.outcome for row in older_pending if row.event_key and row.event_key.startswith("retention-test:")} == {"failed", "rejected"}
+    recent_pending = await audit.pending(since=now-timedelta(minutes=1), limit=20)
+    assert not any(row.event_key and row.event_key.startswith("retention-test:") for row in recent_pending)

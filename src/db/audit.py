@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,9 @@ from src.db.models import ActivityEvent, Job
 
 log = logging.getLogger(__name__)
 RETENTION = timedelta(days=7)
+# Keep all failed/rejected technical records for incident analysis. Normal
+# activity expires after seven days; the error ledger contains only metadata.
+ERROR_OUTCOMES = ("failed", "rejected")
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_.-]{0,47}$")
 SOURCES = {"bot", "webapp", "worker", "job", "payment"}
 OUTCOMES = {"attempt", "handled", "accepted", "rejected", "failed", "done", "started",
@@ -117,7 +120,8 @@ async def pending(*, since: datetime, limit: int = 12) -> list[ActivityEvent]:
     cutoff = datetime.now(timezone.utc) - RETENTION
     async with repo.session() as session:
         rows = await session.execute(select(ActivityEvent).where(
-            ActivityEvent.created_at >= max(since, cutoff),
+            ActivityEvent.created_at >= since,
+            or_(ActivityEvent.created_at >= cutoff, ActivityEvent.outcome.in_(ERROR_OUTCOMES)),
             ActivityEvent.published_at.is_(None),
         ).order_by(ActivityEvent.created_at, ActivityEvent.id).limit(limit))
         return list(rows.scalars())
@@ -135,5 +139,6 @@ async def purge() -> None:
     from src.db import repo
     async with repo.session() as session:
         await session.execute(delete(ActivityEvent).where(
-            ActivityEvent.created_at < datetime.now(timezone.utc) - RETENTION
+            ActivityEvent.created_at < datetime.now(timezone.utc) - RETENTION,
+            ActivityEvent.outcome.not_in(ERROR_OUTCOMES),
         ))

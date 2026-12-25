@@ -46,6 +46,7 @@ jobs:
     env:
       TEST_POSTGRES_DSN: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/postgres
       TEST_POSTGRES_REQUIRED: "1"
+      TEST_BROWSER_REQUIRED: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -77,7 +78,7 @@ jobs:
           sudo apt-get $APT install -y --no-install-recommends ffmpeg libegl1 libgl1
 
       - name: Python-зависимости
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev]" playwright
 
       # Node стоит ДО pytest, а не после: самые сильные тесты в наборе —
       # пробники движения (`render/card_probe.mjs`) и линейка геометрии

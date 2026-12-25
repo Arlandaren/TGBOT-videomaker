@@ -5014,7 +5014,7 @@ let channelRewardBusy = false;
 function renderChannelReward() {
   const reward = state.boot.channel_reward;
   const show = !!(reward && reward.enabled && !reward.claimed && reward.url);
-  for (const card of $("[data-channel-reward]")) {
+  for (const card of $$("[data-channel-reward]")) {
     card.hidden = !show;
     if (!show) continue;
     card.replaceChildren(

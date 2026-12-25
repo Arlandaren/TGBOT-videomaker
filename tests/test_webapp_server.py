@@ -2337,3 +2337,147 @@ async def test_channel_reward_disabled_has_no_lookup_or_grant(booted, monkeypatc
     got = await booted.post("/api/channel-reward/claim", json={}, headers=auth())
     assert got.status == 404
     checked.assert_not_awaited()
+
+
+@pytest.mark.parametrize("enabled,starting_balance,initial_claimed", [
+    (False, 77, False), (True, 0, False), (True, 77, False), (True, 100, True),
+])
+async def test_channel_reward_browser_boot(booted, monkeypatch, enabled, starting_balance, initial_claimed):
+    """Run actual complete HTML/JS, with signed synthetic user + fake Telegram."""
+    import os
+    import shutil
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    if os.getenv("TEST_BROWSER_REQUIRED"):
+        from playwright import async_api as playwright
+    else:
+        playwright = pytest.importorskip("playwright.async_api")
+    executable = (os.getenv("TEST_CHROMIUM_EXECUTABLE") or shutil.which("google-chrome")
+                  or shutil.which("chromium") or shutil.which("chromium-browser"))
+    if not executable:
+        if os.getenv("TEST_BROWSER_REQUIRED"):
+            pytest.fail("Chromium/Chrome is required for Mini App boot smoke tests")
+        pytest.skip("Chromium/Chrome not installed")
+
+    from src.db import channel_rewards, repo
+    from src.webapp import server as mod
+
+    cfg = booted.server.app[mod.CFG_KEY]
+    cfg.channel_reward_enabled = enabled
+    cfg.channel_url = "https://t.me/Example_Channel"
+    user = SimpleNamespace(id=42, balance=starting_balance, videos_done=1, preset="pulse",
+                           settings={}, lang=None, ref_credit=0, partner_since=None,
+                           is_blocked=False, username="synthetic", first_name="Test",
+                           language_code="ru", is_admin=False)
+    claimed = initial_claimed
+    membership = "left"
+
+    async def was_claimed(user_id):
+        assert user_id == 42
+        return claimed
+
+    async def grant(user_id):
+        nonlocal claimed
+        assert user_id == 42
+        assert not claimed
+        claimed = True
+        user.balance += 23
+        return True, user.balance
+
+    async def member(*, chat_id, user_id):
+        assert chat_id == "@Example_Channel"
+        return SimpleNamespace(status="administrator" if user_id == 123 else membership)
+
+    check = AsyncMock(side_effect=was_claimed)
+    credit = AsyncMock(side_effect=grant)
+    monkeypatch.setattr(channel_rewards, "claimed", check)
+    monkeypatch.setattr(channel_rewards, "grant_verified", credit)
+    monkeypatch.setattr(repo, "get_user", AsyncMock(return_value=user))
+    monkeypatch.setattr(repo, "upsert_user", AsyncMock(return_value=user))
+    monkeypatch.setattr(repo, "user_jobs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "_links", AsyncMock(return_value={}))
+    monkeypatch.setattr(mod.audit, "record", AsyncMock())
+    bot = booted.server.app[mod.BOT_KEY]
+    bot.id = 123
+    bot.get_chat_member = AsyncMock(side_effect=member)
+
+    async with playwright.async_playwright() as pw:
+        browser = await pw.chromium.launch(executable_path=executable, args=["--no-sandbox"])
+        try:
+            page = await browser.new_page(viewport={"width":390,"height":844})
+            exceptions = []
+            page.on("pageerror", lambda error: exceptions.append(str(error)))
+            origin = str(booted.make_url("/")).rstrip("/")
+            signed = json.dumps(init_data())
+
+            async def isolate(route):
+                if route.request.url.startswith(origin + "/"):
+                    await route.continue_()
+                elif route.request.url == "https://telegram.org/js/telegram-web-app.js":
+                    await route.fulfill(content_type="application/javascript", body=f"""
+                      window.popups = [];
+                      window.links = [];
+                      window.Telegram = {{WebApp: {{
+                        initData: {signed}, initDataUnsafe: {{user: {{id:42, language_code:"ru"}}}},
+                        ready() {{}}, expand() {{}},
+                        BackButton: {{onClick() {{}}, show() {{}}, hide() {{}}}},
+                        showPopup(x) {{ window.popups.push(x); }},
+                        openTelegramLink(x) {{ window.links.push(x); }}
+                      }}}};
+                    """)
+                else:
+                    await route.abort()
+
+            await page.route("**/*", isolate)
+            await page.goto(origin + "/")
+            home = page.locator('[data-screen="home"]')
+            card = home.locator("[data-channel-reward]")
+            tariff_card = page.locator('[data-screen="tariffs"] [data-channel-reward]')
+            await home.wait_for(state="visible", timeout=10000)
+            await page.locator("#home-recent button").wait_for()
+            assert await page.locator(".balance-pill [data-balance-count]").inner_text() == str(starting_balance)
+            assert not exceptions
+            assert await card.is_visible() == (enabled and not initial_claimed)
+            if not enabled or initial_claimed:
+                assert await tariff_card.get_attribute("hidden") is not None
+                credit.assert_not_awaited()
+                bot.get_chat_member.assert_not_awaited()
+                if not enabled:
+                    check.assert_not_awaited()
+                return
+
+            # Both cards are rendered, but only the current screen is visible.
+            assert await tariff_card.get_attribute("hidden") is None
+            await card.locator("button").first.click()
+            assert await page.evaluate("window.links") == [cfg.channel_url]
+            # Nonmember sees a localized rejection; no credit is issued.
+            await card.locator("button").last.click()
+            await page.wait_for_function("window.popups.length === 1")
+            assert await card.is_visible()
+            assert user.balance == starting_balance
+            credit.assert_not_awaited()
+            membership = "member"
+            # Actual click, authenticated POST, server's verified member path.
+            await card.locator("button").last.click()
+            await card.wait_for(state="hidden")
+            assert await tariff_card.get_attribute("hidden") is not None
+            await page.wait_for_function(
+                "(n) => document.querySelector('.balance-pill [data-balance-count]').textContent === String(n)",
+                arg=starting_balance + 23,
+            )
+            credit.assert_awaited_once_with(42)
+            # Reopening after reload and replaying the signed claim cannot grant again.
+            await page.reload()
+            await home.wait_for(state="visible")
+            await page.locator("#home-recent button").wait_for()
+            assert not await card.is_visible()
+            assert await page.locator(".balance-pill [data-balance-count]").inner_text() == str(starting_balance + 23)
+            replay = await page.evaluate("""async () => await (await fetch('/api/channel-reward/claim', {
+                method:'POST', headers:{Authorization:'tma ' + window.Telegram.WebApp.initData}
+              })).json()""")
+            assert replay == {"status": "already_claimed", "balance": starting_balance + 23}
+            credit.assert_awaited_once_with(42)
+            assert not exceptions
+        finally:
+            await browser.close()

@@ -25,6 +25,7 @@ import { cameraAt, cameraShots, cameraStyle } from "../layers/Camera";
 import { Captions } from "../layers/Captions";
 import { CutFlash, ProgressBar, cutStyle, useCut } from "../layers/Cuts";
 import { Overlays } from "../visuals/Overlays";
+import { Editorial } from "../visuals/Editorial";
 import { useCutout } from "../visuals/Cutout";
 import { Stage } from "../visuals/Stage";
 
@@ -79,6 +80,7 @@ export const Reel: React.FC<RenderPlan> = (plan) => {
       <AbsoluteFill>
         <Broll items={plan.broll ?? []} preset={preset} backdrop={false} />
         <Overlays plan={plan} />
+        {plan.editorial_scenes?.length ? <Editorial plan={plan} camera={camera} /> : null}
         <Captions blocks={ownBlocks} preset={preset} camera={camera} />
       </AbsoluteFill>
     );
@@ -122,6 +124,7 @@ export const Reel: React.FC<RenderPlan> = (plan) => {
 
       <Broll items={plan.broll ?? []} preset={preset} />
       <Overlays plan={plan} />
+        {plan.editorial_scenes?.length ? <Editorial plan={plan} camera={camera} /> : null}
       <Captions blocks={ownBlocks} preset={preset} camera={camera} />
       {layers ? null : <ProgressBar plan={plan} />}
     </AbsoluteFill>

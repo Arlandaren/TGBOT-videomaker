@@ -424,6 +424,18 @@ export type Preset = {
   background: string;
 };
 
+export type EditorialScene = {
+  start: number;
+  end: number;
+  template: "hero" | "cards" | "chart" | "compare" | "cta";
+  headline: string;
+  subtitle?: string;
+  items?: string[];
+  accent?: "rose" | "plum" | "blue" | "amber" | "mono";
+  placement?: "top" | "left" | "right" | "bottom";
+  behind?: boolean;
+};
+
 export type RenderPlan = {
   version: number;
   fps: number;
@@ -436,6 +448,7 @@ export type RenderPlan = {
   preset: Preset;
   blocks: PlanBlock[];
   broll: PlanBroll[];
+  editorial_scenes?: EditorialScene[];
   meta: Record<string, unknown>;
   /** Шрифт: путь относительно публичной директории. Ставится в рендер, не в систему. */
   fontUrl?: string | null;

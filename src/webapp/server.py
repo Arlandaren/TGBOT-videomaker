@@ -43,6 +43,7 @@ from aiogram import Bot
 from aiogram.types import LabeledPrice
 from aiohttp import web
 
+from src.core.video_limits import LONG_VIDEO_SECONDS, LONG_VIDEO_MAX_MB, long_video_error, long_space_ok
 from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings, STARTER_TOKENS, starter_package
 from src.core import looks
 from src.core.geometry import load_metrics, metrics_for, space_width
@@ -790,6 +791,8 @@ async def bootstrap(request: web.Request) -> web.Response:
                 "min_seconds": cfg.min_video_seconds,
                 "max_minutes": cfg.max_video_minutes,
                 "max_upload_mb": cfg.webapp_max_upload_mb,
+                "long_video_seconds": LONG_VIDEO_SECONDS,
+                "long_video_max_mb": LONG_VIDEO_MAX_MB,
                 "chunk_bytes": cfg.webapp_chunk_mb * 1024 * 1024,
                 # Сколько видео склеивается в один ролик (`pipeline.join`).
                 "max_clips": _max_clips(),
@@ -1439,6 +1442,9 @@ async def upload_finish(request: web.Request) -> web.Response:
         # вместе проходят, а немой кусок (запись экрана) между говорящими
         # допустим — склейка даст ему тишину.
         duration = info.duration
+        infos = [info]
+        event_meta = request.setdefault(ACTIVITY_KEY, {})
+        event_meta.update(duration_s=duration, kind="video")
         has_audio = info.has_audio
         if extra_folders:
             from src.pipeline.split import top_video_seconds
@@ -1452,13 +1458,19 @@ async def upload_finish(request: web.Request) -> web.Response:
                 except Exception:  # noqa: BLE001 — не видео или ffprobe не прочитал
                     return await _fail(request, 415, "api.clip_unreadable", n=n)
                 duration += extra_info.duration
+                infos.append(extra_info)
                 has_audio = has_audio or extra_info.has_audio
-        if duration < cfg.min_video_seconds:
-            return _json_error(400, error_text("too_short", lang, **limits))
-        if duration > cfg.max_video_seconds:
-            return _json_error(400, error_text("too_long", lang, **limits))
-        if not has_audio:
-            return _json_error(400, error_text("no_audio", lang, **limits))
+        aggregate_size = meta["size"] + sum(int(m["size"]) for _, m in extras) + (int(top[1]["size"]) if top else 0)
+        event_meta.update(duration_s=duration, size_bytes=aggregate_size)
+        reason = ("too_short" if duration < cfg.min_video_seconds else
+                  "too_long" if duration > cfg.max_video_seconds else
+                  "no_audio" if not has_audio else long_video_error(duration, aggregate_size, *infos))
+        if reason:
+            event_meta["error_code"] = reason
+            return _json_error(400, error_text(reason, lang, **limits))
+        if not long_space_ok(duration, cfg.work_dir):
+            event_meta["error_code"] = "long_video_space"
+            return _json_error(507, error_text("long_video_space", lang, **limits))
         if top_folder is not None:
             # Верхнему не нужны ни звук, ни пределы длины: он без звука, а
             # короткий просто раньше раскроет нижнее на весь экран. Но он
@@ -1468,6 +1480,12 @@ async def upload_finish(request: web.Request) -> web.Response:
 
             try:
                 await asyncio.to_thread(top_video_seconds, top_folder / "data")
+                if duration > LONG_VIDEO_SECONDS:
+                    top_info = await asyncio.to_thread(probe, top_folder / "data")
+                    reason = long_video_error(duration, aggregate_size, top_info)
+                    if reason:
+                        event_meta["error_code"] = reason
+                        return _json_error(400, error_text(reason, lang, **limits))
             except Exception:  # noqa: BLE001 — не видео или ffprobe не прочитал
                 return await _fail(request, 415, "api.top_unreadable")
 

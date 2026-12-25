@@ -143,6 +143,8 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
             min_s=f"{settings.min_video_seconds:.0f}",
             max_m=f"{settings.max_video_minutes:.0f}",
         )
+        if settings.max_video_seconds > 180:
+            text += "\n\n" + t("video.long_requirements", lang)
         if can_try_first_reel(db_user):
             text += f"\n\n{t('start.trial', lang)}"
         await message.answer(

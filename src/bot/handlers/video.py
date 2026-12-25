@@ -19,6 +19,7 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from src.bot.keyboards import app_keyboard, result_keyboard
 from src.core.config import settings
+from src.core.video_limits import long_video_error, long_space_ok
 from src.core.options import JobOptions, theme_label
 from src.core.i18n import error_text, lang_of, stage_title, t, tokens_text
 from src.core.preset import available
@@ -185,11 +186,20 @@ async def on_video(message: Message, bot: Bot) -> None:
 
     duration = getattr(media, "duration", None)
     if duration and duration > settings.max_video_seconds:
-        await rejected("video.too_long")
+        await rejected("too_long")
         await message.answer(t("video.too_long", lang, max_m=f"{settings.max_video_minutes:.0f}"))
         return
 
     size = getattr(media, "file_size", None)
+    limits = {"min_s": settings.min_video_seconds, "max_m": settings.max_video_minutes}
+    reason = ("too_short" if duration is not None and duration < settings.min_video_seconds else
+              long_video_error(duration, size, media))
+    if reason is None and not long_space_ok(duration, settings.work_dir):
+        reason = "long_video_space"
+    if reason:
+        await rejected(reason)
+        await message.answer(error_text(reason, lang, **limits))
+        return
     if not settings.bot_api_url and size and size > CLOUD_BOT_API_MAX_MB * 1024 * 1024:
         await rejected("video.too_big")
         await message.answer(

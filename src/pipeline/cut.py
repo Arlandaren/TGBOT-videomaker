@@ -245,8 +245,13 @@ def apply_cuts(
         "-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf),
         "-pix_fmt", "yuv420p", "-r", str(fps),
     ]
+    from src.core.video_limits import LONG_VIDEO_SECONDS
+    if info.duration > LONG_VIDEO_SECONDS:
+        # The intermediate is consumed by the 720p long render. Bound disk
+        # amplification rather than allowing CRF alone to inflate it.
+        args += ["-maxrate", "1500k", "-bufsize", "3000k"]
     if info.has_audio:
-        args += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+        args += ["-c:a", "aac", "-b:a", "128k" if info.duration > LONG_VIDEO_SECONDS else "192k", "-ar", "48000"]
     args += ["-movflags", "+faststart", str(dst)]
 
     log.info(

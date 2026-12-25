@@ -531,3 +531,30 @@ async def test_rejected_upload_audit_uses_dedupe_key_only_for_known_message(monk
     assert replies and len(events) == 1
     assert events[0]["outcome"] == "rejected"
     assert events[0]["event_key"] == expected
+
+
+@pytest.mark.parametrize("duration,size,reason", [
+    (4, 1024, "too_short"),
+    (901, 1024, "too_long"),
+    (240, 121 * 1024 * 1024, "long_video_size"),
+])
+async def test_known_bot_video_limits_reject_before_charging(monkeypatch, duration, size, reason):
+    from unittest.mock import AsyncMock
+    from src.db import audit
+    upsert = AsyncMock(return_value=SimpleNamespace(is_blocked=False, is_admin=False, lang="ru", language_code="ru"))
+    monkeypatch.setattr(video.repo, "upsert_user", upsert)
+    monkeypatch.setattr(video.repo, "active_jobs_count", AsyncMock(return_value=0))
+    create = AsyncMock()
+    monkeypatch.setattr(video.repo, "create_job", create)
+    monkeypatch.setattr(video.settings, "min_video_seconds", 5.0)
+    monkeypatch.setattr(video.settings, "max_video_minutes", 15.0)
+    record = AsyncMock()
+    monkeypatch.setattr(audit, "record", record)
+    msg = SimpleNamespace(from_user=SimpleNamespace(id=5, username=None, first_name=None, language_code="ru"),
+        video=SimpleNamespace(mime_type="video/mp4", duration=duration, file_size=size),
+        video_note=None, document=None, answer=AsyncMock())
+    await video.on_video(msg, Boom())
+    create.assert_not_awaited()
+    assert record.await_args.kwargs["error_code"] == reason
+    assert record.await_args.kwargs["duration_s"] == duration
+    msg.answer.assert_awaited_once()

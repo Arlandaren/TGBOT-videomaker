@@ -498,6 +498,9 @@ def render_ass(
         log.info("быстрая сборка не выгодна (%s) — субтитры libass", why)
     ensure_real(plan.video)
     ass_path = write_ass(plan, work_dir / "captions.ass")
+    from src.core.video_limits import LONG_VIDEO_SECONDS
+    if plan.duration > LONG_VIDEO_SECONDS:
+        return burn(plan, ass_path, out, fonts_dir=cfg.fonts_dir, crf=cfg.render_crf, **_size_cap(plan, cfg))
     return burn(plan, ass_path, out, fonts_dir=cfg.fonts_dir)
 
 

@@ -92,6 +92,7 @@ def money_text(kopecks: int, lang: str | None) -> str:
 # Коды ошибок монтажа. Пайплайн знает только код, фразу подставляет интерфейс.
 ERROR_CODES = (
     "source_lost", "edl_missing", "too_short", "too_long", "no_audio",
+    "long_video_size", "long_video_format", "long_video_space",
     "no_speech", "edl_invalid", "cut_broken", "crop_broken", "worker_lost", "failed",
     "cover_failed", "unsupported_language", "edit_music_lost",
 )
@@ -600,6 +601,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "One reel is already in progress. Wait for it, then send the next one.",
     },
     "video.queue_full": {"ru": "Очередь забита. Попробуйте через несколько минут.", "en": "The queue is full. Try again in a few minutes."},
+    "video.long_requirements": {"ru": "Длиннее 3 минут: сжатые исходники до 120 МиБ суммарно, до 1080p и 30 кадров/с. Готовый ролик — до 720p/30 кадров/с. Крупные файлы отправляйте через мини-приложение.", "en": "Over 3 minutes: compressed sources up to 120 MiB combined, up to 1080p and 30 fps. Finished video up to 720p/30 fps. Use the mini app for larger files."},
     "video.too_long": {"ru": "Видео длиннее {max_m} мин. Пришлите кусок покороче.", "en": "The video is longer than {max_m} min. Send a shorter clip."},
     "video.no_balance": {
         "ru": "На балансе не хватает токенов на ролик ({cost}). Пополнить баланс можно в приложении по кнопке ниже.",
@@ -737,6 +739,9 @@ TEXTS: dict[str, dict[str, str]] = {
     "err.edl_missing": {"ru": "Монтажный лист не сохранился, поэтому пересобрать ролик не получится.", "en": "The edit wasn't saved, so there's nothing to rebuild."},
     "err.too_short": {"ru": "Видео короче {min_s} с не подходит для монтажа.", "en": "Videos shorter than {min_s} s are too short to edit."},
     "err.too_long": {"ru": "Видео длиннее {max_m} мин. Пришлите кусок покороче.", "en": "The video is longer than {max_m} min. Send a shorter clip."},
+    "err.long_video_size": {"ru": "Для ролика длиннее 3 минут общий размер исходников должен быть не более 120 МиБ. Сожмите видео или разделите его на короткие ролики.", "en": "For videos longer than 3 minutes, the combined source size must be at most 120 MiB. Compress the video or split it into shorter reels."},
+    "err.long_video_format": {"ru": "Для ролика длиннее 3 минут нужен сжатый исходник до 1080p и 30 кадров/с. Экспортируйте его в 720p или 1080p, 30 кадров/с.", "en": "Videos longer than 3 minutes require compressed sources up to 1080p and 30 fps. Export at 720p or 1080p, 30 fps."},
+    "err.long_video_space": {"ru": "Сейчас недостаточно рабочего места для длинного ролика. Попробуйте позже или пришлите короткий фрагмент.", "en": "There isn't enough working space for a long video right now. Try later or send a shorter clip."},
     "err.no_audio": {"ru": "В видео нет звуковой дорожки, поэтому субтитры сделать не получится.", "en": "The video has no audio track, so there's nothing to caption."},
     "err.no_speech": {"ru": "Речь не распознана. Возможно, в ролике только музыка или шум.", "en": "No speech detected. The video may contain only music or noise."},
     "err.unsupported_language": {"ru": "Этот язык пока не поддерживается: субтитры умеем делать на языках с кириллицей и латиницей.", "en": "This language isn't supported yet: we make captions for languages written in Cyrillic or Latin script."},

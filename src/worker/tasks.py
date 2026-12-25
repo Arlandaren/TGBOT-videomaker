@@ -316,6 +316,7 @@ async def join_source_parts(job: Any, src: Path, work: Path) -> Path:
     обычный ролик из одного файла и не склеивают заново.
     """
     from src.pipeline.join import join_clips
+    from src.core.video_limits import LongVideoAdmissionError
 
     count = int(getattr(job, "source_parts", None) or 0)
     if count <= 0:
@@ -340,7 +341,10 @@ async def join_source_parts(job: Any, src: Path, work: Path) -> Path:
         loaded_keys.append(key)
         clips.append(part)
     joined = work / "joined.mp4"
-    await asyncio.to_thread(join_clips, clips, joined)
+    try:
+        await asyncio.to_thread(join_clips, clips, joined)
+    except LongVideoAdmissionError as exc:
+        raise JobError("Длинный ролик не соответствует ограничениям сжатого исходника.", exc.code) from exc
     for clip in clips:
         clip.unlink(missing_ok=True)
     joined.replace(src)

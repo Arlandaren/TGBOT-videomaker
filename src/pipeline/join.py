@@ -33,22 +33,26 @@ MAX_FPS = 60
 AUDIO_RATE = 48000
 
 
-def frame_of(first: MediaInfo) -> tuple[int, int, int]:
+def frame_of(first: MediaInfo, *, long: bool = False) -> tuple[int, int, int]:
     """Кадр склейки: размеры первого куска (чётные — так требует x264) и его fps."""
     width = max(2, first.width - first.width % 2)
     height = max(2, first.height - first.height % 2)
     fps = min(MAX_FPS, int(round(first.fps)) or 30)
+    if long:
+        factor = min(1.0, 1280 / max(width, height), 720 / min(width, height))
+        width, height = max(2, int(width * factor) // 2 * 2), max(2, int(height * factor) // 2 * 2)
+        fps = min(fps, 30)
     return width, height, fps
 
 
-def build_filter(infos: list[MediaInfo]) -> str:
+def build_filter(infos: list[MediaInfo], *, long: bool = False) -> str:
     """filter_complex склейки. Выходы — `[v]` и `[a]`.
 
     Звук есть у склейки всегда: кусок без дорожки (запись экрана) получает
     тишину своей длины. Иначе `concat` отказал бы на первом же немом куске, а
     речь после него уехала бы относительно картинки.
     """
-    width, height, fps = frame_of(infos[0])
+    width, height, fps = frame_of(infos[0], long=long)
     parts: list[str] = []
     for i, info in enumerate(infos):
         parts.append(
@@ -75,16 +79,26 @@ def join_clips(clips: list[Path], dst: str | Path) -> Path:
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     infos = [probe(p) for p in clips]
-    _, _, fps = frame_of(infos[0])
+    from src.core.video_limits import LONG_VIDEO_SECONDS, LongVideoAdmissionError, long_video_error, long_space_ok
+    duration = sum(i.duration for i in infos)
+    long = duration > LONG_VIDEO_SECONDS
+    if long:
+        reason = long_video_error(duration, sum(p.stat().st_size for p in clips), *infos)
+        if reason:
+            raise LongVideoAdmissionError(reason)
+        if not long_space_ok(duration, dst.parent):
+            raise LongVideoAdmissionError("long_video_space")
+    _, _, fps = frame_of(infos[0], long=long)
     args: list[str] = []
     for p in clips:
         args += ["-i", str(p)]
     args += [
-        "-filter_complex", build_filter(infos), "-map", "[v]", "-map", "[a]",
+        "-filter_complex", build_filter(infos, long=long), "-map", "[v]", "-map", "[a]",
         # Это ИСХОДНИК, его ещё дважды пережмут (нарезка, рендер): качество с
         # запасом, скорость важнее размера.
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-r", str(fps),
-        "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
+        *(["-maxrate", "850k", "-bufsize", "1700k"] if long else []),
+        "-c:a", "aac", "-b:a", "128k" if long else "192k", "-ar", str(AUDIO_RATE),
         "-movflags", "+faststart", str(dst),
     ]
     log.info("склейка: %d видео, %.1f с", len(clips), sum(i.duration for i in infos))

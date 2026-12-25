@@ -2210,3 +2210,85 @@ async def test_starter_sbp_uses_server_amount_and_eligibility(paying, monkeypatc
     create.side_effect = repo.StarterUnavailable("pay.starter_pending")
     bad = await c.post("/api/wata/orders", json={"tokens": 23}, headers=auth())
     assert bad.status == 409 and len(fake.created) == 1
+
+
+@pytest.mark.parametrize("duration,audio,reason", [
+    (4.9, True, "too_short"),
+    (900.1, True, "too_long"),
+    (30.0, False, "no_audio"),
+])
+async def test_upload_finish_validation_audit_has_reason_and_duration(client, finish_env, monkeypatch,
+                                                                     duration, audio, reason):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.db import audit
+    from src.pipeline import probe as probe_mod
+    events = AsyncMock()
+    monkeypatch.setattr(audit, "record", events)
+    monkeypatch.setattr(probe_mod, "probe", lambda p: SimpleNamespace(duration=duration, has_audio=audio))
+    uid = await _uploaded(client, b"abcd")
+    resp = await client.post(f"/api/uploads/{uid}/finish", json={"preset": "glass", "options": {}}, headers=auth())
+    assert resp.status == 400
+    event, = [c.kwargs for c in events.await_args_list if c.kwargs["action"] == "upload_finish"]
+    assert event["error_code"] == reason and event["duration_s"] == duration
+    assert event["reference_id"] == uid and event["http_status"] == 400
+    assert event["size_bytes"] == 4 and finish_env["created"] == 0
+
+
+async def test_upload_concat_failure_audits_total_measured_duration(client, finish_env, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.db import audit
+    from src.pipeline import probe as probe_mod, split
+    events = AsyncMock()
+    monkeypatch.setattr(audit, "record", events)
+    monkeypatch.setattr(probe_mod, "probe", lambda p: SimpleNamespace(duration=451.0, has_audio=True))
+    monkeypatch.setattr(split, "top_video_seconds", lambda p: 451.0)
+    first, second = await _uploaded(client, b"one!"), await _uploaded(client, b"two!!")
+    resp = await client.post(f"/api/uploads/{first}/finish", json={"preset":"glass", "options":{},
+                       "extra_upload_ids":[second]}, headers=auth())
+    assert resp.status == 400
+    event, = [c.kwargs for c in events.await_args_list if c.kwargs["action"] == "upload_finish"]
+    assert event["error_code"] == "too_long" and event["duration_s"] == 902.0
+    assert event["size_bytes"] == 9 and finish_env["created"] == 0
+
+
+@pytest.mark.parametrize("duration", [5.0, 900.0])
+async def test_upload_finish_accepts_new_duration_boundaries(client, finish_ok, monkeypatch, duration):
+    from types import SimpleNamespace
+    from src.pipeline import probe as probe_mod
+    from src.webapp import server as mod
+    monkeypatch.setattr(probe_mod, "probe", lambda p: SimpleNamespace(duration=duration, has_audio=True,
+                                                                    width=720, height=1280, fps=30))
+    monkeypatch.setattr(mod, "long_space_ok", lambda *a: True)
+    uid = await _uploaded(client, b"abc!")
+    resp = await client.post(f"/api/uploads/{uid}/finish", json={"preset":"glass","options":{}}, headers=auth())
+    assert resp.status == 200
+    assert finish_ok["created"][0]["source_duration"] == duration and finish_ok["enqueued"] == 1
+
+
+@pytest.mark.parametrize("mode,expected,code", [
+    ("format", 400, "long_video_format"),
+    ("size", 400, "long_video_size"),
+    ("space", 507, "long_video_space"),
+])
+async def test_long_video_rejected_before_charge(client, finish_env, monkeypatch, mode, expected, code):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.core import video_limits
+    from src.db import audit
+    from src.pipeline import probe as probe_mod
+    from src.webapp import server as mod
+    events = AsyncMock()
+    monkeypatch.setattr(audit, "record", events)
+    monkeypatch.setattr(probe_mod, "probe", lambda p: SimpleNamespace(duration=240.0, has_audio=True,
+                               width=3840 if mode == "format" else 720, height=1280, fps=30))
+    if mode == "size":
+        # Exercise the real cap path without allocating a 120 MiB test upload.
+        monkeypatch.setattr(video_limits, "LONG_VIDEO_MAX_MB", 0)
+    monkeypatch.setattr(mod, "long_space_ok", lambda *a: mode != "space")
+    uid = await _uploaded(client, b"abc!")
+    resp = await client.post(f"/api/uploads/{uid}/finish", json={"preset":"glass","options":{}}, headers=auth())
+    assert resp.status == expected and finish_env["created"] == 0
+    event, = [c.kwargs for c in events.await_args_list if c.kwargs["action"] == "upload_finish"]
+    assert event["error_code"] == code and event["duration_s"] == 240.0

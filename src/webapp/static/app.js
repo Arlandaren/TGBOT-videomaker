@@ -90,6 +90,8 @@ const I18N = {
     "clips.max": "В один ролик можно добавить не больше {n} видео.",
     "file.too_long": "Сервер не примет видео длиннее {max} мин.",
     "file.too_short": "Видео короче {min} с не подходит для монтажа.",
+    "file.long_video_size": "Ролики длиннее {min} мин.: общий размер исходников не более {mb} МиБ.",
+    "req.long_video": "Длиннее {min} мин.: сжатые исходники до {mb} МиБ суммарно, до 1080p и 30 кадров/с. Готовый ролик — до 720p/30 кадров/с.",
     "size.mb": "МБ", "size.gb": "ГБ", "dur.s": "с",
     "cta.edit": "Смонтировать", "cta.choose": "Выбрать видео",
     "layout.single": "Одно видео", "layout.split": "Два видео",
@@ -331,6 +333,8 @@ const I18N = {
     "clips.max": "One reel takes up to {n} videos.",
     "file.too_long": "The server won't accept videos longer than {max} min.",
     "file.too_short": "Videos shorter than {min} s are too short to edit.",
+    "file.long_video_size": "Videos longer than {min} min: combined sources must be at most {mb} MiB.",
+    "req.long_video": "Over {min} min: compressed sources up to {mb} MiB combined, up to 1080p and 30 fps. Finished video up to 720p/30 fps.",
     "size.mb": "MB", "size.gb": "GB", "dur.s": "s",
     "cta.edit": "Create reel", "cta.choose": "Choose a video",
     "layout.single": "One video", "layout.split": "Two videos",
@@ -1588,6 +1592,9 @@ function renderLimits() {
   $("#drop-limits").textContent = maxClips() > 1
     ? tr("edit.drop_many")
     : tr("edit.limits", { mb: l.max_upload_mb, min: l.min_seconds, max: l.max_minutes });
+  const longHint = $("#long-video-hint");
+  longHint.hidden = !l.long_video_seconds || l.max_minutes * 60 <= l.long_video_seconds;
+  if (!longHint.hidden) longHint.textContent = tr("req.long_video", { min: l.long_video_seconds / 60, mb: l.long_video_max_mb });
 }
 
 // Поля загрузки: нижнее (говорящий, оно же единственное в обычном режиме) и
@@ -1613,6 +1620,9 @@ function warnTotalLength() {
   const total = state.clips.reduce((n, c) => n + c.duration, 0);
   if (total > lim.max_minutes * 60 + 1) toast(tr("file.too_long", { max: lim.max_minutes }));
   else if (state.clips.length === 1 && total < lim.min_seconds) toast(tr("file.too_short", { min: lim.min_seconds }));
+  else if (lim.long_video_seconds && total > lim.long_video_seconds &&
+      wantedFiles().reduce((n, file) => n + file.size, 0) > lim.long_video_max_mb * 1024 * 1024)
+    toast(tr("file.long_video_size", { min: lim.long_video_seconds / 60, mb: lim.long_video_max_mb }));
 }
 
 // Добавить видео в ролик. В «Двух видео» кусок один — новый заменяет прежний.
@@ -1853,6 +1863,8 @@ function initEdit() {
     popup(tr("req.title"), [
       tr("req.duration", { min: l.min_seconds, max: l.max_minutes }),
       tr("req.size", { mb: l.max_upload_mb }),
+      l.long_video_seconds && l.max_minutes * 60 > l.long_video_seconds
+        ? tr("req.long_video", { min: l.long_video_seconds / 60, mb: l.long_video_max_mb }) : "",
       tr("req.speaker"),
       tr("req.orientation"),
       maxClips() > 1 ? tr("req.clips", { n: maxClips() }) : "",

@@ -422,6 +422,8 @@ def burn(
     *,
     fonts_dir: str | Path | None = None,
     crf: int = 20,
+    max_video_kbps: int | None = None,
+    audio_kbps: int | None = None,
 ) -> Path:
     """Вшивание субтитров в видео. Вход — уже нарезанное и обрезанное видео."""
     out_path = Path(out_path)
@@ -439,7 +441,9 @@ def burn(
         args = ["-i", str(plan.video), "-i", str(plan.audio), "-map", "0:v", "-map", "1:a",
                 "-vf", vf, "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
-    args += ["-c:a", "aac", "-b:a", "160k", str(out_path)]
+    if max_video_kbps is not None:
+        args += ["-maxrate", f"{max_video_kbps}k", "-bufsize", f"{2 * max_video_kbps}k"]
+    args += ["-c:a", "aac", "-b:a", f"{audio_kbps or 160}k", str(out_path)]
     ffmpeg(args, timeout=3600)
     log.info("ASS-рендер готов: %s", out_path)
     return out_path

@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable
 from src.core import looks
 from src.core.config import Settings, settings as default_settings
 from src.core.edl import EDL, Music, set_music_volume, validate_edl
+from src.core.video_limits import LONG_VIDEO_SECONDS, long_video_error, long_space_ok, long_profile
 from src.core.options import (
     JobOptions,
     apply_accent,
@@ -297,6 +298,15 @@ async def process_video(
             )
         if not info.has_audio:
             raise JobError("В видео нет звуковой дорожки, поэтому субтитры сделать не получится.", "no_audio")
+        media = [info]
+        if top_src and info.duration > LONG_VIDEO_SECONDS:
+            media.append(await asyncio.to_thread(probe, top_src))
+        reason = long_video_error(info.duration, src.stat().st_size + (Path(top_src).stat().st_size if top_src else 0), *media)
+        if reason:
+            raise JobError("Длинный ролик не соответствует ограничениям сжатого исходника.", reason)
+        if not long_space_ok(info.duration, work):
+            raise JobError("Недостаточно рабочего места для длинного ролика.", "long_video_space")
+        cfg = long_profile(cfg, info.duration)
 
         # Тяжёлый исходник (4K) пересжимается в лёгкую рабочую копию — в фоне,
         # пока идут распознавание и режиссёр: им нужен только звук. Дальше
@@ -762,6 +772,9 @@ async def process_from_edl(
         top_src = clean_source(top_src, work, name="top-clean")
     info = probe(src)
     mark("probe", t)
+    if not long_space_ok(info.duration, work):
+        raise JobError("Недостаточно рабочего места для длинного ролика.", "long_video_space")
+    cfg = long_profile(cfg, info.duration)
 
     if preset:
         edl.preset = preset

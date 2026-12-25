@@ -378,8 +378,8 @@ class Settings(BaseSettings):
     asr_fix_by_audio: bool = True
 
     # ------------------------------------------------------------------ лимиты
-    min_video_seconds: float = 3.0
-    max_video_minutes: float = 3.0
+    min_video_seconds: float = 5.0
+    max_video_minutes: float = 15.0
     max_concurrent_jobs: int = 1
     queue_max_size: int = 20
 

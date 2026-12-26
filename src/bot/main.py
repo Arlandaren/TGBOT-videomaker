@@ -253,7 +253,8 @@ async def main() -> None:
     runner, tunnel = await start_webapp(bot)
     marketing_task = None
     try:
-        await bot.delete_webhook(drop_pending_updates=True)
+        # Пока бот перезапускается, Telegram копит в том числе successful_payment.
+        await bot.delete_webhook(drop_pending_updates=False)
         # Задачи, шедшие во время рестарта, иначе доделались бы в тишину.
         await video.resume_watchers(bot)
         _keep(asyncio.create_task(notify.run(bot)))

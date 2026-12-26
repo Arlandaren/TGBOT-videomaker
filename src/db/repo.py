@@ -505,6 +505,30 @@ async def jobs_in_flight() -> list[Job]:
         return list((await s.execute(q)).scalars())
 
 
+async def ready_queued_job_ids(queued_since: datetime) -> list[uuid.UUID]:
+    """Задачи с сохранёнными входными данными, которые ещё можно взять в работу."""
+    async with session() as s:
+        q = (
+            select(Job.id)
+            .where(
+                Job.status == JobStatus.QUEUED,
+                Job.created_at >= queued_since,
+                Job.files_purged_at.is_(None),
+                or_(
+                    Job.source_key != "",
+                    # Версия берёт видео у исходной задачи, а сама хранит EDL.
+                    and_(Job.root_id.is_not(None), func.jsonb_typeof(Job.edl) == "object"),
+                    # Обложке достаточно данных заказа, в том числе без ролика.
+                    and_(Job.kind == "cover", or_(
+                        Job.root_id.is_not(None), func.jsonb_typeof(Job.options["cover"]) == "object",
+                    )),
+                ),
+            )
+            .order_by(Job.created_at, Job.id)
+        )
+        return list(await s.scalars(q))
+
+
 async def jobs_to_reap(running_before: datetime, queued_before: datetime) -> list[Job]:
     """Задачи, за которыми, судя по времени, уже некому следить.
 

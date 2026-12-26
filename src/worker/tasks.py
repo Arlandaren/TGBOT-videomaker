@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, AsyncIterator
 
 from arq import cron, create_pool
-from arq.connections import RedisSettings
+from arq.connections import ArqRedis, RedisSettings
 from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError
 
@@ -67,6 +67,12 @@ def redis_settings() -> RedisSettings:
 
 async def get_queue(name: str = QUEUE_CPU):
     return await create_pool(redis_settings(), default_queue_name=name)
+
+
+async def publish_processing_job(redis: ArqRedis, job_id: uuid.UUID) -> bool:
+    key = str(job_id)
+    job = await redis.enqueue_job("process_job", key, _job_id=key, _queue_name=QUEUE_CPU)
+    return job is not None
 
 
 def progress_key(job_id: str) -> str:
@@ -866,6 +872,19 @@ STUCK_GRACE = 5 * 60
 QUEUED_MAX_WAIT = 6 * 3600
 
 
+async def recover_queued_jobs(ctx: dict[str, Any]) -> int:
+    """Восстанавливает очередь из БД, если процесс не успел опубликовать задачу."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=QUEUED_MAX_WAIT)
+    restored = 0
+    for job_id in await repo.ready_queued_job_ids(cutoff):
+        # ARQ атомарно пропускает существующий ID. Статус и баланс не трогаем:
+        # единственный переход из QUEUED в RUNNING по-прежнему у воркера.
+        if await publish_processing_job(ctx["redis"], job_id):
+            restored += 1
+            log.info("очередь: восстановлена задача %s", job_id)
+    return restored
+
+
 async def reap_stuck_jobs(ctx: dict[str, Any]) -> dict[str, int]:
     """Освобождает задачи, за которыми больше некому следить.
 
@@ -1165,7 +1184,7 @@ class LightWorkerSettings(WorkerSettings):
     max_tries = WorkerSettings.max_tries
     keep_result = WorkerSettings.keep_result
     on_startup = light_startup
-    functions = [cleanup_old_files, purge_expired_files, reap_stuck_jobs]
+    functions = [cleanup_old_files, purge_expired_files, reap_stuck_jobs, recover_queued_jobs]
     # Раз в час: папки задач, переживших падение воркера, и файлы старше срока
     # хранения. Второе — сразу при старте тоже: после долгого простоя ждать час
     # незачем, а работа идемпотентна.
@@ -1179,6 +1198,7 @@ class LightWorkerSettings(WorkerSettings):
         cron(purge_expired_files, minute=47, run_at_startup=True),
         cron(reap_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
              run_at_startup=True),
+        cron(recover_queued_jobs, second=30, run_at_startup=True),
     ]
     queue_name = QUEUE_LIGHT
     health_check_key = f"{QUEUE_LIGHT}:{HOST}:health"

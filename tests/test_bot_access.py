@@ -431,6 +431,37 @@ async def test_a_long_telegram_outage_ends_the_process(monkeypatch):
     assert "Telegram недоступен" in str(e.value)
 
 
+async def test_starting_polling_keeps_pending_telegram_updates(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from src.bot import main as bot_main
+
+    bot = SimpleNamespace(
+        get_me=AsyncMock(return_value=SimpleNamespace(username="test", first_name="Test")),
+        delete_webhook=AsyncMock(),
+        session=SimpleNamespace(close=AsyncMock()),
+    )
+    dispatcher = Mock(start_polling=AsyncMock())
+    monkeypatch.setattr(bot_main, "settings", SimpleNamespace(bot_token="synthetic", log_level="INFO"))
+    monkeypatch.setattr(bot_main, "setup_logging", Mock())
+    monkeypatch.setattr(bot_main, "make_bot", lambda: bot)
+    monkeypatch.setattr(bot_main, "Dispatcher", lambda: dispatcher)
+    monkeypatch.setattr(bot_main.repo, "init_engine", Mock())
+    monkeypatch.setattr(bot_main.repo, "dispose_engine", AsyncMock())
+    monkeypatch.setattr(bot_main.storage, "ensure_bucket_async", AsyncMock())
+    monkeypatch.setattr(bot_main, "sync_bot_name", AsyncMock())
+    monkeypatch.setattr(bot_main, "start_webapp", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(bot_main.video, "resume_watchers", AsyncMock())
+    monkeypatch.setattr(bot_main.notify, "prepare_activity_state", Mock())
+    monkeypatch.setattr(bot_main.notify, "run", AsyncMock())
+    monkeypatch.setattr(bot_main.marketing, "run", AsyncMock())
+
+    await bot_main.main()
+
+    bot.delete_webhook.assert_awaited_once_with(drop_pending_updates=False)
+    dispatcher.start_polling.assert_awaited_once_with(bot)
+
+
 async def test_a_dead_polling_connection_is_noticed_in_seconds(monkeypatch):
     """getUpdates не ждёт таймаут заливки (900 с), а прочие запросы ждут.
 

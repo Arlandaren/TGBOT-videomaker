@@ -80,7 +80,7 @@ async def enqueue_processing(job_id: UUID) -> None:
     queue = None
     try:
         queue = await tasks.get_queue(tasks.QUEUE_CPU)
-        await queue.enqueue_job("process_job", str(job_id), _job_id=str(job_id), _queue_name=tasks.QUEUE_CPU)
+        await tasks.publish_processing_job(queue, job_id)
     except (Exception, asyncio.CancelledError) as exc:
         log.exception("задача %s: не удалось подтвердить постановку в очередь", job_id)
         failed = await repo.fail_if_still(

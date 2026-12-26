@@ -217,6 +217,11 @@ async def test_the_watchdog_runs_on_a_schedule():
     assert scheduled, "сторож не поставлен в расписание"
 
 
+def test_queue_recovery_runs_after_startup_on_the_light_worker():
+    assert any(job.coroutine is tasks.recover_queued_jobs and job.run_at_startup
+               for job in tasks.LightWorkerSettings.cron_jobs)
+
+
 def test_the_query_asks_about_the_two_statuses_by_their_stored_spelling():
     """Единственная проверка SQL: в тестах базы нет, запрос едет мимо них.
 

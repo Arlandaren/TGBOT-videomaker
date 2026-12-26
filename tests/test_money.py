@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
@@ -198,6 +199,48 @@ async def test_a_queue_close_failure_does_not_refund_a_submitted_job(user, monke
     queued = await repo.get_job(job.id)
     assert queued.status == JobStatus.QUEUED and queued.charged
     assert await balance_of() == 2 * COST
+
+
+async def test_recovery_publishes_only_ready_jobs_without_charging_again(user):
+    from src.worker import tasks
+
+    ready = await repo.create_job(1001, **job_args())
+    await repo.update_job(ready.id, source_key="sources/saved.mp4")
+    existing = await repo.create_job(1001, **job_args(source_key="sources/already-queued.mp4"))
+    awaiting_source = await repo.create_job(1001, **job_args(source_file_id="telegram-file"))
+    root = await repo.create_job(1001, **job_args(charge=False, source_key="sources/root.mp4"))
+    await repo.update_job(root.id, status=JobStatus.DONE)
+    version = await repo.create_job(1001, **job_args(charge=False, root_id=root.id, edl={"scenes": []}))
+    await repo.create_job(1001, **job_args(charge=False, root_id=root.id))  # no EDL yet
+    cover = await repo.create_job(
+        1001, **job_args(charge=False, kind="cover", options={"cover": {"source": "graphic"}}),
+    )
+    running = await repo.create_job(1001, **job_args(charge=False, source_key="sources/running.mp4"))
+    assert await repo.mark_running(running.id)
+    expired = await repo.create_job(1001, **job_args(charge=False, source_key="sources/expired.mp4"))
+    await repo.update_job(expired.id, created_at=datetime.now(timezone.utc) - timedelta(hours=7))
+    purged = await repo.create_job(1001, **job_args(charge=False, source_key="sources/purged.mp4"))
+    await repo.update_job(purged.id, files_purged_at=datetime.now(timezone.utc))
+
+    class Queue:
+        queued = {str(existing.id)}
+        added = []
+
+        async def enqueue_job(self, name, job_id, *, _job_id, _queue_name):
+            assert name == "process_job" and _job_id == job_id and _queue_name == tasks.QUEUE_CPU
+            if _job_id in self.queued:
+                return None
+            self.queued.add(_job_id)
+            self.added.append(_job_id)
+            return object()
+
+    queue = Queue()
+    assert await tasks.recover_queued_jobs({"redis": queue}) == 3
+    assert await tasks.recover_queued_jobs({"redis": queue}) == 0
+    assert queue.added == [str(job.id) for job in (ready, version, cover)]
+    assert await balance_of() == 0
+    assert (await repo.get_job(ready.id)).charged
+    assert (await repo.get_job(awaiting_source.id)).status == JobStatus.QUEUED
 
 
 async def test_a_refund_happens_exactly_once(user):

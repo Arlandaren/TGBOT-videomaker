@@ -1,0 +1,81 @@
+name: Cliply read-only incident diagnosis
+on:
+  push:
+    branches: [codex/cliply-readonly-diagnosis-20261226]
+    paths: ['.github/workflows/cliply-readonly-diagnosis.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    concurrency:
+      group: reelbot-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned SSH, read-only aggregate incident checks
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.REELBOT_DEPLOY_SSH_KEY }}
+        run: |
+          set -eu
+          test -n "$DEPLOY_SSH_KEY"
+          tmp=$(mktemp -d)
+          trap 'rm -f "$tmp/key" "$tmp/known_hosts"; rmdir "$tmp"' EXIT
+          chmod 700 "$tmp"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$tmp/key"
+          chmod 600 "$tmp/key"
+          cp deploy/known_hosts "$tmp/known_hosts"
+          ssh -F /dev/null -i "$tmp/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$tmp/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 reelbot@109.199.115.142 'bash -s' <<'REMOTE'
+          set -eu
+          export DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock
+          echo '=== CLIPLY READ-ONLY STATUS ==='
+          date -u
+          df -B1 --output=size,used,avail,pcent,target /
+          docker ps -a --filter name=reelbot- --format '{{.Names}} {{.Status}}'
+          if [[ -L "$HOME/reelbot-compose/current" ]]; then
+            basename "$(readlink -f "$HOME/reelbot-compose/current")"
+          fi
+          if command -v curl >/dev/null; then
+            curl -sS -o /dev/null --max-time 5 -w 'local webapp status: %{http_code}\n' http://127.0.0.1:18080/ || true
+          fi
+          echo '=== BOT ERRORS LAST 90 MINUTES (COUNTS ONLY) ==='
+          docker logs --since 90m --tail 20000 reelbot-bot-1 2>&1 | awk 'BEGIN{IGNORECASE=1} /Conflict|terminated by other getUpdates/{c++} /Unauthorized|invalid token/{u++} /No space left|disk quota|api.no_space/{d++} /timed out|timeout|connection refused|network is unreachable|temporary failure in name resolution/{n++} /Traceback|ERROR|CRITICAL/{e++} END{printf "conflict=%d unauthorized=%d disk=%d network=%d errors=%d\n",c,u,d,n,e}' || true
+          echo '=== CLIPLY AGGREGATE FUNNEL ==='
+          docker exec -i reelbot-postgres-1 psql -X -U reelbot -d reelbot -v ON_ERROR_STOP=1 -At <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout = '15s';
+          SELECT now(), count(*) AS users, count(*) FILTER(WHERE is_admin) AS admins FROM users;
+          SELECT 'events', action, outcome, count(*) AS events, count(DISTINCT user_id) AS users
+          FROM activity_events a JOIN users u ON a.user_id=u.id WHERE NOT u.is_admin AND a.created_at >= now()-interval '48h'
+          GROUP BY 1,2,3 ORDER BY 2,3;
+          WITH uu AS (SELECT id, created_at, balance FROM users WHERE NOT is_admin), 
+          j AS (SELECT user_id,count(*) AS starts,count(*) FILTER(WHERE status='DONE') AS done,count(*) FILTER(WHERE status='DONE' AND delivered) AS delivered,min(finished_at) FILTER(WHERE status='DONE' AND delivered) AS first_done FROM jobs WHERE kind='video' AND root_id IS NULL GROUP BY user_id),
+          p AS (SELECT user_id,count(*) AS paid,sum(rub) rub,min(created_at) AS first_payment FROM payments GROUP BY user_id),
+          w AS (SELECT user_id,count(*) AS orders FROM wata_orders GROUP BY user_id)
+          SELECT CASE WHEN uu.created_at >= '2026-12-26 07:37:12+00' THEN 'after_direct' WHEN uu.created_at >= '2026-12-25 22:19:00+00' THEN 'after_199_pre_direct' ELSE 'earlier' END AS cohort,
+          count(*) registrations,
+          count(*) FILTER(WHERE uu.created_at<=now()-interval '3h') aged3h,
+          count(*) FILTER(WHERE coalesce(j.starts,0)>0) root_started,
+          count(*) FILTER(WHERE coalesce(j.done,0)>0) root_rendered,
+          count(*) FILTER(WHERE coalesce(j.delivered,0)>0) root_telegram_accepted,
+          count(*) FILTER(WHERE coalesce(j.delivered,0)>1) repeat_delivered,
+          count(*) FILTER(WHERE coalesce(w.orders,0)>0) wata_order_users,
+          count(*) FILTER(WHERE coalesce(p.paid,0)>0) paid_users,
+          count(*) FILTER(WHERE EXISTS(SELECT 1 FROM payments pp WHERE pp.user_id=uu.id AND pp.created_at>j.first_done)) paid_after_finished_telegram_accepted,
+          count(*) FILTER(WHERE coalesce(j.starts,0)=0 AND uu.balance>=23) never_started_has_tokens
+          FROM uu LEFT JOIN j ON uu.id=j.user_id LEFT JOIN p ON uu.id=p.user_id LEFT JOIN w ON uu.id=w.user_id GROUP BY 1 ORDER BY 1;
+          SELECT 'payment', count(*), count(DISTINCT p.user_id),coalesce(sum(p.rub),0),coalesce(sum(p.stars),0), min(p.created_at),max(p.created_at) FROM payments p JOIN users u ON u.id=p.user_id WHERE NOT u.is_admin;
+          SELECT 'wata',rub,status,credited,count(*),count(DISTINCT w.user_id) FROM wata_orders w JOIN users u ON w.user_id=u.id WHERE NOT u.is_admin GROUP BY 1,2,3,4 ORDER BY 2,3;
+          SELECT 'job',status,delivered,count(*),count(DISTINCT j.user_id) FROM jobs j JOIN users u ON j.user_id=u.id WHERE NOT u.is_admin AND kind='video' AND root_id IS NULL GROUP BY 1,2,3 ORDER BY 2,3;
+          SELECT 'errors',action,coalesce(error_code,''),http_status,count(*),count(DISTINCT a.user_id) FROM activity_events a JOIN users u ON a.user_id=u.id WHERE NOT u.is_admin AND a.created_at>='2026-12-26 07:37:12+00' AND (outcome IN ('failed','rejected') OR http_status>=400) GROUP BY 1,2,3,4 ORDER BY 5 DESC LIMIT 20;
+          SELECT 'latency',round(percentile_cont(.5) WITHIN GROUP(ORDER BY extract(epoch from (finished_at-started_at)))::numeric,1),round(percentile_cont(.9) WITHIN GROUP(ORDER BY extract(epoch from (finished_at-started_at)))::numeric,1),count(*) FROM jobs j JOIN users u ON u.id=j.user_id WHERE NOT u.is_admin AND kind='video' AND root_id IS NULL AND status='DONE' AND delivered AND started_at IS NOT NULL AND finished_at IS NOT NULL;
+          SELECT 'trial_preview_and_disk',action,outcome,coalesce(error_code,''),http_status,count(*),count(DISTINCT a.user_id) FROM activity_events a JOIN users u ON a.user_id=u.id WHERE NOT u.is_admin AND a.created_at >= now()-interval '48h' AND (action ILIKE '%preview%' OR error_code ILIKE '%preview%' OR error_code ILIKE '%space%' OR http_status=507) GROUP BY 1,2,3,4,5 ORDER BY 6 DESC;
+          WITH uu AS (SELECT id,created_at,CASE WHEN created_at >= '2026-12-26 07:37:12+00' THEN 'after_direct' WHEN created_at >= '2026-12-25 22:19:00+00' THEN 'after_199_pre_direct' ELSE 'earlier' END AS cohort FROM users WHERE NOT is_admin AND created_at<=now()-interval '3h'), j AS (SELECT uu.id,count(*) AS starts,count(*) FILTER(WHERE j.status='DONE' AND finished_at<=uu.created_at+interval '3h') AS rendered,count(*) FILTER(WHERE j.status='DONE' AND delivered AND finished_at<=uu.created_at+interval '3h') AS telegram_accepted_proxy FROM uu JOIN jobs j ON j.user_id=uu.id AND j.kind='video' AND j.root_id IS NULL AND j.created_at BETWEEN uu.created_at AND uu.created_at+interval '3h' GROUP BY uu.id)
+          SELECT 'first_3h',cohort,count(*) registrations,count(*) FILTER(WHERE j.starts>0) root_started,count(*) FILTER(WHERE j.rendered>0) root_rendered,count(*) FILTER(WHERE j.telegram_accepted_proxy>0) finished_and_eventually_telegram_accepted,count(*) FILTER(WHERE EXISTS(SELECT 1 FROM payments p WHERE p.user_id=uu.id AND p.created_at BETWEEN uu.created_at AND uu.created_at+interval '3h')) paid FROM uu LEFT JOIN j ON uu.id=j.id GROUP BY 1,2 ORDER BY 2;
+          ROLLBACK;
+          SQL
+          REMOTE

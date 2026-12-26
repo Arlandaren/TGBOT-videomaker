@@ -2300,6 +2300,8 @@ async def test_channel_reward_bootstrap_and_auth_and_single_claim(booted, monkey
     from src.db import channel_rewards
     from src.webapp import server as mod
     cfg = booted.server.app[mod.CFG_KEY]
+    recorded = AsyncMock()
+    monkeypatch.setattr(mod.audit, "record", recorded)
     cfg.channel_reward_enabled = True
     cfg.channel_url = "https://t.me/Example_Channel"
     checked = AsyncMock(return_value=False)
@@ -2327,16 +2329,24 @@ async def test_channel_reward_bootstrap_and_auth_and_single_claim(booted, monkey
     assert again.status == 200 and (await again.json())["status"] == "already_claimed"
     bot.get_chat_member.assert_not_awaited()
     grant.assert_awaited_once()
+    reward_events = [c.kwargs for c in recorded.await_args_list if c.kwargs["action"] == "channel_reward"]
+    assert [(e["source"], e["error_code"]) for e in reward_events] == [
+        ("webapp", "granted"), ("webapp", "already_claimed"),
+    ]
 
 
 async def test_channel_reward_disabled_has_no_lookup_or_grant(booted, monkeypatch):
     from unittest.mock import AsyncMock
-    from src.db import channel_rewards
+    from src.db import audit, channel_rewards
     checked = AsyncMock()
+    recorded = AsyncMock()
     monkeypatch.setattr(channel_rewards, "claimed", checked)
+    monkeypatch.setattr(audit, "record", recorded)
     got = await booted.post("/api/channel-reward/claim", json={}, headers=auth())
     assert got.status == 404
     checked.assert_not_awaited()
+    recorded.assert_awaited_once_with(user_id=42, source="webapp", action="channel_reward",
+                                     outcome="rejected", error_code="disabled")
 
 
 @pytest.mark.parametrize("enabled,starting_balance,initial_claimed", [

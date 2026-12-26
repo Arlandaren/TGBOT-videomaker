@@ -7,7 +7,7 @@ import pytest
 from aiogram.types import Chat, Message
 
 from src.core.config import Settings
-from src.db import channel_rewards, repo
+from src.db import audit, channel_rewards, repo
 from src.services import channel_reward
 
 
@@ -30,6 +30,7 @@ def ledger(monkeypatch):
     grant = AsyncMock(return_value=(True, 23))
     monkeypatch.setattr(channel_rewards, "claimed", checked)
     monkeypatch.setattr(channel_rewards, "grant_verified", grant)
+    monkeypatch.setattr(audit, "record", AsyncMock())
     return checked, grant
 
 
@@ -152,3 +153,102 @@ async def test_private_bot_claim_not_group(monkeypatch):
                                chat=Chat(id=42, type="private"))
     await common.on_channel_reward_claim(callback, bot=None)
     claim.assert_awaited_once()
+
+
+@pytest.mark.parametrize("fault,code", [
+    ("not_admin", "bot_not_admin"), ("forbidden", "membership_forbidden"),
+    ("inaccessible", "membership_forbidden"), ("missing", "chat_not_found"),
+    ("bad_request", "telegram_bad_request"), ("retry_after", "rate_limited"),
+    ("network", "network"), ("timeout", "network"), ("os_error", "network"),
+    ("server", "network"), ("generic", "unavailable"),
+])
+async def test_provider_diagnostics_are_coarse_and_never_grant(ledger, fault, code):
+    from aiogram.exceptions import (
+        TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError,
+        TelegramRetryAfter, TelegramServerError,
+    )
+    from aiogram.methods import GetChatMember
+
+    method = GetChatMember(chat_id="@Example_Channel", user_id=42)
+    private_marker = "PRIVATE_TOKEN_DO_NOT_LOG"
+    exception = {
+        "forbidden": TelegramForbiddenError(method=method, message=private_marker),
+        "inaccessible": TelegramBadRequest(method=method, message="Bad Request: member list is inaccessible"),
+        "missing": TelegramBadRequest(method=method, message="Bad Request: chat not found"),
+        "bad_request": TelegramBadRequest(method=method, message=private_marker),
+        "retry_after": TelegramRetryAfter(method=method, message=private_marker, retry_after=4),
+        "network": TelegramNetworkError(method=method, message=private_marker),
+        "timeout": TimeoutError(private_marker),
+        "os_error": OSError(private_marker),
+        "server": TelegramServerError(method=method, message=private_marker),
+        "generic": TelegramAPIError(method=method, message=private_marker),
+    }.get(fault)
+    side_effect = [member("member")] if fault == "not_admin" else [
+        member("administrator"), exception,
+    ]
+    bot = SimpleNamespace(id=123, get_chat_member=AsyncMock(side_effect=side_effect))
+    result = await channel_reward.claim(bot, cfg(), user(), source="webapp")
+    assert result == {"status": "unavailable"}
+    audit.record.assert_awaited_once_with(
+        user_id=42, source="webapp", action="channel_reward", outcome="failed", error_code=code,
+    )
+    assert private_marker not in repr(audit.record.await_args)
+    ledger[1].assert_not_awaited()
+
+
+async def test_diagnostics_distinguish_rejected_granted_repeat_and_disabled(ledger):
+    checked, grant = ledger
+    bot = SimpleNamespace(id=123, get_chat_member=AsyncMock(side_effect=[
+        member("administrator"), member("left"), member("administrator"), member("member"),
+    ]))
+    disabled = Settings(_env_file=None, channel_reward_enabled=False)
+    assert (await channel_reward.claim(bot, disabled, user())) == {"status":"unavailable"}
+    checked.assert_not_awaited()
+    bot.get_chat_member.assert_not_awaited()
+    assert (await channel_reward.claim(bot, cfg(), user())) == {"status":"not_member"}
+    grant.assert_not_awaited()
+    assert (await channel_reward.claim(bot, cfg(), user())) == {"status":"granted","balance":23}
+    checked.return_value = True
+    assert (await channel_reward.claim(bot, cfg(), user(balance=23), source="webapp")) == {
+        "status":"already_claimed", "balance":23,
+    }
+    assert [(c.kwargs["source"], c.kwargs["outcome"], c.kwargs["error_code"])
+            for c in audit.record.await_args_list] == [
+        ("bot", "rejected", "disabled"), ("bot", "rejected", "not_member"),
+        ("bot", "accepted", "granted"), ("webapp", "accepted", "already_claimed"),
+    ]
+    grant.assert_awaited_once_with(42)
+    assert bot.get_chat_member.await_count == 4
+
+
+async def test_audit_failure_does_not_change_grant_or_expose_details(ledger, caplog):
+    audit.record.side_effect = RuntimeError("PRIVATE_TOKEN_DO_NOT_LOG")
+    bot = SimpleNamespace(id=123, get_chat_member=AsyncMock(side_effect=[
+        member("administrator"), member("member"),
+    ]))
+    assert await channel_reward.claim(bot, cfg(), user()) == {"status":"granted","balance":23}
+    ledger[1].assert_awaited_once_with(42)
+    assert "PRIVATE_TOKEN_DO_NOT_LOG" not in caplog.text
+
+
+async def test_reward_outcomes_persist_in_real_database(db, monkeypatch):
+    from sqlalchemy import select
+    from src.db.models import ActivityEvent
+    monkeypatch.setattr(repo.default_settings, "channel_reward_enabled", True)
+    owner = await repo.upsert_user(42)
+    bot = SimpleNamespace(id=123, get_chat_member=AsyncMock(side_effect=[
+        member("administrator"), member("left"), member("administrator"), member("member"),
+    ]))
+    assert (await channel_reward.claim(bot, cfg(), owner))["status"] == "not_member"
+    assert (await channel_reward.claim(bot, cfg(), owner, source="webapp"))["status"] == "granted"
+    owner = await repo.get_user(42)
+    assert (await channel_reward.claim(bot, cfg(), owner))["status"] == "already_claimed"
+    async with repo.session() as session:
+        rows = list((await session.scalars(select(ActivityEvent).where(
+            ActivityEvent.user_id == 42, ActivityEvent.action == "channel_reward"
+        ))).all())
+    assert sorted((r.source, r.outcome, r.error_code) for r in rows) == sorted([
+        ("bot", "rejected", "not_member"), ("webapp", "accepted", "granted"),
+        ("bot", "accepted", "already_claimed"),
+    ])
+    assert owner.balance == 23

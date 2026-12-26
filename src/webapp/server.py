@@ -2455,9 +2455,10 @@ async def _wata_lifecycle(app: web.Application):
 async def claim_channel_reward(request: web.Request) -> web.Response:
     cfg = request.app[CFG_KEY]
     if not cfg.channel_reward_enabled:
+        await channel_reward.record_outcome(request[USER_KEY].id, "webapp", "disabled")
         return await _fail(request, 404, "channel_reward.unavailable")
     user = await _db_user(request)
-    result = await channel_reward.claim(request.app[BOT_KEY], cfg, user)
+    result = await channel_reward.claim(request.app[BOT_KEY], cfg, user, source="webapp")
     if result["status"] == "not_member":
         return await _fail(request, 403, "channel_reward.not_member")
     if result["status"] == "unavailable":

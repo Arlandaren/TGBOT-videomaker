@@ -195,7 +195,7 @@ async def on_channel_reward_claim(callback: CallbackQuery, bot: Bot) -> None:
         return
     db_user = await _upsert(user)
     lang = lang_of(db_user)
-    result = await channel_reward.claim(bot, settings, db_user)
+    result = await channel_reward.claim(bot, settings, db_user, source="bot")
     await callback.answer(t("channel_reward." + result["status"], lang), show_alert=True)
 
 

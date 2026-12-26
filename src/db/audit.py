@@ -32,7 +32,7 @@ KINDS = {"video", "cover", "document", "video_note", "audio"}
 # The allowlist is intentionally code, not user-supplied route/text values.
 ACTIONS = {
     "start", "help", "language", "preset", "balance", "videos", "referral",
-    "support", "channel", "stats", "message", "callback", "video_upload",
+    "support", "channel", "channel_reward", "stats", "message", "callback", "video_upload",
     "file_upload", "video_note_upload", "photo", "audio", "voice",
     "invoice", "payment", "open_app", "upload_start", "upload_finish", "upload_cancel",
     "upload_chunk_error", "music", "send_video", "open_editor", "edit_video",

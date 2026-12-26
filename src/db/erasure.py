@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 # Separate namespace: no collision with the positive Telegram user ID or the
 # application's existing queue capacity lock.
 _LOCK_SALT = 0x4552415345
+WORKER_LEASES = "_admin_erasure_worker_leases"
 HEX = re.compile(r"^[0-9a-f]{32}$")
 DATE = re.compile(r"^\d{4}/\d{2}/\d{2}$")
 SAFE_NAME = re.compile(r"^[a-zA-Z0-9_.-]+$")
@@ -60,6 +61,40 @@ async def worker_lock(session, user_id: int) -> bool:
     return True
 
 
+def worker_marker(job_id) -> str:
+    return f"reelbot:erasure-worker:{job_id}"
+
+
+async def acquire_worker_lease(user_id: int, job_id) -> str:
+    """Durable independent guard survives PG lock/session or Redis loss."""
+    token = uuid.uuid4().hex
+    async with repo.session() as session:
+        user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
+        if user is None:
+            raise Refused("missing")
+        options = dict(user.settings or {})
+        leases = dict(options.get(WORKER_LEASES) or {})
+        leases[token] = str(job_id)
+        options[WORKER_LEASES] = leases
+        user.settings = options
+    return token
+
+
+async def release_worker_lease(user_id: int, token: str) -> None:
+    async with repo.session() as session:
+        user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
+        if user is None:
+            return
+        options = dict(user.settings or {})
+        leases = dict(options.get(WORKER_LEASES) or {})
+        leases.pop(token, None)
+        if leases:
+            options[WORKER_LEASES] = leases
+        else:
+            options.pop(WORKER_LEASES, None)
+        user.settings = options
+
+
 async def _has(session, stmt) -> bool:
     return bool(await session.scalar(select(stmt.exists())))
 
@@ -87,6 +122,8 @@ async def _obstacle(session, owner: User, jobs: list[Job], cfg) -> str | None:
         ActivityEvent.user_id == uid, ActivityEvent.action.in_(["invoice", "payment", "wata_order"])
     )):
         return "payments"
+    if (owner.settings or {}).get(WORKER_LEASES):
+        return "worker_lease"
     if any(j.status in (JobStatus.QUEUED, JobStatus.RUNNING)
            or (j.status == JobStatus.DONE and not j.delivered and j.chat_id is not None)
            for j in jobs):
@@ -290,6 +327,22 @@ async def _delete_storage(cfg, jobs: list[Job], uid: int, store, session) -> Non
         raise Refused("storage_failed") from None
 
 
+async def _check_queue(jobs, uid):
+    if not jobs:
+        return
+    from src.worker.tasks import get_queue, heartbeat_key, rerender_lock_key
+    queue = await get_queue()
+    try:
+        keys = [rerender_lock_key(uid)]
+        for job in jobs:
+            keys.extend([heartbeat_key(str(job.id)), worker_marker(job.id)])
+        # Unavailable Redis is not evidence that jobs have stopped.
+        if await queue.exists(*keys):
+            raise Refused("busy")
+    finally:
+        await queue.close()
+
+
 async def _delete_progress(jobs, uid):
     if not jobs:
         return
@@ -338,6 +391,12 @@ async def erase(actor: int, uid: int, created_at: datetime, cfg, *, store=None,
             if reason:
                 raise Refused(reason)
             store = store or make_storage(cfg)
+            try:
+                await _check_queue(jobs, uid)
+            except Refused:
+                raise
+            except Exception:
+                raise Refused("queue_unavailable") from None
             try:
                 await _delete_storage(cfg, jobs, uid, store, s)
                 await _delete_progress(jobs, uid)

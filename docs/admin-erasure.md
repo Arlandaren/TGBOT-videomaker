@@ -1,7 +1,8 @@
 # Administrative account erasure (draft)
 
 Disabled by default: `ADMIN_ERASURE_ENABLED=false`. Enable only after the
-**single bot/Mini App process and every render worker** run this code; multiple
+**single bot/Mini App process and every render worker** run this code, with the
+flag first enabled in every worker and only then in the bot; multiple
 independent bot replicas or unrestored worker mirrors require coordinated
 erasure before activation. No production data are used by the tests.
 
@@ -26,6 +27,16 @@ cascade and the combined branch must test reward deletion explicitly. No
 persistent target-identifying tombstone is kept. A fresh legitimate user
 request may register again, using the then-current trial policy. Existing paid
 orders never become eligible for deletion/replay.
+
+While enabled, a worker commits an internal, private lease in User.settings
+before rendering and holds the shared advisory lock. The separate durable lease
+survives loss of the worker's PG session or Redis marker. It is removed only
+after non-cancelled completion; an interrupted job or failed lease cleanup
+blocks erasure until an operator has verified the worker and outstanding
+subprocesses have stopped. Do not blindly clear a lease. The Mini App response
+excludes it. Redis rerender/heartbeat/worker markers must also be absent;
+if Redis is unavailable, deletion stops. No extra worker DB operation runs
+when the feature is disabled.
 
 The storage phase deletes only validated owned job UUID/date paths in
 sources/results, their known variants, standalone edit-media under the exact

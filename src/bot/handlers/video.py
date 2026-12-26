@@ -369,6 +369,8 @@ async def _settled(job_id: str) -> tuple[str, str | None] | None:
 
 
 async def _watch(bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str) -> None:
+    if not settings.admin_erasure_enabled:
+        return await _watch_guarded(bot, chat_id, message_id, job_id, preset)
     job = await repo.get_job(job_id)
     if job is None:
         return
@@ -686,7 +688,7 @@ async def on_rerender(callback: CallbackQuery, bot: Bot) -> None:
     # подделать: без проверки владельца чужой ролик перерендерился бы и ушёл в
     # чат того, кто нажал.
     owner = callback.from_user.id if callback.from_user else None
-    if job is not None and job.user_id != owner:
+    if job is not None and job.user_id != owner and (settings.admin_erasure_enabled or owner not in settings.admin_ids):
         await callback.answer(t("api.blocked", lang), show_alert=True)
         return
     clicker = await repo.get_user(owner) if owner is not None else None
@@ -750,6 +752,8 @@ async def on_rerender(callback: CallbackQuery, bot: Bot) -> None:
 
 
 async def _watch_rerender(bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str) -> None:
+    if not settings.admin_erasure_enabled:
+        return await _watch_rerender_guarded(bot, chat_id, message_id, job_id, preset)
     job = await repo.get_job(job_id)
     if job is None:
         return

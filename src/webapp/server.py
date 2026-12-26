@@ -552,8 +552,8 @@ def _job_view(
 async def auth_middleware(request: web.Request, handler):
     if not request.path.startswith("/api/"):
         job_id = request.match_info.get("job_id")
-        if job_id and (request.path.startswith("/media/") or request.path.startswith("/cover/")):
-            cfg = request.app[CFG_KEY]
+        cfg = request.app[CFG_KEY]
+        if cfg.admin_erasure_enabled and job_id and (request.path.startswith("/media/") or request.path.startswith("/cover/")):
             media_id = f"edit-music:{job_id}" if request.path.endswith(".music.m4a") else job_id
             if check_media_token(media_id, request.query.get("t", ""), cfg.bot_token):
                 try:
@@ -772,7 +772,8 @@ async def bootstrap(request: web.Request) -> web.Response:
                 "preset": user.preset,
                 # Запомненные цвет, шрифт и переключатели эффектов. Приложение
                 # берёт их вместо умолчаний.
-                "settings": {k: v for k, v in (user.settings or {}).items() if not k.startswith("_starter_checkout")},
+                "settings": {k: v for k, v in (user.settings or {}).items()
+                             if not k.startswith(("_starter_checkout", "_admin_erasure_"))},
                 "lang": lang,
             },
             "bot_username": me.username,
@@ -1321,7 +1322,10 @@ async def _notify_queued_job(bot: Bot, job: Job, chat_id: int, text: str, preset
     from src.bot.handlers.video import watch_job
 
     with erasure_gate.request(job.user_id) as allowed:
-        if not allowed or await repo.get_job(job.id) is None:
+        if not allowed:
+            return
+        from src.core.config import settings as live_settings
+        if live_settings.admin_erasure_enabled and await repo.get_job(job.id) is None:
             return
         try:
             sent = await bot.send_message(chat_id, text)

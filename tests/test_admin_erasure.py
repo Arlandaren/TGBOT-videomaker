@@ -37,6 +37,7 @@ async def settled(uid):
 
 
 async def test_full_scoped_erasure_then_reregister(db, cfg, monkeypatch):
+    monkeypatch.setattr(erasure, "_check_queue", AsyncMock())
     from src.pipeline.trial_preview import cache_path
     target = await repo.upsert_user(42, username="synthetic")
     other = await repo.upsert_user(43, username="other")
@@ -120,6 +121,7 @@ async def test_obligations_and_active_workers_refuse(db, cfg, case):
 
 
 async def test_storage_partial_failure_is_retryable(db, cfg, monkeypatch):
+    monkeypatch.setattr(erasure, "_check_queue", AsyncMock())
     owner = await repo.upsert_user(42)
     job = await settled(42)
     src = put(cfg.storage_dir / job.source_key)
@@ -144,7 +146,8 @@ async def test_storage_partial_failure_is_retryable(db, cfg, monkeypatch):
     assert not await repo.get_user(42)
 
 
-async def test_foreign_path_symlink_and_shared_job_are_rejected(db, cfg):
+async def test_foreign_path_symlink_and_shared_job_are_rejected(db, cfg, monkeypatch):
+    monkeypatch.setattr(erasure, "_check_queue", AsyncMock())
     owner = await repo.upsert_user(42)
     await repo.upsert_user(43)
     job, other = await settled(42), await settled(43)
@@ -298,3 +301,89 @@ async def test_redis_cleanup_only_exact_job_keys(monkeypatch):
     assert tasks.rerender_lock_key(42) in keys
     assert all(str(jid) in k for k in keys if k != tasks.rerender_lock_key(42))
     queue.close.assert_awaited_once()
+
+
+async def test_disabled_worker_fast_path_never_reads_database_or_redis(monkeypatch):
+    from src.worker import tasks
+    monkeypatch.setattr(tasks.settings, "admin_erasure_enabled", False)
+    get_job = AsyncMock(side_effect=AssertionError("disabled path must not read jobs"))
+    monkeypatch.setattr(tasks.repo, "get_job", get_job)
+    fn = AsyncMock(return_value={"result":"ordinary"})
+    assert await tasks._guard_erasure(fn)({}, "synthetic", "pulse") == {"result":"ordinary"}
+    fn.assert_awaited_once_with({}, "synthetic", "pulse")
+    get_job.assert_not_awaited()
+
+
+async def test_durable_worker_leases_survive_concurrent_settings_writes_and_lock_loss(db, cfg):
+    import asyncio
+    owner = await repo.upsert_user(42)
+    job = await settled(42)
+    # The short user row locks serialize two worker writes plus normal settings.
+    first, second, _ = await asyncio.gather(
+        erasure.acquire_worker_lease(42, job.id),
+        erasure.acquire_worker_lease(42, job.id),
+        repo.set_user_settings(42, accent="blue"),
+    )
+    assert first != second
+    settings = (await repo.get_user(42)).settings
+    assert settings[erasure.WORKER_LEASES] == {first:str(job.id), second:str(job.id)}
+    assert settings["accent"] == "blue"
+    await erasure.release_worker_lease(42, first)
+    remaining = (await repo.get_user(42)).settings
+    assert remaining[erasure.WORKER_LEASES] == {second:str(job.id)}
+    # No live advisory lock and terminal job: durable marker alone blocks erasure.
+    assert (await erasure.preview(999,42,cfg)).reason == "worker_lease"
+    with pytest.raises(erasure.Refused, match="worker_lease"):
+        await erasure.erase(999,42,owner.created_at,cfg)
+    # Stale marker never blocks normal user settings/new job or crediting a payment.
+    await repo.set_user_settings(42, font="synthetic")
+    assert await repo.credit_payment(42, charge_id="synthetic-after-lease", stars=136,
+                                     tokens=23,payload="tokens:23")
+    created = await repo.create_job(42, source_file_id=None, source_key=None, source_size=1,
+                                    preset="pulse", charge=True, cost=1)
+    assert created.status == JobStatus.QUEUED
+    await erasure.release_worker_lease(42, second)
+    saved = (await repo.get_user(42)).settings
+    assert erasure.WORKER_LEASES not in saved
+    assert saved["accent"] == "blue" and saved["font"] == "synthetic"
+
+
+async def test_enabled_worker_persists_lease_until_completion_or_cancel(db, cfg, monkeypatch):
+    import asyncio
+    from src.worker import tasks
+    monkeypatch.setattr(tasks.settings, "admin_erasure_enabled", True)
+    await repo.upsert_user(42)
+    job = await settled(42)
+    redis = SimpleNamespace(set=AsyncMock(), eval=AsyncMock())
+    async def synthetic_render(ctx, jid):
+        assert (await repo.get_user(42)).settings[erasure.WORKER_LEASES]
+        return {"rendered": True}
+    assert await tasks._guard_erasure(synthetic_render)({"redis":redis}, str(job.id)) == {"rendered":True}
+    assert erasure.WORKER_LEASES not in (await repo.get_user(42)).settings
+    redis.set.assert_awaited_once()
+    redis.eval.assert_awaited_once()
+
+    async def cancelled(ctx, jid):
+        assert (await repo.get_user(42)).settings[erasure.WORKER_LEASES]
+        raise asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await tasks._guard_erasure(cancelled)({"redis":redis}, str(job.id))
+    assert (await erasure.preview(999,42,cfg)).reason == "worker_lease"
+    assert redis.eval.await_count == 1  # cancelled job's marker not cleared
+
+
+@pytest.mark.parametrize("redis_fault", [False, True])
+async def test_queue_marker_or_outage_blocks_before_storage(db, cfg, monkeypatch, redis_fault):
+    from src.worker import tasks
+    owner = await repo.upsert_user(42)
+    job = await settled(42)
+    exists = AsyncMock(side_effect=OSError("synthetic outage")) if redis_fault else AsyncMock(return_value=1)
+    queue = SimpleNamespace(exists=exists, close=AsyncMock())
+    monkeypatch.setattr(tasks, "get_queue", AsyncMock(return_value=queue))
+    storage = AsyncMock()
+    monkeypatch.setattr(erasure, "_delete_storage", storage)
+    with pytest.raises(erasure.Refused, match="queue_unavailable" if redis_fault else "busy"):
+        await erasure.erase(999,42,owner.created_at,cfg)
+    storage.assert_not_awaited()
+    assert erasure.worker_marker(job.id) in queue.exists.await_args.args
+    assert await repo.get_user(42)

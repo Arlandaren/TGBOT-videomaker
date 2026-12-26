@@ -2292,3 +2292,21 @@ async def test_long_video_rejected_before_charge(client, finish_env, monkeypatch
     assert resp.status == expected and finish_env["created"] == 0
     event, = [c.kwargs for c in events.await_args_list if c.kwargs["action"] == "upload_finish"]
     assert event["error_code"] == code and event["duration_s"] == 240.0
+
+
+async def test_bootstrap_never_exposes_internal_erasure_worker_leases(booted, monkeypatch):
+    from src.db import repo, erasure
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    owner = SimpleNamespace(
+        id=42, balance=3, videos_done=1, preset="pulse", ref_credit=0, lang=None,
+        partner_since=None, is_blocked=False, username="synthetic", first_name="Test",
+        language_code="ru", is_admin=False,
+        settings={"accent":"theme", erasure.WORKER_LEASES:{"lease":"internal-metadata"}},
+    )
+    monkeypatch.setattr(repo, "upsert_user", AsyncMock(return_value=owner))
+    response = await booted.get("/api/bootstrap", headers=auth())
+    assert response.status == 200
+    body = await response.json()
+    assert body["user"]["settings"] == {"accent":"theme"}
+    assert "internal-metadata" not in str(body)

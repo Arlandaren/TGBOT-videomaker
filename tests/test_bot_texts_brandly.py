@@ -36,7 +36,7 @@ def _rows(markup):
 
 def test_welcome_buttons_green_trial_and_neutral_channel():
     kb = keyboards.welcome_inline_keyboard("ru", trial=True)
-    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)], [("Напоминания и предложения", None)]]
+    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)]]]
     assert kb.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com/?screen=edit"
     assert kb.inline_keyboard[1][0].url == "https://t.me/brand_channel"
 

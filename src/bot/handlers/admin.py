@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from html import escape
+from datetime import datetime
+import time
+import uuid
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType, ParseMode
@@ -15,8 +18,9 @@ from aiogram.types import CallbackQuery, ForceReply, InlineKeyboardMarkup, Messa
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from src.bot import stats
+from src.core import erasure_gate
 from src.core.config import settings
-from src.db import admin, repo
+from src.db import admin, erasure, repo
 from src.db.models import User
 
 router = Router(name="admin")
@@ -29,6 +33,7 @@ class PrivateAdmin(Filter):
             isinstance(message, Message)
             and message.chat.type == ChatType.PRIVATE
             and event.from_user is not None
+            and message.chat.id == event.from_user.id
             and event.from_user.id in settings.admin_ids
         )
 
@@ -42,9 +47,14 @@ class AdminNav(CallbackData, prefix="adm"):
     value: int = 0
 
 
+class EraseConfirm(CallbackData, prefix="erase"):
+    nonce: str
+
+
 class AdminInput(StatesGroup):
     grant = State()
     message = State()
+    erase = State()
 
 
 def _button(keyboard: InlineKeyboardBuilder, text: str, action: str, value: int = 0) -> None:
@@ -104,6 +114,8 @@ async def _card(user: User) -> tuple[str, InlineKeyboardMarkup]:
     if user.id not in settings.admin_ids:
         _button(keyboard, "Разблокировать" if user.is_blocked else "Заблокировать",
                 "unblock" if user.is_blocked else "block", user.id)
+        if settings.admin_erasure_enabled:
+            _button(keyboard, "Удалить данные", "erase", user.id)
     _button(keyboard, "Пользователи", "users")
     keyboard.adjust(1)
     return text, keyboard.as_markup()
@@ -186,6 +198,10 @@ async def navigate(callback: CallbackQuery, callback_data: AdminNav, state: FSMC
         text, keyboard = await _analytics(action)
         await _edit(message, text, keyboard)
         return
+    elif action == "erase" and 0 < value < 2**63:
+        await callback.answer()
+        await _erase_prompt(message, state, callback.from_user.id, value)
+        return
     elif action in {"user", "grant", "message", "block", "unblock"} and 0 < value < 2**63:
         user = await repo.get_user(value)
         if user is None:
@@ -257,7 +273,11 @@ async def handle_reply(message: Message, bot: Bot, state: FSMContext) -> None:
             await message.answer("Введи положительное целое число токенов.", parse_mode=None)
             return
         try:
-            result = await admin.grant_tokens(user_id, int(text), actor_id=actor_id, request_id=request_id)
+            with erasure_gate.request(user_id) as allowed:
+                if not allowed:
+                    await message.answer("Удаление данных в процессе. Попробуй позже.", parse_mode=None)
+                    return
+                result = await admin.grant_tokens(user_id, int(text), actor_id=actor_id, request_id=request_id)
             result_text = (f"Выдано {stats.num(int(text))} токенов. Баланс: {stats.num(result.balance)}."
                            if result.applied else "Токены по этому запросу уже выданы.")
         except admin.UserNotFound:
@@ -278,6 +298,13 @@ async def handle_reply(message: Message, bot: Bot, state: FSMContext) -> None:
 
 
 async def _send_message(bot: Bot, user_id: int, text: str, actor_id: int, request_id: str) -> str:
+    with erasure_gate.request(user_id) as allowed:
+        if not allowed:
+            return "Удаление данных в процессе. Сообщение не отправлено."
+        return await _send_message_guarded(bot, user_id, text, actor_id, request_id)
+
+
+async def _send_message_guarded(bot: Bot, user_id: int, text: str, actor_id: int, request_id: str) -> str:
     try:
         if not await admin.reserve_message(user_id, actor_id=actor_id, request_id=request_id):
             return "Этот запрос уже обработан. Повторно сообщение не отправляю."
@@ -293,3 +320,79 @@ async def _send_message(bot: Bot, user_id: int, text: str, actor_id: int, reques
         return "Telegram не подтвердил отправку. Автоматически не повторяю, чтобы не отправить дважды."
     await admin.message_outcome(request_id, "sent")
     return "Личное сообщение отправлено."
+
+
+_ERASE_REASONS = {
+    "admin": "Администраторов удалять нельзя.",
+    "unauthorized": "Нет полномочий.",
+    "missing": "Учетная запись уже отсутствует.",
+    "changed": "Учетная запись изменилась. Открой новую карточку.",
+    "busy": "Пользователь или воркер сейчас выполняет действие. Повтори позже.",
+    "jobs": "Есть активные задачи либо ожидающие доставки результаты.",
+    "payments": "Есть оплаты/счета или платежные следы. Удаление заблокировано для сохранения учета и защиты от повторного зачисления.",
+    "referrals": "Есть партнерские или реферальные обязательства. Автоматическое удаление заблокировано.",
+    "marketing": "Есть незавершенная попытка отправки уведомления. Повтори после завершения.",
+    "shared_media": "Обнаружены связанные файлы другого аккаунта. Ничего не удалено из них.",
+    "unsafe_storage": "Не удалось подтвердить безопасный путь к файлам. Удаление остановлено.",
+    "remote_storage": "Удаленное хранилище не поддерживает безопасное полное удаление.",
+    "versioned_storage": "Хранилище содержит версии файлов. Нужна отдельная процедура удаления версий.",
+    "storage_failed": "Не удалось завершить удаление файлов. Некоторые файлы уже могли быть удалены; запись аккаунта сохранена. Повтори из новой карточки.",
+}
+
+
+async def _erase_prompt(message: Message, state: FSMContext, actor: int, uid: int) -> None:
+    try:
+        info = await erasure.preview(actor, uid, settings)
+    except erasure.Refused as e:
+        await message.answer(_ERASE_REASONS.get(str(e), "Удаление недоступно."), parse_mode=None)
+        return
+    if info.reason:
+        await message.answer(_ERASE_REASONS.get(info.reason, "Удаление недоступно."), parse_mode=None)
+        return
+    nonce = uuid.uuid4().hex
+    await state.set_data({
+        "erase_nonce": nonce, "actor": actor, "target": uid,
+        "created": info.created_at.isoformat(), "jobs": info.jobs, "balance": info.balance,
+        "state_hash": info.state_hash,
+        "expires": time.time() + 180,
+    })
+    await state.set_state(AdminInput.erase)
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Подтвердить безвозвратное удаление", callback_data=EraseConfirm(nonce=nonce))
+    _button(keyboard, "Отмена", "user", uid)
+    keyboard.adjust(1)
+    await message.answer(
+        f"Удалить учетную запись ID {uid}?\nЗадач: {info.jobs} · токенов: {info.balance}.\n"
+        "Удаляется только эта учетная запись: профиль, баланс, история, доступные файлы и внутренние метки. "
+        "Восстановить нельзя. Оплаты и реферальные обязательства блокируют удаление. "
+        "Копии в Telegram, у внешних сервисов, резервные копии и технические журналы не гарантированно удалены. "
+        "При новом обращении может быть создана новая учетная запись.\nПодтверждение действует 3 минуты.",
+        reply_markup=keyboard.as_markup(), parse_mode=None,
+    )
+
+
+@router.callback_query(EraseConfirm.filter())
+async def confirm_erase(callback: CallbackQuery, callback_data: EraseConfirm, state: FSMContext) -> None:
+    if not await PrivateAdmin()(callback):
+        await callback.answer("Нет полномочий", show_alert=True)
+        return
+    data = await state.get_data()
+    if (await state.get_state() != AdminInput.erase.state
+            or data.get("erase_nonce") != callback_data.nonce
+            or data.get("actor") != callback.from_user.id
+            or data.get("expires", 0) < time.time()):
+        await callback.answer("Подтверждение недействительно или истекло.", show_alert=True)
+        return
+    await state.clear()
+    await callback.answer("Проверяю и удаляю данные.")
+    try:
+        receipt = await erasure.erase(callback.from_user.id, data["target"],
+                                      datetime.fromisoformat(data["created"]), settings,
+                                      expected_jobs=data["jobs"], expected_balance=data["balance"],
+                                      expected_state_hash=data["state_hash"])
+        result = f"Учетная запись и доступные внутренние данные удалены. Квитанция: {receipt}. Внешние копии не проверены."
+    except erasure.Refused as e:
+        result = _ERASE_REASONS.get(str(e), "Удаление остановлено. Повтори проверку.")
+    except Exception:
+        result = "Не удалось подтвердить завершение удаления. Повтори проверку; не считай данные удаленными."
+    await callback.message.answer(result, parse_mode=None)

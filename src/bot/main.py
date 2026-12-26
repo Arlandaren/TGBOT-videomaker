@@ -21,6 +21,7 @@ from src.bot import marketing, notify
 from src.bot.handlers import admin, common, fallback, marketing as marketing_handlers, menu, payments, video
 from src.bot.keyboards import set_webapp_url
 from src.bot.middlewares.audit import OperationalAudit
+from src.bot.middlewares.erasure import ErasureGate
 from src.core.config import settings
 from src.core.i18n import DEFAULT_LANG, t
 from src.core.logging import setup_logging
@@ -224,6 +225,9 @@ async def main() -> None:
     await sync_bot_name(bot, me.first_name)
 
     dp = Dispatcher()
+    dp.message.outer_middleware(ErasureGate())
+    dp.callback_query.outer_middleware(ErasureGate())
+    dp.pre_checkout_query.outer_middleware(ErasureGate())
     dp.message.outer_middleware(OperationalAudit())
     dp.callback_query.outer_middleware(OperationalAudit())
     # Первым: сообщения из групп не должны доходить до обработчиков личного чата.

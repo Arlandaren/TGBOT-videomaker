@@ -181,8 +181,12 @@ async def test_a_failed_rerender_reaches_the_chat(monkeypatch):
     async def no_sleep(_sec):
         return None
 
+    async def known_job(job_id):
+        return SimpleNamespace(user_id=1)
+
     monkeypatch.setattr(video, "_lang_for_job", lang_for_job)
     monkeypatch.setattr(video.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(video.repo, "get_job", known_job)
     queue_of(monkeypatch, FakeQueue(progress={"stage": "failed", "error_code": "source_lost"}))
     bot = ChatBot()
 
@@ -210,7 +214,7 @@ async def test_the_watcher_learns_the_outcome_from_the_database(monkeypatch):
         return None
 
     async def done_job(job_id):
-        return SimpleNamespace(status=JobStatus.DONE, error_code=None)
+        return SimpleNamespace(user_id=1, status=JobStatus.DONE, error_code=None)
 
     delivered: list[str] = []
 

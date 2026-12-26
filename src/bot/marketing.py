@@ -85,50 +85,54 @@ async def dispatch_once(bot: Bot, cfg: Settings = settings, *, now: datetime | N
     )
     sent = 0
     for candidate in candidates[:cfg.marketing_batch_size]:
-        if not await db.claim(candidate, cfg, clock()):
-            continue
-        status = "cancelled"
-        stop_batch = False
-        try:
-            # Consent can change while a claimed event is waiting.
-            if await db.still_eligible(candidate, cfg, clock()):
-                text, keyboard = reminder(candidate)
-                try:
-                    await asyncio.wait_for(
-                        bot.send_message(candidate.user_id, text, reply_markup=keyboard,
-                                         disable_notification=True, parse_mode=None),
-                        timeout=20,
-                    )
-                except TelegramForbiddenError:
-                    status = "refused"
-                except TelegramRetryAfter:
-                    status, stop_batch = "failed", True
-                except TelegramBadRequest:
-                    status = "failed"
-                except Exception as exc:
-                    # Network error may be AFTER actual delivery. Never resend.
-                    status, stop_batch = "uncertain", True
-                    log.warning("marketing delivery not confirmed: %s", type(exc).__name__)
-                else:
-                    status = "sent"
-                    sent += 1
-        except asyncio.CancelledError:
-            status = None
-            await asyncio.shield(db.finish(candidate, "uncertain", clock()))
-            raise
-        except Exception as exc:
-            status, stop_batch = "uncertain", True
-            log.warning("marketing operation failed: %s", type(exc).__name__)
-        finally:
-            # Claim was committed before sending, even if finalization fails.
-            if status is not None:
-                try:
-                    await db.finish(candidate, status, clock())
-                except Exception as exc:
-                    log.warning("marketing status write failed: %s", type(exc).__name__)
-        if stop_batch:
-            break
-        await sleeper(1.0)
+        from src.core import erasure_gate
+        with erasure_gate.request(candidate.user_id) as allowed:
+            if not allowed:
+                continue
+            if not await db.claim(candidate, cfg, clock()):
+                continue
+            status = "cancelled"
+            stop_batch = False
+            try:
+                # Consent can change while a claimed event is waiting.
+                if await db.still_eligible(candidate, cfg, clock()):
+                    text, keyboard = reminder(candidate)
+                    try:
+                        await asyncio.wait_for(
+                            bot.send_message(candidate.user_id, text, reply_markup=keyboard,
+                                             disable_notification=True, parse_mode=None),
+                            timeout=20,
+                        )
+                    except TelegramForbiddenError:
+                        status = "refused"
+                    except TelegramRetryAfter:
+                        status, stop_batch = "failed", True
+                    except TelegramBadRequest:
+                        status = "failed"
+                    except Exception as exc:
+                        # Network error may be AFTER actual delivery. Never resend.
+                        status, stop_batch = "uncertain", True
+                        log.warning("marketing delivery not confirmed: %s", type(exc).__name__)
+                    else:
+                        status = "sent"
+                        sent += 1
+            except asyncio.CancelledError:
+                status = None
+                await asyncio.shield(db.finish(candidate, "uncertain", clock()))
+                raise
+            except Exception as exc:
+                status, stop_batch = "uncertain", True
+                log.warning("marketing operation failed: %s", type(exc).__name__)
+            finally:
+                # Claim was committed before sending, even if finalization fails.
+                if status is not None:
+                    try:
+                        await db.finish(candidate, status, clock())
+                    except Exception as exc:
+                        log.warning("marketing status write failed: %s", type(exc).__name__)
+            if stop_batch:
+                break
+            await sleeper(1.0)
     return sent
 
 

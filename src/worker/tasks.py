@@ -1065,10 +1065,29 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     await repo.dispose_engine()
 
 
+def _guard_erasure(fn):
+    from functools import wraps
+    from src.db import erasure
+
+    @wraps(fn)
+    async def guarded(ctx, job_id, *args):
+        job = await repo.get_job(job_id)
+        if job is None:
+            return {"skipped": "missing"}
+        async with repo.session() as session:
+            # Wait instead of skipping a paid queued job on contention.
+            # Recheck after the lock: the job might have been erased.
+            await erasure.worker_lock(session, job.user_id)
+            if await repo.get_job(job_id) is None:
+                return {"skipped": "missing"}
+            return await fn(ctx, job_id, *args)
+    return guarded
+
+
 class WorkerSettings:
     """Пул `cpu`: ffmpeg и рендер. Тяжёлый, поэтому параллелизм маленький."""
 
-    functions = [process_job, rerender_job]
+    functions = [_guard_erasure(process_job), _guard_erasure(rerender_job)]
     cron_jobs = []
     on_startup = startup
     on_shutdown = shutdown
@@ -1148,7 +1167,7 @@ class GpuWorkerSettings(WorkerSettings):
     max_tries = WorkerSettings.max_tries
     keep_result = WorkerSettings.keep_result
 
-    functions = [process_job]
+    functions = [_guard_erasure(process_job)]
     queue_name = QUEUE_GPU
     max_jobs = 1
     job_timeout = JOB_TIMEOUT

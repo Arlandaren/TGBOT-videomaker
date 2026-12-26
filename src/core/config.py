@@ -175,6 +175,7 @@ class Settings(BaseSettings):
     bot_upload_timeout_s: float = 900.0
 
     admin_ids: list[int] = Field(default_factory=list)
+    admin_erasure_enabled: bool = False  # enable only after all workers run the erasure guard
     # Both this master gate and explicit administrator scenario enablement
     # are required. Each recipient must explicitly opt in separately.
     marketing_dispatch_allowed: bool = False

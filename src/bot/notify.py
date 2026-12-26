@@ -41,6 +41,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat, Message
 from sqlalchemy import func, select
 
 from src.bot import stats
+from src.core import erasure_gate
 from src.core.config import settings
 from src.core.i18n import TEXTS, stage_title
 from src.db import audit, repo
@@ -408,6 +409,13 @@ async def new_failures(since: datetime, until: datetime) -> list[tuple[datetime,
 
 
 async def poll_once(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None = None) -> int:
+    with erasure_gate.publishing() as allowed:
+        if not allowed:
+            return 0
+        return await poll_once_guarded(bot, path=path, now=now)
+
+
+async def poll_once_guarded(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None = None) -> int:
     """Отослать всё накопившееся. Отметка сдвигается после КАЖДОГО ушедшего
     сообщения: сбой Telegram оставляет остаток на следующий проход."""
     state = load_state(path)
@@ -563,6 +571,13 @@ def activity_text(event: ActivityEvent, username: str | None = None,
 
 
 async def poll_activity(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None = None) -> int:
+    with erasure_gate.publishing() as allowed:
+        if not allowed:
+            return 0
+        return await poll_activity_guarded(bot, path=path, now=now)
+
+
+async def poll_activity_guarded(bot: Bot, *, path: Path = STATE_FILE, now: datetime | None = None) -> int:
     state = load_state(path)
     if state is None:
         return 0

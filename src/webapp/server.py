@@ -44,6 +44,7 @@ from aiogram.types import LabeledPrice
 from aiohttp import web
 
 from src.core.video_limits import LONG_VIDEO_SECONDS, LONG_VIDEO_MAX_MB, long_video_error, long_space_ok
+from src.core import erasure_gate
 from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings, STARTER_TOKENS, starter_package
 from src.core import looks
 from src.core.geometry import load_metrics, metrics_for, space_width
@@ -550,6 +551,20 @@ def _job_view(
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
     if not request.path.startswith("/api/"):
+        job_id = request.match_info.get("job_id")
+        if job_id and (request.path.startswith("/media/") or request.path.startswith("/cover/")):
+            cfg = request.app[CFG_KEY]
+            media_id = f"edit-music:{job_id}" if request.path.endswith(".music.m4a") else job_id
+            if check_media_token(media_id, request.query.get("t", ""), cfg.bot_token):
+                try:
+                    job = await repo.get_job(job_id)
+                except ValueError:
+                    job = None
+                if job is not None:
+                    with erasure_gate.request(job.user_id) as allowed:
+                        if not allowed:
+                            return _json_error(409, t("api.blocked", _browser_lang(request)))
+                        return await handler(request)
         return await handler(request)
     cfg = request.app[CFG_KEY]
     header = request.headers.get("Authorization", "")
@@ -559,7 +574,10 @@ async def auth_middleware(request: web.Request, handler):
     except AuthError as e:
         return _json_error(401, str(e))
     request[USER_KEY] = user
-    return await handler(request)
+    with erasure_gate.request(user.id) as allowed:
+        if not allowed:
+            return _json_error(409, t("api.blocked", _browser_lang(request)))
+        return await handler(request)
 
 
 # Only explicit user-facing operations, never the polling GETs, raw paths, query
@@ -1302,13 +1320,16 @@ async def upload_cancel(request: web.Request) -> web.Response:
 async def _notify_queued_job(bot: Bot, job: Job, chat_id: int, text: str, preset: str) -> None:
     from src.bot.handlers.video import watch_job
 
-    try:
-        sent = await bot.send_message(chat_id, text)
-        await repo.update_job(job.id, status_message_id=sent.message_id)
-    except Exception:  # чат может быть недоступен, но результат уже виден в Mini App
-        log.warning("задача %s: не удалось отправить статус в чат", job.id, exc_info=True)
-        return
-    watch_job(bot, chat_id, sent.message_id, str(job.id), preset)
+    with erasure_gate.request(job.user_id) as allowed:
+        if not allowed or await repo.get_job(job.id) is None:
+            return
+        try:
+            sent = await bot.send_message(chat_id, text)
+            await repo.update_job(job.id, status_message_id=sent.message_id)
+        except Exception:  # чат может быть недоступен, но результат уже виден в Mini App
+            log.warning("задача %s: не удалось отправить статус в чат", job.id, exc_info=True)
+            return
+        watch_job(bot, chat_id, sent.message_id, str(job.id), preset)
 
 
 JOB_NOTIFICATIONS_KEY = web.AppKey("job_notifications", set)

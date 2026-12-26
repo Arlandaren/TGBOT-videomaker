@@ -2324,7 +2324,7 @@ async def wata_order(request: web.Request) -> web.Response:
             create = repo.create_starter_wata_order if tokens == STARTER_TOKENS else repo.create_wata_order
             order = await create(user_id=user.id, tokens=package.tokens, rub=package.rub, amount_minor=amount)
         except repo.StarterUnavailable as e:
-            return await _fail(request, 409, e.reason)
+            return await _fail(request, 409, e.reason, extra={"code": e.reason})
     request.setdefault(ACTIVITY_KEY, {})["reference_id"] = order.id
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=cfg.wata_link_minutes)
     try:
@@ -2342,7 +2342,9 @@ async def wata_order(request: web.Request) -> web.Response:
         return await _fail(request, 503, "api.pay_failed")
     await repo.set_wata_link(order.id, link.link_id, expires_at)
     log.info("wata: заказ %s — %d токенов, %d ₽", order.id, package.tokens, package.rub)
-    return web.json_response({"order_id": str(order.id), "url": link.url})
+    return web.json_response({"order_id": str(order.id), "url": link.url,
+                              "tokens": package.tokens, "expires_at": expires_at.isoformat(),
+                              "server_now": datetime.now(timezone.utc).isoformat()})
 
 
 async def wata_order_status(request: web.Request) -> web.Response:
@@ -2359,8 +2361,15 @@ async def wata_order_status(request: web.Request) -> web.Response:
     order = await repo.get_wata_order(raw)
     if order is None or order.user_id != user.id:
         return await _fail(request, 404, "api.order_not_found")
+    now = datetime.now(timezone.utc)
+    final = orders.is_final(order) or order.status == "link_failed"
     return web.json_response({
-        "status": order.status, "final": orders.is_final(order), "credited": order.credited,
+        "status": order.status, "final": final, "credited": order.credited,
+        "tokens": order.tokens,
+        "expires_at": order.expires_at.isoformat() if order.expires_at else None,
+        "server_now": now.isoformat(),
+        "link_open": bool(order.link_id and order.expires_at and order.expires_at > now
+                          and not final and order.status in ("created", "pending", "declined")),
     })
 
 
@@ -2466,7 +2475,7 @@ async def invoice(request: web.Request) -> web.Response:
     if tokens == STARTER_TOKENS:
         reason = await repo.starter_checkout_reason(db_user.id)
         if reason:
-            return await _fail(request, 409, reason)
+            return await _fail(request, 409, reason, extra={"code": reason})
     if package is None:
         return await _fail(request, 400, "api.unknown_package")
     amount = tokens_text(tokens, lang)

@@ -204,7 +204,13 @@ const I18N = {
     "method.card": "Visa / Mastercard (Европа) 🌍", "method.sbp": "СБП 💳", "method.crypto": "Криптовалюта 🪙",
     "method.stars": "Telegram Stars ⭐", "method.from": "от {n} ₽",
     "pay.opening": "Открываю оплату…", "pay.waiting": "Ждём оплату. После оплаты вернитесь в приложение: токены придут в течение минуты",
-    "pay.not_paid": "Оплата не прошла. Деньги не списаны. Попробуйте ещё раз или выберите другой способ.",
+    "pay.not_paid": "Оплата пока не подтверждена. Если банк уже списал деньги, дождитесь обновления баланса или обратитесь в поддержку.",
+    "pay.resume": "Вернуться к оплате",
+    "pay.resume_live": "Есть незавершённая оплата. Вернись по той же ссылке, повторный заказ не нужен.",
+    "pay.resume_wait": "Есть незавершённая оплата. Вернись в ранее открытое окно банка или дождись проверки статуса.",
+    "pay.resume_expired": "Ссылка оплаты истекла. Если оплата уже начата, дождись подтверждения банка.",
+    "pay.resume_check": "Проверяем ранее начатую оплату…",
+    "pay.resume_unavailable": "Не удалось открыть ссылку. Вернись в окно банка или дождись проверки статуса.",
     "pay.title": "Оплата", "pay.update": "Обновите Telegram: эта версия не поддерживает оплату звёздами.",
     "pay.failed": "Оплата не прошла", "pay.failed_text": "Звёзды не списаны. Попробуйте ещё раз.",
     "pay.crediting": "Оплачено. Зачисляю…", "pay.credited": "Зачислено: {n} {w}.", "pay.later": "Оплата прошла, баланс обновится через минуту.",
@@ -447,7 +453,13 @@ const I18N = {
     "method.card": "Visa / Mastercard (Europe) 🌍", "method.sbp": "SBP 💳", "method.crypto": "Crypto 🪙",
     "method.stars": "Telegram Stars ⭐", "method.from": "from {n} ₽",
     "pay.opening": "Opening the payment page…", "pay.waiting": "Waiting for payment. Return to the app after paying. Tokens will arrive within a minute",
-    "pay.not_paid": "The payment didn't go through. Nothing was charged. Try again or choose another payment method.",
+    "pay.not_paid": "Payment has not been confirmed yet. If your bank charged you, wait for a balance update or contact support.",
+    "pay.resume": "Return to payment",
+    "pay.resume_live": "A checkout is still open. Return to the same link; no new order is needed.",
+    "pay.resume_wait": "A checkout is still open. Return to the bank window opened earlier or wait for the status check.",
+    "pay.resume_expired": "The payment link has expired. If you already started paying, wait for the bank to confirm.",
+    "pay.resume_check": "Checking your earlier checkout…",
+    "pay.resume_unavailable": "We couldn't reopen this link. Return to the bank window or wait for the status check.",
     "pay.title": "Payment", "pay.update": "Please update Telegram. This version doesn't support payments with Stars.",
     "pay.failed": "Payment failed", "pay.failed_text": "No Stars were charged. Please try again.",
     "pay.crediting": "Paid. Adding to your balance…", "pay.credited": "Added: {n} {w}.", "pay.later": "Payment received; your balance will update in a minute.",
@@ -3071,7 +3083,9 @@ function renderTariffs() {
     : (stars ? tr("pay.button", { n: chosen.stars })
       : tr("pay.button_rub", { n: `${method.approx ? "≈ " : ""}${fmtRub(chosen.rub)}` }));
   $("#pay-sub").textContent = chosen ? tr("pay.sub", { n: chosen.tokens, w: tokensWord(chosen.tokens) }) : "";
-  $("#pay").hidden = !chosen || !method;
+  const pending = activeWata();
+  $("#pay").hidden = !chosen || !method || !!pending;
+  renderWataResume();
 }
 
 // Способы оплаты как их прислал сервер: СБП через WATA и звёзды.
@@ -3106,66 +3120,170 @@ function renderPayMethods(pkg) {
 // спрашиваем у сервера. Сам сервер узнаёт об оплате фоновым опросом WATA (её
 // лимит — запрос раз в 45 секунд), поэтому токены приходят в пределах минуты
 // после оплаты. Возврат из браузера сам по себе ничего не подтверждает.
+// The payable URL only comes from an authorized response in this page.
+// Store the order id only; after reload the server can confirm status but cannot retrieve the URL.
+let wataPending = null;
 let wataWatch = null;
+let wataCheck = null;
+const wataId = (id) => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+function wataUrl(value) {
+  try {
+    const u = new URL(value);
+    return u.origin === "https://payment.wata.pro" && !u.username && !u.password &&
+      /^\/pay-form\/[A-Za-z0-9_-]+\/?$/.test(u.pathname) && !u.search && !u.hash ? u.href : null;
+  } catch (_) { return null; }
+}
+const wataOwner = () => String(state.boot?.user?.id ?? "");
+const wataKey = () => "cliply-wata-order:" + wataOwner();
+function activeWata() { return wataPending && wataPending.owner === wataOwner() ? wataPending : null; }
+function rememberWata(p) {
+  wataPending = p;
+  try { sessionStorage.setItem(wataKey(), p.id); } catch (_) {}
+}
+function clearWata(p) {
+  if (activeWata() !== p) return;
+  if (wataWatch) wataWatch.stop();
+  wataPending = null;
+  try { if (sessionStorage.getItem(wataKey()) === p.id) sessionStorage.removeItem(wataKey()); } catch (_) {}
+  if (state.screen === "tariffs") renderTariffs();
+}
+function renderWataResume() {
+  const p = activeWata(), box = $("#wata-resume"), button = $("#wata-resume-button");
+  box.hidden = !p;
+  if (!p) { button.hidden = true; return; }
+  const live = p.verified && p.linkOpen && Date.now() < p.validUntil;
+  $("#wata-resume-status").textContent = tr(!p.verified ? "pay.resume_check"
+    : !live ? "pay.resume_expired" : p.url ? "pay.resume_live" : "pay.resume_wait");
+  button.hidden = !(live && p.url);
+}
+function restoreWata() {
+  if (activeWata()) return;
+  let id;
+  try { id = sessionStorage.getItem(wataKey()); } catch (_) {}
+  if (!wataId(id)) return;
+  const p = { owner: wataOwner(), id, url: null, tokens: null, verified: false, validUntil: 0, linkOpen: false };
+  rememberWata(p);
+  watchWata(p);
+}
+async function checkWata(p) {
+  if (activeWata() !== p) return;
+  if (wataCheck?.p === p) return wataCheck.promise;
+  const promise = (async () => {
+    try {
+      const st = await api("/api/wata/orders/" + p.id);
+      if (activeWata() !== p) return;
+      if (!Number.isSafeInteger(st.tokens) || st.tokens <= 0 || (p.tokens !== null && p.tokens !== st.tokens)) {
+        p.verified = false; p.linkOpen = false; return;
+      }
+      p.tokens = st.tokens;
+      if (st.credited) {
+        clearWata(p);
+        haptic("success");
+        await refreshBoot();
+        toast(tr("pay.credited", { n: st.tokens, w: tokensWord(st.tokens) }));
+        return;
+      }
+      if (st.final) {
+        clearWata(p);
+        if (st.status !== "mismatch" && st.status !== "paid") popup(tr("pay.failed"), tr("pay.not_paid"));
+        return;
+      }
+      const expiry = Date.parse(st.expires_at), now = Date.parse(st.server_now);
+      p.verified = true;
+      p.linkOpen = st.link_open === true && Number.isFinite(expiry) && Number.isFinite(now) && expiry > now;
+      p.validUntil = p.linkOpen ? Date.now() + (expiry - now) : 0;
+      if (!p.linkOpen) p.url = null;
+      if (state.screen === "tariffs") renderTariffs();
+    } catch (e) {
+      if (activeWata() !== p) return;
+      if (e.status === 404 || e.status === 403) clearWata(p);
+      else { p.verified = false; p.linkOpen = false; if (state.screen === "tariffs") renderTariffs(); }
+    }
+  })();
+  wataCheck = { p, promise };
+  try { await promise; } finally { if (wataCheck?.promise === promise) wataCheck = null; }
+}
+async function resumeWata(p) {
+  if (activeWata() !== p) return;
+  await checkWata(p);
+  if (activeWata() !== p) return;
+  const url = p.url && wataUrl(p.url);
+  if (!p.verified || !p.linkOpen || Date.now() >= p.validUntil || !url) {
+    popup(tr("pay.title"), tr("pay.resume_unavailable")); return;
+  }
+  if (tg && tg.openLink) tg.openLink(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
+}
+async function existingWata(tokens) {
+  const p = activeWata();
+  if (!p) return false;
+  await checkWata(p);
+  // Even if the earlier checkout just settled, consume this click. A new
+  // order needs a fresh intentional click on the now-unblocked payment CTA.
+  if (activeWata() === p) { renderWataResume(); toast(tr("pay.resume_wait")); }
+  return true;
+}
 async function buyWata(tokens) {
   haptic();
+  if (await existingWata(tokens)) return;
   toast(tr("pay.opening"));
   let order;
   try {
     order = await api("/api/wata/orders", { method: "POST", body: { tokens } });
   } catch (e) {
     hideToast();
-    if (e.status === 409) { await refreshBoot().catch(() => {}); if (state.screen === "tariffs") renderTariffs(); }
+    if (e.status === 409) {
+      await refreshBoot().catch(() => {});
+      if (e.data?.code === "pay.starter_pending" && await existingWata(tokens)) return;
+      if (state.screen === "tariffs") renderTariffs();
+    }
     popup(tr("err.title"), e.message);
     return;
   }
-  if (tg && tg.openLink) tg.openLink(order.url);
-  else window.open(order.url, "_blank");
-  watchWata(order.order_id, tokens);
+  if (!wataId(order.order_id) || order.tokens !== tokens) {
+    popup(tr("err.title"), tr("pay.resume_unavailable")); return;
+  }
+  const p = { owner: wataOwner(), id: order.order_id, url: wataUrl(order.url), tokens,
+    verified: false, linkOpen: false, validUntil: 0 };
+  rememberWata(p);
+  if (state.screen === "tariffs") renderTariffs();
+  watchWata(p);
+  await resumeWata(p);
 }
-
-function watchWata(orderId, tokens) {
+function watchWata(p) {
   if (wataWatch) wataWatch.stop();
   const started = Date.now();
-  let timer = null;
-  let stopped = false;
+  let timer = null, stopped = false, checking = false;
   const stop = () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", now); };
   const check = async () => {
-    if (stopped) return;
-    try {
-      const st = await api(`/api/wata/orders/${orderId}`);
-      if (st.credited) {
-        stop();
-        haptic("success");
-        await refreshBoot();
-        toast(tr("pay.credited", { n: tokens, w: tokensWord(tokens) }));
-        return;
-      }
-      if (st.final && st.status !== "paid") {
-        stop();
-        if (st.status !== "mismatch") popup(tr("pay.failed"), tr("pay.not_paid"));
-        return;
-      }
-    } catch (_) { /* сеть мигнула — спросим ещё раз */ }
-    // Ссылка WATA живёт час; дальше доспросит фоновый опрос в боте.
-    if (Date.now() - started < 75 * 60 * 1000) timer = setTimeout(check, 4000);
+    if (stopped || checking || activeWata() !== p) return;
+    checking = true;
+    clearTimeout(timer);
+    try { await checkWata(p); }
+    finally {
+      checking = false;
+      if (!stopped && activeWata() === p && Date.now() - started < 75 * 60 * 1000) timer = setTimeout(check, 4000);
+    }
   };
-  // Вернулись из браузера — спрашиваем сразу, не дожидаясь таймера.
   const now = () => { if (document.visibilityState === "visible") { clearTimeout(timer); check(); } };
   document.addEventListener("visibilitychange", now);
   wataWatch = { stop };
-  toast(tr("pay.waiting"));
-  timer = setTimeout(check, 4000);
+  timer = setTimeout(check, 0);
 }
 
 async function buy(tokens) {
   haptic();
+  if (await existingWata(tokens)) return;
   if (!tg || !tg.openInvoice) { popup(tr("pay.title"), tr("pay.update")); return; }
   let link;
   try {
     link = (await api("/api/invoice", { method: "POST", body: { tokens } })).link;
   } catch (e) {
-    if (e.status === 409) { await refreshBoot().catch(() => {}); if (state.screen === "tariffs") renderTariffs(); }
+    if (e.status === 409) {
+      await refreshBoot().catch(() => {});
+      if (e.data?.code === "pay.starter_pending" && await existingWata(tokens)) return;
+      if (state.screen === "tariffs") renderTariffs();
+    }
     popup(tr("err.title"), e.message);
     return;
   }
@@ -5303,6 +5421,9 @@ async function main() {
   addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeSheet(); });
   $("#history-open").addEventListener("click", openHistory);
   // Пока заказ создаётся, кнопка заперта: двойное нажатие заводило два заказа.
+  $("#wata-resume-button").addEventListener("click", () => {
+    const p = activeWata(); if (p) resumeWata(p).catch(() => {});
+  });
   $("#pay").addEventListener("click", async () => {
     const btn = $("#pay");
     if (!state.pkg || !state.payMethod || btn.disabled) return;
@@ -5345,6 +5466,7 @@ async function main() {
     if (document.visibilityState === "visible" && state.boot && !state.boot.user.clean_export_unlocked)
       refreshBoot().catch(() => {});
   });
+  restoreWata();
   go(query.get("screen") || (state.trialTarget && state.boot.user.clean_export_unlocked ? "videos" : "home"), { push: false });
   if (!["home", "videos", "studio", "cover"].includes(state.screen)) loadJobs();
 }

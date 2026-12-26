@@ -230,39 +230,18 @@ TEXTS: dict[str, dict[str, str]] = {
 
     # ------------------------------------------------------------ старт и помощь
     "start.welcome": {
-        "ru": (
-            "Привет! Я {brand}. Превращаю видео, где вы говорите на камеру, в готовые ролики для Reels.\n\n"
-            "✅ Убираю паузы и «эээ»\n"
-            "✅ Кадрирую видео под вертикальный формат\n"
-            "✅ Добавляю субтитры и графику по смыслу\n\n"
-            "Готовый ролик придёт в чат. Его можно поправить в редакторе."
-        ),
-        "en": (
-            "Hi! I'm {brand}. I turn talking-to-camera videos into ready-to-share reels.\n\n"
-            "✅ Cut pauses and filler sounds\n"
-            "✅ Reframe your video vertically\n"
-            "✅ Add captions and relevant visuals\n\n"
-            "You'll get the finished reel in this chat. You can fine-tune it in the editor."
-        ),
+        "ru": "{brand} превращает ваши видео в готовые Reels и Shorts. Убирает паузы, добавляет субтитры и графику.",
+        "en": "{brand} turns your videos into ready-to-share Reels and Shorts. Cuts pauses, adds captions and visuals.",
     },
-    "start.trial": {"ru": "🎁 Первый ролик: бесплатное превью с водяным знаком. Стартовый пакет за 199 ₽ (СБП при доступности) или 136 ⭐ открывает оригинал без знака и даёт 23 токена на следующий ролик. Только первая покупка.", "en": "🎁 Your first reel: a free watermarked preview. The starter pack (136 ⭐ or 199 ₽ via SBP where available) unlocks the clean original and adds 23 tokens for your next reel. First purchase only."},
+    "start.trial": {
+        "ru": "🎁 Первый ролик: бесплатное превью с водяным знаком. Без знака — после первого пополнения.",
+        "en": "🎁 Your first reel: a free watermarked preview. Unlock the clean video with your first top-up.",
+    },
     "btn.try_free": {"ru": "🎁 Попробовать бесплатно", "en": "🎁 Try for free"},
     "btn.channel": {"ru": "Официальный канал", "en": "Official channel"},
     "start.steps": {
-        "ru": (
-            "✨ Три шага до готового ролика:\n\n"
-            "1. Загрузите видео, где вы говорите на камеру.\n"
-            "2. Выберите стиль монтажа.\n"
-            "3. Заберите готовый ролик в чате.\n\n"
-            "Подойдёт и горизонтальное видео. Длительность: от {min_s} с до {max_m} мин.\nГоворите на камеру: субтитры поддерживают кириллицу и латиницу (например русский и английский). Без разборчивой речи ролик не получится. Монтаж обычно занимает около 6–10 минут; готовое видео придёт в чат."
-        ),
-        "en": (
-            "✨ Make a reel in three steps:\n\n"
-            "1. Upload a video of you talking on camera.\n"
-            "2. Pick an editing style.\n"
-            "3. Get your finished reel in this chat.\n\n"
-            "Landscape video works too. Length: {min_s} s to {max_m} min.\nUse clear speech: captions support Cyrillic and Latin scripts (such as Russian and English). Editing usually takes around 6–10 minutes; your result arrives in chat."
-        ),
+        "ru": "Загрузите видео с речью и выберите стиль. ИИ смонтирует ролик и пришлёт его сюда.",
+        "en": "Upload a video with speech and pick a style. AI will edit your reel and send it here.",
     },
     "btn.begin": {"ru": "Приступить", "en": "Get started"},
     "btn.topup": {"ru": "Пополнить баланс", "en": "Top up"},
@@ -483,6 +462,10 @@ TEXTS: dict[str, dict[str, str]] = {
               "Горизонтальное видео тоже подойдёт. Кадрирую его в 9:16.",
         "en": "🎬 What videos work?\nFrom {min_s} s to {max_m} min of you talking on camera. "
               "Landscape works too. I'll crop it to 9:16.",
+    },
+    "faq.speech": {
+        "ru": "Нужна разборчивая речь. Субтитры поддерживают кириллицу и латиницу (например, русский и английский). Обычно монтаж занимает 6–10 минут.",
+        "en": "Use clear speech. Captions support Cyrillic and Latin scripts (such as Russian and English). Editing usually takes 6–10 minutes.",
     },
     "faq.tokens": {
         "ru": "🪙 Как считаются токены?\nТокены списываются при запуске монтажа. Один ролик стоит "

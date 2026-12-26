@@ -1,0 +1,53 @@
+name: Editorial depth backend isolated visual proof
+on:
+  push:
+    branches: ["codex/editorial-depth-proof-20261226"]
+permissions:
+  contents: read
+jobs:
+  backend-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: render/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated renderer and local fixture dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=4 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=4 -o Acquire::http::Timeout=30 install -y --no-install-recommends ffmpeg
+          python -m pip install 'pydantic==2.13.5' 'pydantic-settings==2.15.0' 'numpy==2.2.6' 'Pillow==12.3.0'
+          npm --prefix render ci --no-audit --no-fund
+          cd render && npx tsc --noEmit -p . && npm run browser
+      - name: Generate backend-issued full and fallback plans, no provider calls
+        env:
+          PYTHONPATH: .
+        run: python render/editorial-depth-proof.py generate
+      - name: Render all four original 3-second proof clips
+        run: |
+          for kind in foreground masked missing partial; do
+            node render/render.mjs < .proof-assets/depth/$kind.json
+          done
+      - name: Verify decoded frames and make comparison sheet
+        env:
+          PYTHONPATH: .
+        run: python render/editorial-depth-proof.py verify
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: editorial-depth-backend-proof
+          path: |
+            .proof-output/*.mp4
+            .proof-output/*.json
+            .proof-output/depth-contact.jpg
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3

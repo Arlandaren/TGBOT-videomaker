@@ -114,6 +114,8 @@ jobs:
             tests/test_admin_erasure.py \
             tests/test_notify.py \
             tests/test_bot_access.py \
+            tests/test_bot_texts_brandly.py \
+            tests/test_conversion_ui.py \
             tests/test_webapp_auth.py \
             tests/test_webapp_server.py \
             tests/test_video_limits.py \

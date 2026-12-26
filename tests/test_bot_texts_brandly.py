@@ -36,7 +36,7 @@ def _rows(markup):
 
 def test_welcome_buttons_green_trial_and_neutral_channel():
     kb = keyboards.welcome_inline_keyboard("ru", trial=True)
-    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)], [("Напоминания и предложения", None)]]
+    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)]]
     assert kb.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com/?screen=edit"
     assert kb.inline_keyboard[1][0].url == "https://t.me/brand_channel"
 
@@ -48,7 +48,18 @@ def test_trial_welcome_falls_back_without_current_app_url():
 
 def test_no_channel_button_without_a_channel(monkeypatch):
     monkeypatch.setattr(keyboards.settings, "channel_url", "")
-    assert _rows(keyboards.welcome_inline_keyboard("ru")) == [[("Начать монтаж", "success")], [("Напоминания и предложения", None)]]
+    assert _rows(keyboards.welcome_inline_keyboard("ru")) == [[("Начать монтаж", "success")]]
+
+
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_welcome_keeps_free_preview_terms_but_stays_short(lang):
+    paid = common.welcome_text(lang, trial=False)
+    trial = common.welcome_text(lang, trial=True)
+    assert len(paid) <= 140
+    assert len(trial) <= 225
+    assert t("start.trial", lang) in trial and t("start.trial", lang) not in paid
+    assert len(t("start.steps", lang)) <= 100
+    assert "120" not in trial
 
 
 def test_bottom_menu_colours():
@@ -195,8 +206,9 @@ async def test_every_inline_button_answers(monkeypatch, action):
     if action == "start":
         (text, markup), = msg.sent
         assert "🎁 Первый ролик: бесплатное превью с водяным знаком" in text
-        assert _rows(markup) == [[("Приступить", "success")]]
-        assert markup.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com"
+        assert len(text) < 205 and "120 МиБ" not in text
+        assert _rows(markup) == [[("🎁 Попробовать бесплатно", "success")]]
+        assert markup.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com/?screen=edit"
 
 
 async def test_become_partner_in_the_chat_switches_the_message_in_place(monkeypatch):

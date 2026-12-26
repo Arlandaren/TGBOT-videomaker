@@ -138,17 +138,12 @@ async def run_action(action: str | None, message: Message, db_user, bot: Bot, us
     if action == "start":
         # Инлайн-кнопка несёт СВЕЖИЙ адрес приложения — в отличие от клавиатуры,
         # которая лежит в чате с прошлого запуска.
-        text = t(
-            "start.steps", lang,
-            min_s=f"{settings.min_video_seconds:.0f}",
-            max_m=f"{settings.max_video_minutes:.0f}",
-        )
-        if settings.max_video_seconds > 180:
-            text += "\n\n" + t("video.long_requirements", lang)
-        if can_try_first_reel(db_user):
+        text = t("start.steps", lang)
+        trial = can_try_first_reel(db_user)
+        if trial:
             text += f"\n\n{t('start.trial', lang)}"
         await message.answer(
-            text, reply_markup=app_keyboard(None, lang, "btn.begin", "start", style="success"),
+            text, reply_markup=app_keyboard("edit", lang, "btn.try_free" if trial else "btn.begin", "start", style="success"),
         )
     elif action == "balance":
         done = db_user.videos_done or 0
@@ -293,8 +288,12 @@ def faq_text(lang: str) -> str:
     return "\n\n".join([
         t("faq.title", lang),
         price,
-        t("faq.limits", lang, min_s=f"{settings.min_video_seconds:.0f}",
-          max_m=f"{settings.max_video_minutes:.0f}"),
+        "\n".join(filter(None, [
+            t("faq.limits", lang, min_s=f"{settings.min_video_seconds:.0f}",
+              max_m=f"{settings.max_video_minutes:.0f}"),
+            t("faq.speech", lang),
+            t("video.long_requirements", lang) if settings.max_video_seconds > 180 else "",
+        ])),
         t("faq.tokens", lang, cost=cost),
         storage,
         t("faq.more", lang),

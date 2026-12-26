@@ -58,3 +58,15 @@ def test_direct_edit_and_resume_markup_contract():
     assert 'data-screen="edit"' in HTML and 'id="file-input"' in HTML
     assert 'id="wata-resume"' in HTML and 'id="wata-resume-button"' in HTML
     assert 'restoreWata();\n  go(query.get("screen")' in APP
+
+
+def test_upload_first_screen_keeps_technical_details_in_requirements():
+    step = HTML[HTML.index('data-step="1"'):HTML.index('id="layout-seg"')]
+    assert 'data-i18n="edit.s1_title"' in step
+    assert 'data-i18n="edit.speech_hint"' not in step
+    assert 'long-video-hint' not in HTML and 'long-video-hint' not in APP
+    assert HTML.index('id="dropzone"') < HTML.index('id="trial-upload-notice"')
+    requirements = APP[APP.index('$("#requirements").addEventListener'):APP.index('$("#via-chat").addEventListener')]
+    for key in ("req.duration", "req.size", "req.long_video", "edit.speech_hint", "req.orientation"):
+        assert key in requirements
+    assert 'notice.textContent = tr("trial.preupload")' in APP

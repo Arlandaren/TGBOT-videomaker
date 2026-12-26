@@ -77,8 +77,16 @@ recover() {
     exit "$status"
 }
 
-# Keep stateful services and the HTTPS URL across app releases.
-compose up --detach --wait --wait-timeout 100 --no-recreate postgres redis tunnel
+# The shared Nginx serves a configured HTTPS address without cloudflared.
+webapp_url=$(compose config --format json | python3 -c '
+import json, sys
+print((json.load(sys.stdin)["services"]["bot"]["environment"].get("WEBAPP_URL") or "").strip())
+')
+if [[ -n "$webapp_url" ]]; then
+    compose up --detach --wait --wait-timeout 100 --no-recreate postgres redis
+else
+    compose up --detach --wait --wait-timeout 100 --no-recreate postgres redis tunnel
+fi
 printf '%s\n' "$image" > "$release/image"
 
 schema_before=

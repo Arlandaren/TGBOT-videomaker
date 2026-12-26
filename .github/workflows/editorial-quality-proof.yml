@@ -1,0 +1,116 @@
+name: Editorial Pop three-way open speech quality comparison
+on:
+  push:
+    branches: ["codex/editorial-quality-v2-20261226"]
+permissions:
+  contents: read
+jobs:
+  render:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: production
+            ref: ec6fb4d6fcf9098eeaf406ad76f26be3c2e0de5c
+          - variant: editorial-v1
+            ref: 976758b1f464940b0490a97206bec2053929862d
+          - variant: quality-v2
+            ref: ${{ github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ASR_BACKEND: faster_whisper
+      WHISPER_LANGUAGE: en
+      WHISPER_MODEL: small
+      WHISPER_DEVICE: cpu
+      WHISPER_COMPUTE_TYPE: int8
+      WHISPER_CPU_THREADS: '2'
+      WHISPER_BEAM_SIZE: '3'
+      ALIGN_WORDS: '0'
+      VOICE_AI: 'off'
+      EDITORIAL_QA_ENABLED: 'false'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: repo
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: repo/render/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install local video dependencies and compile renderer
+        run: |
+          sudo apt-get -o Acquire::Retries=4 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=4 -o Acquire::http::Timeout=30 install -y --no-install-recommends ffmpeg
+          python -m pip install 'pydantic==2.13.5' 'pydantic-settings==2.15.0' 'numpy==2.2.6' 'Pillow==12.3.0' 'faster-whisper==1.2.1' 'ctranslate2==4.8.1' 'av==18.1.0' 'onnxruntime==1.29.0' 'opencv-python-headless==4.12.0.88' 'httpx==0.28.1' 'anthropic==0.69.0'
+          npm --prefix repo/render ci --no-audit --no-fund
+          cd repo/render && npx tsc --noEmit -p . && npm run browser
+      - name: Focused planner and mask regressions in candidate
+        if: matrix.variant == 'quality-v2'
+        working-directory: repo
+        run: |
+          python -m pip install 'SQLAlchemy[asyncio]==2.0.44' 'asyncpg==0.30.0' 'pytest==9.1.1' 'pytest-asyncio==1.4.0'
+          python -m pytest -q tests/test_editorial_quality.py tests/test_editorial.py tests/test_editorial_render_plan.py tests/test_editorial_depth.py
+      - name: Download verified CC BY-SA source
+        run: |
+          mkdir -p .quality-source
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 120 -A 'CliplyOpenLicenseProof/1.0 (https://github.com/kirichsedykh25-svg/TGBOT-videomaker)' 'https://upload.wikimedia.org/wikipedia/commons/9/94/WIKITONGUES-_Mckensie_speaking_English.webm' -o .quality-source/source.webm
+          sha256sum .quality-source/source.webm
+      - name: Actual local ASR/director/render for exact revision
+        working-directory: repo
+        env:
+          PYTHONPATH: .
+        run: python ../harness/render/editorial-quality-proof.py '${{ matrix.variant }}' ../.quality-source/source.webm .proof-output
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: editorial-quality-${{ matrix.variant }}
+          path: |
+            repo/.proof-output/*.mp4
+            repo/.proof-output/metrics.json
+            repo/.proof-output/attribution.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+  compare:
+    needs: render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: editorial-quality-*
+          path: .quality-inputs
+      - name: Make matched-time comparison and structural gate report
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install Pillow
+          python render/editorial-quality-proof.py compare .quality-inputs .proof-output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editorial-quality-comparison
+          path: |
+            .proof-output/quality-comparison.jpg
+            .proof-output/comparison.json
+            .proof-output/attribution.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3

@@ -91,5 +91,11 @@
     "saturation": 1.04,
     "gamma": 1.0,
     "vignette": 0.22
+  },
+  "camera": {
+    "enabled": true,
+    "drift_per_s": 0.006,
+    "drift_max": 0.025,
+    "punch_scale": 1.025
   }
 }

@@ -62,17 +62,28 @@ function FloatCard({accent,unit,index,text,reveal,width}:{accent:string;unit:num
    <div style={{height:unit*.007,width:"50%",background:dark?paper:accent,marginTop:unit*.025,borderRadius:unit*.01,opacity:.72}}/>
  </div>;
 }
+// Numeric items are literal transcript labels. No invented axes, trend line,
+// normalized bar heights, or implied relationship between quoted quantities.
 function Chart({accent,unit,width,reveal,items}:{accent:string;unit:number;width:number;reveal:number;items:string[]}){
  const q=smooth(reveal),stack=width<unit*.64;
- return <div style={{position:"relative",marginTop:unit*.018,background:ink,color:paper,padding:unit*.018,borderRadius:unit*.025,boxShadow:shadow}}>
-   <svg aria-hidden width="100%" height={Math.min(unit*.15,width*.28)} viewBox="0 0 400 116" preserveAspectRatio="none" style={{display:"block"}}>
-      <path d="M10 28H390M10 58H390M10 88H390" stroke={paper} opacity=".15" strokeDasharray="5 7"/>
-      <path d="M26 85 C90 80 100 25 167 45 S239 87 288 50 S337 24 375 25" stroke={paper} strokeOpacity=".25" strokeWidth="14" fill="none" strokeLinecap="round"/>
-      <path d="M26 85 C90 80 100 25 167 45 S239 87 288 50 S337 24 375 25" stroke={accent} strokeWidth="9" fill="none" strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100*(1-q)}/>
-      <circle cx="26" cy="85" r="5" fill={paper}/><circle cx="375" cy="25" r="6" fill={paper} opacity={q}/>
-   </svg>
-   {items.length>0&&<div style={{display:"flex",flexDirection:stack?"column":"row",justifyContent:"space-between",gap:unit*.012,borderTop:"1px solid #ffffff33",paddingTop:unit*.012}}>
-   {items.map((s,i)=>{const label=fitWords(s,(width-unit*.05)/(stack?1:Math.max(1,items.length)),unit*(stack?.039:.034),unit*.026);return <span key={i} style={{fontSize:label.size,fontWeight:700,minWidth:0,...wordWrap,opacity:q}}>{label.text}</span>;})}</div>}
+ return <div style={{display:"flex",flexDirection:stack?"column":"row",gap:unit*.014,marginTop:unit*.018}}>
+   {items.map((item,i)=>{const label=fitWords(item,(stack?width:width/Math.max(1,items.length))-unit*.055,unit*.047,unit*.028);return <div key={i} style={{flex:1,minWidth:0,background:paper,color:ink,padding:unit*.018,borderRadius:unit*.018,borderLeft:`${unit*.009}px solid ${accent}`,boxShadow:shadow,opacity:q,transform:`translateY(${(1-q)*unit*.025}px)`,fontSize:label.size,fontWeight:900,lineHeight:1.12,...wordWrap}}>{label.text}</div>})}
+ </div>;
+}
+// Foreground title has its own opaque, high-contrast surface. It stays in a
+// narrow upper/edge zone; only the verified depth path uses oversized letters.
+function ForegroundHero({headline,subtitle,unit,width,accent,progress}:{headline:string;subtitle:string;unit:number;width:number;accent:string;progress:number}){
+ const clean=headline.replace(/\s+([,.])/gu,"$1").replace(/[.,;:]$/u,"");
+ const number=clean.match(/^((?:(?:over|about|around|approximately|nearly|almost|roughly|at least|more than|less than|более|около|примерно|почти|свыше)\s+)?(?:[0-9]+(?:[,. ][0-9]+)*|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)(?:\s+(?:hundred|thousand|million))?))(\s+.+)$/iu);
+ const lines=linesOf(clean,chars(clean)>17).slice(0,2);
+ const pad=unit*.020,inner=width-pad*2-unit*.035;
+ const size=Math.min(unit*.071,inner/(Math.max(1,...lines.map(chars))*.76));
+ const label=fitWords(subtitle,inner,unit*.031,unit*.024);
+ return <div style={{position:"relative",boxSizing:"border-box",background:paper,border:`1px solid #ffffff`,borderRadius:unit*.021,boxShadow:"0 5px 15px #10101855",padding:`${pad*.67}px ${pad}px ${pad*.65}px ${pad+unit*.021}px`,overflow:"hidden"}}>
+ <div style={{position:"absolute",left:0,top:0,bottom:0,width:unit*.010,background:accent,transformOrigin:"top",transform:`scaleY(${progress})`}}/>
+ {number?<div style={{display:"flex",gap:unit*.016,alignItems:"baseline",justifyContent:"center",flexWrap:"wrap"}}><div style={{fontFamily:font,fontWeight:900,fontSize:Math.min(unit*.093,inner/(Math.max(1,chars(number[1]))*.8)),color:accent,lineHeight:1,letterSpacing:"-.055em",transform:`translateY(${(1-progress)*unit*.018}px)`,opacity:progress}}>{number[1]}</div><div style={{fontFamily:font,fontWeight:900,color:ink,fontSize:fitWords(number[2].trim(),inner,unit*.050,unit*.032).size,lineHeight:1.05,opacity:progress}}>{number[2].trim()}</div></div>:<div style={{fontFamily:font,color:ink,fontWeight:900,fontSize:size,lineHeight:1.04,letterSpacing:"-.035em",...wordWrap}}>{lines.map((l,i)=><div key={i} style={{whiteSpace:"nowrap",clipPath:`inset(0 ${(1-progress)*100}% 0 0)`}}>{l}</div>)}</div>}
+ {subtitle&&<div style={{color:ink,fontWeight:700,fontSize:label.size,lineHeight:1.15,marginTop:unit*.009,...wordWrap}}>{label.text}</div>}
+ <div aria-hidden style={{height:unit*.004,width:"100%",background:accent,opacity:.7,transformOrigin:"left",transform:`scaleX(${progress})`,marginTop:unit*.012}}/>
  </div>;
 }
 function Compare({items,accent,unit,width,progress,side}:{items:string[];accent:string;unit:number;width:number;progress:number;side:boolean}){
@@ -84,6 +95,19 @@ function Compare({items,accent,unit,width,progress,side}:{items:string[];accent:
      <span style={{fontSize:unit*.03,fontWeight:800,opacity:.82}}>{String(i+1).padStart(2,"0")}</span><Mark size={unit*.042} color={i===0?paper:accent}/>
    </div><div style={{fontSize:fitWords(s,(side?width:width/Math.max(1,items.length))-unit*.047,unit*.043,unit*.027).size,lineHeight:1.08,fontWeight:800,...wordWrap}}>{fitWords(s,(side?width:width/Math.max(1,items.length))-unit*.047,unit*.043,unit*.027).text}</div>
  </div>)}</div>;
+}
+
+
+function TopListCards({headline,items,accent,unit,width,elapsed,fps}:{headline:string;items:string[];accent:string;unit:number;width:number;elapsed:number;fps:number}){
+ return <div style={{boxSizing:"border-box",background:paper,padding:unit*.015,borderRadius:unit*.018,boxShadow:shadow}}>
+  <div style={{display:"flex",alignItems:"center",gap:unit*.012,fontSize:fitWords(headline,width-unit*.05,unit*.038,unit*.025).size,fontWeight:900,color:ink,marginBottom:unit*.012}}><span style={{width:unit*.014,height:unit*.014,background:accent,borderRadius:unit*.004}}/>{headline.replace(/[.,;:]$/u,"")}</div>
+  <div style={{display:"flex",gap:unit*.010}}>{items.map((item,i)=>{
+   const q=smooth(Math.max(0,Math.min(1,(elapsed-i*fps*.13)/(fps*.27)))); const clean=item.replace(/\s+([,.])/gu,"$1").replace(/[.,;:]$/u,"");
+   const label=fitWords(clean,(width-unit*.06)/items.length,unit*.046,unit*.025);
+   const stat=items.length===1?clean.match(/^((?:(?:over|about|around|approximately|nearly|almost|roughly|at least|more than|less than|более|около|примерно|почти|свыше)\s+)?(?:[0-9]+(?:[,. ][0-9]+)*|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)(?:\s+(?:hundred|thousand|million))?))(\s+.+)$/iu):null;
+   return <div key={i} style={{flex:1,minWidth:0,boxSizing:"border-box",background:i===1?accent:"#EFE8E3",color:i===1?paper:ink,borderRadius:unit*.010,textAlign:"center",fontWeight:900,fontSize:label.size,padding:`${unit*.013}px ${unit*.006}px`,lineHeight:1.05,opacity:q,transform:`translateY(${(1-q)*unit*.025}px)`,...wordWrap}}>{stat?<div style={{display:"flex",alignItems:"baseline",justifyContent:"center",gap:unit*.014,flexWrap:"wrap"}}><span style={{color:accent,fontSize:Math.min(unit*.089,(width-unit*.10)/(Math.max(1,chars(stat[1]))*.8)),fontWeight:900,letterSpacing:"-.045em"}}>{stat[1]}</span><span style={{fontSize:fitWords(stat[2].trim(),width-unit*.08,unit*.048,unit*.030).size,fontWeight:800}}>{stat[2].trim()}</span></div>:label.text}</div>;
+  })}</div>
+ </div>;
 }
 
 export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,camera})=>{
@@ -98,7 +122,8 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
  const items=(scene.items??[]).slice(0,3).map(s=>short(s,34)).filter(Boolean);
  const side=scene.placement==="left"||scene.placement==="right",bottom=scene.placement==="bottom",edge=unit*.058;
  const panel=scene.template==="cards"||scene.template==="chart"||scene.template==="compare";
- const lowerPanel=portrait&&panel;
+ const topList=portrait&&scene.template==="cards"&&scene.placement==="top"&&items.length>0;
+ const lowerPanel=portrait&&panel&&!topList;
  const boxWidth=side?Math.min(width*(lowerPanel?.66:.36),unit*.77):Math.min(width-2*edge,unit*(portrait?1:1.52));
  const maskBlock=scene.behind&&scene.template==="hero"?eligible.find(b=>b.behind&&b.behind.first<=Math.round(scene.start*fps)&&b.behind.last>=Math.round(scene.end*fps)-1&&masks[b.behind.dir]?.length===b.behind.last-b.behind.first+1):undefined;
  const mask=maskBlock?behindStyle(maskBlock,frame,masks,camera):{};
@@ -109,17 +134,18 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
  // Otherwise honor the planner's explicit edge and keep graphics inside its addressable band.
  const base:React.CSSProperties={position:"absolute",pointerEvents:"none",fontFamily:font,width:boxWidth,color:ink,boxSizing:"border-box",opacity,
  transform:`translateY(${(1-q)*unit*.024*(bottom?1:-1)}px)`,...(side?{[scene.placement==="right"?"right":"left"]:edge,...(lowerPanel?{bottom:height*.16}:{top:height*.14})}:
- {left:(width-boxWidth)/2,...(lowerPanel?{bottom:height*.145}:{[bottom?"bottom":"top"]:bottom?unit*.13:height*(masked?.022:.052)})})};
+ {left:(width-boxWidth)/2,...(lowerPanel?{bottom:height*.145}:{[bottom?"bottom":"top"]:bottom?unit*.13:height*(masked?.022:scene.template==="hero"||topList?.026:.052)})})};
  const subLabel=fitWords(subtitle,boxWidth,unit*.032,unit*.024);
  const sub=<div style={{fontSize:subLabel.size,fontWeight:800,lineHeight:1.12,marginTop:unit*.016,color:(bottom||lowerPanel)?paper:ink,...titleStroke(unit,bottom||lowerPanel),...wordWrap}}>{subLabel.text}</div>;
  const maxType=side?(lowerPanel?.095:.082):.108;
  const ctaLabel=fitWords(items[0]??"",boxWidth-unit*.22,unit*.043,unit*.028);
  return <AbsoluteFill style={{pointerEvents:"none",...mask}}><div style={base}>
-  {scene.template==="hero"&&<>
-   {!duplicate&&<Type text={headline} unit={unit} width={boxWidth} accent={accent} max={masked?.155:side?.105:.144} force={masked} align="center" progress={q}/>}
+  {scene.template==="hero"&&(masked?<>
+   {!duplicate&&<Type text={headline} unit={unit} width={boxWidth} accent={accent} max={.155} force={true} align="center" progress={q}/>}
    <Strokes color={accent} width={boxWidth} unit={unit} progress={q}/>{subtitle&&sub}
-  </>}
-  {scene.template==="cards"&&<>
+  </>:<ForegroundHero headline={headline} subtitle={subtitle} unit={unit} width={boxWidth} accent={accent} progress={q}/>)}
+  {topList&&<TopListCards headline={headline} items={items} accent={accent} unit={unit} width={boxWidth} elapsed={elapsed} fps={fps}/>}
+  {scene.template==="cards"&&!topList&&<>
    <Type text={headline} unit={unit} width={boxWidth} accent={accent} max={maxType} dark={lowerPanel} progress={q}/>
    {items.length>0&&<div style={{display:"flex",flexDirection:side?"column":"row",justifyContent:"space-between",alignItems:side?"flex-start":"flex-end",gap:unit*.014,marginTop:unit*.030}}>
     {items.map((s,i)=><div key={i} style={{zIndex:i===1?2:1,transform:`translate(${side?(i%2)*unit*.017:0}px,${i%2===0?unit*.015:-unit*.008}px)`}}>

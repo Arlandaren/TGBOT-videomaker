@@ -338,6 +338,31 @@ def _editorial_for_plan(
     return disjoint
 
 
+def _editorial_clear_face(scenes: list[EditorialScene], track: Any, fps: int) -> list[EditorialScene]:
+    """Top editorial ribbon stays above the actual transformed face box.
+
+    A strong tracked face that intrudes into the compact graphic band wins:
+    remove optional scene rather than obscure a person. The ordinary captions
+    and prior masked-title mechanism are untouched. No track means the narrow
+    top band is the conservative (non-segmented) foreground fallback.
+    """
+    if track is None or getattr(track,"fps",None)!=fps:
+        return scenes
+    safe=[]
+    for scene in scenes:
+        if scene.placement!="top" or scene.template not in {"hero","cards"}:
+            safe.append(scene);continue
+        first=math.floor(scene.start*fps+.5);last=math.floor(scene.end*fps+.5)
+        # The compact card/ribbon consumes no more than 16% of portrait height;
+        # require face-box top margin beyond that band (full video coords).
+        points=[track.at(f) for f in range(first,last)]
+        strong=[p for p in points if p is not None and p.conf>=.5]
+        if any(p.cy-p.h*.55<.16 for p in strong):
+            continue
+        safe.append(scene)
+    return safe
+
+
 @dataclass(slots=True)
 class RenderPlan:
     version: int
@@ -1245,6 +1270,7 @@ def build_plan(
     editorial_scenes = _editorial_for_plan(
         edl.editorial_for_timeline(tl), preset_name=ps.name, duration=duration, fps=fps,
     ) if cfg.render_backend != "ass" else []
+    editorial_scenes = _editorial_clear_face(editorial_scenes, track, fps)
     if editorial_scenes:
         # Pilot intentionally has no speaker segmentation/mask. Its typography
         # uses the foreground only. Suppress incidental ordinary b-roll before

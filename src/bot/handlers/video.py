@@ -18,6 +18,7 @@ from aiogram.exceptions import (
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from src.bot.keyboards import app_keyboard, result_keyboard
+from src.core import erasure_gate
 from src.core.config import settings
 from src.core.video_limits import long_video_error, long_space_ok
 from src.core.options import JobOptions, theme_label
@@ -368,6 +369,17 @@ async def _settled(job_id: str) -> tuple[str, str | None] | None:
 
 
 async def _watch(bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str) -> None:
+    if not settings.admin_erasure_enabled:
+        return await _watch_guarded(bot, chat_id, message_id, job_id, preset)
+    job = await repo.get_job(job_id)
+    if job is None:
+        return
+    with erasure_gate.request(job.user_id) as allowed:
+        if allowed and await repo.get_job(job_id) is not None:
+            await _watch_guarded(bot, chat_id, message_id, job_id, preset)
+
+
+async def _watch_guarded(bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str) -> None:
     """Раз в 3 секунды подтягивает прогресс из Redis и правит одно сообщение."""
     lang = await _lang_for_job(job_id)
     queue = await get_queue()
@@ -676,7 +688,7 @@ async def on_rerender(callback: CallbackQuery, bot: Bot) -> None:
     # подделать: без проверки владельца чужой ролик перерендерился бы и ушёл в
     # чат того, кто нажал.
     owner = callback.from_user.id if callback.from_user else None
-    if job is not None and job.user_id != owner and owner not in settings.admin_ids:
+    if job is not None and job.user_id != owner and (settings.admin_erasure_enabled or owner not in settings.admin_ids):
         await callback.answer(t("api.blocked", lang), show_alert=True)
         return
     clicker = await repo.get_user(owner) if owner is not None else None
@@ -740,6 +752,17 @@ async def on_rerender(callback: CallbackQuery, bot: Bot) -> None:
 
 
 async def _watch_rerender(bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str) -> None:
+    if not settings.admin_erasure_enabled:
+        return await _watch_rerender_guarded(bot, chat_id, message_id, job_id, preset)
+    job = await repo.get_job(job_id)
+    if job is None:
+        return
+    with erasure_gate.request(job.user_id) as allowed:
+        if allowed and await repo.get_job(job_id) is not None:
+            await _watch_rerender_guarded(bot, chat_id, message_id, job_id, preset)
+
+
+async def _watch_rerender_guarded(bot: Bot, chat_id: int, message_id: int, job_id: str, preset: str) -> None:
     """Ждёт исхода перерендера — любого, а не только успеха.
 
     В базе перерендер не живёт (задача остаётся DONE), поэтому единственный

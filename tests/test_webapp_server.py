@@ -1076,6 +1076,11 @@ async def test_bootstrap_lists_sbp_then_stars(paying):
     c, _, _ = paying
     body = await (await c.get("/api/bootstrap", headers=auth())).json()
     assert [(m["key"], m["kind"]) for m in body["pay_methods"]] == [("sbp", "wata"), ("stars", "stars")]
+    # Optional test-only fixture export for headless browser regression.
+    import os
+    fixture = os.environ.get("CLIPLY_CONVERSION_BOOT")
+    if fixture:
+        Path(fixture).write_text(json.dumps(body), encoding="utf-8")
 
 
 async def test_bootstrap_tells_the_app_how_big_a_file_the_chat_takes(booted):
@@ -1099,6 +1104,7 @@ async def test_an_order_is_billed_in_the_package_rubles(paying):
     assert body["url"] == "https://payment.wata.pro/pay-form/x"
     [order] = store["orders"].values()
     assert str(order.id) == body["order_id"]
+    assert body["tokens"] == 240 and body["expires_at"] == order.expires_at.isoformat() and body["server_now"]
     assert (order.user_id, order.tokens, order.rub, order.amount_minor) == (42, 240, 1290, 129000)
     assert order.link_id == "link-1"
     [k] = fake.created
@@ -1134,11 +1140,18 @@ async def test_the_order_status_comes_from_our_base(paying):
     order_id = (await (await c.post("/api/wata/orders", json={"tokens": 240},
                                     headers=auth())).json())["order_id"]
     body = await (await c.get(f"/api/wata/orders/{order_id}", headers=auth())).json()
-    assert body == {"status": "created", "final": False, "credited": False}
+    assert body["status"] == "created" and not body["final"] and not body["credited"]
+    assert body["tokens"] == 240 and body["expires_at"] and body["server_now"] and body["link_open"] is True
     order = next(iter(store["orders"].values()))
     order.status, order.credited = "paid", True
     body = await (await c.get(f"/api/wata/orders/{order_id}", headers=auth())).json()
-    assert body == {"status": "paid", "final": True, "credited": True}
+    assert body["status"] == "paid" and body["final"] and body["credited"]
+    assert body["link_open"] is False
+    from datetime import datetime, timedelta, timezone
+    order.status, order.credited = "pending", False
+    order.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    expired_link = await (await c.get(f"/api/wata/orders/{order_id}", headers=auth())).json()
+    assert expired_link["link_open"] is False and not expired_link["final"]
     order.status, order.credited = "expired", False
     assert (await (await c.get(f"/api/wata/orders/{order_id}", headers=auth())).json())["final"] is True
     assert fake.since == []
@@ -2210,6 +2223,7 @@ async def test_starter_sbp_uses_server_amount_and_eligibility(paying, monkeypatc
     create.side_effect = repo.StarterUnavailable("pay.starter_pending")
     bad = await c.post("/api/wata/orders", json={"tokens": 23}, headers=auth())
     assert bad.status == 409 and len(fake.created) == 1
+    assert (await bad.json())["code"] == "pay.starter_pending"
 
 
 @pytest.mark.parametrize("duration,audio,reason", [
@@ -2292,3 +2306,21 @@ async def test_long_video_rejected_before_charge(client, finish_env, monkeypatch
     assert resp.status == expected and finish_env["created"] == 0
     event, = [c.kwargs for c in events.await_args_list if c.kwargs["action"] == "upload_finish"]
     assert event["error_code"] == code and event["duration_s"] == 240.0
+
+
+async def test_bootstrap_never_exposes_internal_erasure_worker_leases(booted, monkeypatch):
+    from src.db import repo, erasure
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    owner = SimpleNamespace(
+        id=42, balance=3, videos_done=1, preset="pulse", ref_credit=0, lang=None,
+        partner_since=None, is_blocked=False, username="synthetic", first_name="Test",
+        language_code="ru", is_admin=False,
+        settings={"accent":"theme", erasure.WORKER_LEASES:{"lease":"internal-metadata"}},
+    )
+    monkeypatch.setattr(repo, "upsert_user", AsyncMock(return_value=owner))
+    response = await booted.get("/api/bootstrap", headers=auth())
+    assert response.status == 200
+    body = await response.json()
+    assert body["user"]["settings"] == {"accent":"theme"}
+    assert "internal-metadata" not in str(body)

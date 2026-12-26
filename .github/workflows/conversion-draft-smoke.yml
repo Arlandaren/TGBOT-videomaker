@@ -1,0 +1,40 @@
+name: Conversion draft browser smoke (no deploy)
+on:
+  push:
+    branches: [cliply/conversion-draft]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mocked-browser:
+    if: github.ref == 'refs/heads/cliply/conversion-draft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install FFmpeg (fixtures only)
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends ffmpeg
+      - run: pip install -e '.[dev]'
+      - run: |
+          export CLIPLY_CONVERSION_BOOT="$RUNNER_TEMP/conversion-boot.json"
+          python -m pytest -q tests/test_bot_texts_brandly.py tests/test_webapp_server.py tests/test_miniapp_music_ui.py tests/test_conversion_ui.py
+          test -s "$CLIPLY_CONVERSION_BOOT"
+      - run: npm install --prefix "$RUNNER_TEMP/conversion-node" --no-audit --no-fund playwright@1.51.1
+      - run: |
+          "$RUNNER_TEMP/conversion-node/node_modules/.bin/playwright" install --with-deps chromium
+      - run: |
+          ffmpeg -v error -y -f lavfi -i color=c=gray:s=180x320:r=24:d=6 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/conversion.mp4"
+          export NODE_PATH="$RUNNER_TEMP/conversion-node/node_modules"
+          export CLIPLY_CONVERSION_BOOT="$RUNNER_TEMP/conversion-boot.json"
+          export CLIPLY_CONVERSION_VIDEO="$RUNNER_TEMP/conversion.mp4"
+          node tests/conversion_browser.cjs

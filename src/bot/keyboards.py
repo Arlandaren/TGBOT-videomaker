@@ -142,8 +142,12 @@ def welcome_inline_keyboard(lang: str | None = None, *, trial: bool = False) -> 
     Канал — только при заданном `CHANNEL_URL`: кнопка в никуда хуже, чем её нет.
     """
     kb = InlineKeyboardBuilder()
-    kb.button(text=t("btn.try_free" if trial else "kb.start", lang), callback_data="menu:start",
-              icon_custom_emoji_id=None if trial else icons.icon("start"), style="success")
+    direct = _app_url("edit") if trial else None
+    if direct:
+        kb.button(text=t("btn.try_free", lang), web_app=WebAppInfo(url=direct), style="success")
+    else:
+        kb.button(text=t("btn.try_free" if trial else "kb.start", lang), callback_data="menu:start",
+                  icon_custom_emoji_id=None if trial else icons.icon("start"), style="success")
     url = settings.channel_url.strip()
     if url:
         kb.button(text=t("btn.channel", lang), url=url, icon_custom_emoji_id=icons.icon("channel"))

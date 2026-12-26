@@ -1065,10 +1065,59 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     await repo.dispose_engine()
 
 
+def _guard_erasure(fn):
+    from functools import wraps
+    from src.db import erasure
+
+    @wraps(fn)
+    async def guarded(ctx, job_id, *args):
+        # No additional DB/Redis reads or connection held while off.
+        if not settings.admin_erasure_enabled:
+            return await fn(ctx, job_id, *args)
+        job = await repo.get_job(job_id)
+        if job is None:
+            return {"skipped": "missing"}
+        async with repo.session() as session:
+            # Wait instead of skipping a paid queued job on contention.
+            # Recheck after the lock: the job might have been erased.
+            await erasure.worker_lock(session, job.user_id)
+            if await repo.get_job(job_id) is None:
+                return {"skipped": "missing"}
+            lease = await erasure.acquire_worker_lease(job.user_id, job.id)
+            redis = ctx["redis"]
+            marker = erasure.worker_marker(job.id)
+            cancelled = False
+            try:
+                # Durable DB lease independently survives a dead PG connection,
+                # and Redis marks the worker in the existing queue service.
+                await redis.set(marker, lease, ex=2 * JOB_TIMEOUT + RESTART_GRACE)
+                return await fn(ctx, job_id, *args)
+            except asyncio.CancelledError:
+                # Thread/subprocess may still be winding down; never claim that
+                # cancellation proves it stopped. Leave durable lease for review.
+                cancelled = True
+                raise
+            finally:
+                if not cancelled:
+                    try:
+                        await erasure.release_worker_lease(job.user_id, lease)
+                    except Exception:
+                        log.warning("erasure worker lease could not be released")
+                    try:
+                        await redis.eval(
+                            "if redis.call('GET',KEYS[1]) == ARGV[1] then "
+                            "return redis.call('DEL',KEYS[1]) else return 0 end",
+                            1, marker, lease,
+                        )
+                    except Exception:
+                        log.warning("erasure worker marker could not be released")
+    return guarded
+
+
 class WorkerSettings:
     """Пул `cpu`: ffmpeg и рендер. Тяжёлый, поэтому параллелизм маленький."""
 
-    functions = [process_job, rerender_job]
+    functions = [_guard_erasure(process_job), _guard_erasure(rerender_job)]
     cron_jobs = []
     on_startup = startup
     on_shutdown = shutdown
@@ -1148,7 +1197,7 @@ class GpuWorkerSettings(WorkerSettings):
     max_tries = WorkerSettings.max_tries
     keep_result = WorkerSettings.keep_result
 
-    functions = [process_job]
+    functions = [_guard_erasure(process_job)]
     queue_name = QUEUE_GPU
     max_jobs = 1
     job_timeout = JOB_TIMEOUT

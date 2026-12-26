@@ -44,6 +44,7 @@ from aiogram.types import LabeledPrice
 from aiohttp import web
 
 from src.core.video_limits import LONG_VIDEO_SECONDS, LONG_VIDEO_MAX_MB, long_video_error, long_space_ok
+from src.core import erasure_gate
 from src.core.config import CLAIMED_PREFIX, EDIT_MUSIC_PREFIX, MUSIC_PREFIX, UPLOAD_PREFIX, Settings, STARTER_TOKENS, starter_package
 from src.core import looks
 from src.core.geometry import load_metrics, metrics_for, space_width
@@ -550,6 +551,20 @@ def _job_view(
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
     if not request.path.startswith("/api/"):
+        job_id = request.match_info.get("job_id")
+        cfg = request.app[CFG_KEY]
+        if cfg.admin_erasure_enabled and job_id and (request.path.startswith("/media/") or request.path.startswith("/cover/")):
+            media_id = f"edit-music:{job_id}" if request.path.endswith(".music.m4a") else job_id
+            if check_media_token(media_id, request.query.get("t", ""), cfg.bot_token):
+                try:
+                    job = await repo.get_job(job_id)
+                except ValueError:
+                    job = None
+                if job is not None:
+                    with erasure_gate.request(job.user_id) as allowed:
+                        if not allowed:
+                            return _json_error(409, t("api.blocked", _browser_lang(request)))
+                        return await handler(request)
         return await handler(request)
     cfg = request.app[CFG_KEY]
     header = request.headers.get("Authorization", "")
@@ -559,7 +574,10 @@ async def auth_middleware(request: web.Request, handler):
     except AuthError as e:
         return _json_error(401, str(e))
     request[USER_KEY] = user
-    return await handler(request)
+    with erasure_gate.request(user.id) as allowed:
+        if not allowed:
+            return _json_error(409, t("api.blocked", _browser_lang(request)))
+        return await handler(request)
 
 
 # Only explicit user-facing operations, never the polling GETs, raw paths, query
@@ -754,7 +772,8 @@ async def bootstrap(request: web.Request) -> web.Response:
                 "preset": user.preset,
                 # Запомненные цвет, шрифт и переключатели эффектов. Приложение
                 # берёт их вместо умолчаний.
-                "settings": {k: v for k, v in (user.settings or {}).items() if not k.startswith("_starter_checkout")},
+                "settings": {k: v for k, v in (user.settings or {}).items()
+                             if not k.startswith(("_starter_checkout", "_admin_erasure_"))},
                 "lang": lang,
             },
             "bot_username": me.username,
@@ -1302,13 +1321,19 @@ async def upload_cancel(request: web.Request) -> web.Response:
 async def _notify_queued_job(bot: Bot, job: Job, chat_id: int, text: str, preset: str) -> None:
     from src.bot.handlers.video import watch_job
 
-    try:
-        sent = await bot.send_message(chat_id, text)
-        await repo.update_job(job.id, status_message_id=sent.message_id)
-    except Exception:  # чат может быть недоступен, но результат уже виден в Mini App
-        log.warning("задача %s: не удалось отправить статус в чат", job.id, exc_info=True)
-        return
-    watch_job(bot, chat_id, sent.message_id, str(job.id), preset)
+    with erasure_gate.request(job.user_id) as allowed:
+        if not allowed:
+            return
+        from src.core.config import settings as live_settings
+        if live_settings.admin_erasure_enabled and await repo.get_job(job.id) is None:
+            return
+        try:
+            sent = await bot.send_message(chat_id, text)
+            await repo.update_job(job.id, status_message_id=sent.message_id)
+        except Exception:  # чат может быть недоступен, но результат уже виден в Mini App
+            log.warning("задача %s: не удалось отправить статус в чат", job.id, exc_info=True)
+            return
+        watch_job(bot, chat_id, sent.message_id, str(job.id), preset)
 
 
 JOB_NOTIFICATIONS_KEY = web.AppKey("job_notifications", set)
@@ -2324,7 +2349,7 @@ async def wata_order(request: web.Request) -> web.Response:
             create = repo.create_starter_wata_order if tokens == STARTER_TOKENS else repo.create_wata_order
             order = await create(user_id=user.id, tokens=package.tokens, rub=package.rub, amount_minor=amount)
         except repo.StarterUnavailable as e:
-            return await _fail(request, 409, e.reason)
+            return await _fail(request, 409, e.reason, extra={"code": e.reason})
     request.setdefault(ACTIVITY_KEY, {})["reference_id"] = order.id
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=cfg.wata_link_minutes)
     try:
@@ -2342,7 +2367,9 @@ async def wata_order(request: web.Request) -> web.Response:
         return await _fail(request, 503, "api.pay_failed")
     await repo.set_wata_link(order.id, link.link_id, expires_at)
     log.info("wata: заказ %s — %d токенов, %d ₽", order.id, package.tokens, package.rub)
-    return web.json_response({"order_id": str(order.id), "url": link.url})
+    return web.json_response({"order_id": str(order.id), "url": link.url,
+                              "tokens": package.tokens, "expires_at": expires_at.isoformat(),
+                              "server_now": datetime.now(timezone.utc).isoformat()})
 
 
 async def wata_order_status(request: web.Request) -> web.Response:
@@ -2359,8 +2386,15 @@ async def wata_order_status(request: web.Request) -> web.Response:
     order = await repo.get_wata_order(raw)
     if order is None or order.user_id != user.id:
         return await _fail(request, 404, "api.order_not_found")
+    now = datetime.now(timezone.utc)
+    final = orders.is_final(order) or order.status == "link_failed"
     return web.json_response({
-        "status": order.status, "final": orders.is_final(order), "credited": order.credited,
+        "status": order.status, "final": final, "credited": order.credited,
+        "tokens": order.tokens,
+        "expires_at": order.expires_at.isoformat() if order.expires_at else None,
+        "server_now": now.isoformat(),
+        "link_open": bool(order.link_id and order.expires_at and order.expires_at > now
+                          and not final and order.status in ("created", "pending", "declined")),
     })
 
 
@@ -2466,7 +2500,7 @@ async def invoice(request: web.Request) -> web.Response:
     if tokens == STARTER_TOKENS:
         reason = await repo.starter_checkout_reason(db_user.id)
         if reason:
-            return await _fail(request, 409, reason)
+            return await _fail(request, 409, reason, extra={"code": reason})
     if package is None:
         return await _fail(request, 400, "api.unknown_package")
     amount = tokens_text(tokens, lang)

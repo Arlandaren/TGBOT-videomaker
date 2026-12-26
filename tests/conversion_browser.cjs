@@ -24,7 +24,7 @@ function status() {
       ready:no,expand:no,disableVerticalSwipes:no,enableClosingConfirmation:no,disableClosingConfirmation:no,
       setHeaderColor:no,setBackgroundColor:no,setBottomBarColor:no,onEvent:no,BackButton:{onClick:no,show:no,hide:no},
       HapticFeedback:{impactOccurred:no,notificationOccurred:no,selectionChanged:no},colorScheme:"light",
-      isVersionAtLeast:()=>true,openLink:u=>window.fixtureOpen(u),openInvoice:()=>{throw Error("Unexpected invoice UI")},showPopup:no}};
+      isVersionAtLeast:()=>true,openLink:u=>window.fixtureOpen(u),openInvoice:()=>{throw Error("Unexpected invoice UI")},showPopup:data=>{window.__lastPopup=data}}};
   });
   await page.route("**/*",async r=>{
     const u=new URL(r.request().url()),p=u.pathname,m=r.request().method();
@@ -52,7 +52,16 @@ function status() {
   });
   await page.goto("https://fixture.invalid/?screen=edit");
   await page.locator('[data-screen="edit"]:not([hidden]) #dropzone').waitFor();
-  assert.match(await page.locator("#trial-upload-notice").textContent(),/199|136/);
+  assert.match(await page.locator("#trial-upload-notice").textContent(),/бесплатно.*водяным знаком/);
+  const firstView = await page.locator("#dropzone").boundingBox();
+  assert(firstView && firstView.y>=0 && firstView.y+firstView.height<760, JSON.stringify(firstView));
+  assert.equal(await page.locator('[data-i18n="edit.speech_hint"]').count(),0);
+  assert.equal(await page.locator("#long-video-hint").count(),0);
+  await page.locator("#requirements").click();
+  const requirements = await page.evaluate(()=>window.__lastPopup);
+  assert.match(requirements.message,/разборчивой речи/);
+  if(boot.limits.long_video_seconds && boot.limits.max_minutes*60>boot.limits.long_video_seconds) assert.match(requirements.message,/1080p.*30/);
+  if(process.env.CLIPLY_ONBOARDING_SCREENSHOT) await page.screenshot({path:process.env.CLIPLY_ONBOARDING_SCREENSHOT});
   await page.locator("#file-input").setInputFiles(process.env.CLIPLY_CONVERSION_VIDEO);
   await page.locator("#next:not(.is-idle)").waitFor();
   await page.locator("#next").click();

@@ -1,13 +1,13 @@
 name: Conversion draft browser smoke (no deploy)
 on:
   push:
-    branches: [cliply/conversion-draft]
+    branches: [cliply/conversion-draft, codex/cliply-short-onboarding-v2]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   mocked-browser:
-    if: github.ref == 'refs/heads/cliply/conversion-draft'
+    if: github.ref == 'refs/heads/cliply/conversion-draft' || github.ref == 'refs/heads/codex/cliply-short-onboarding-v2'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -37,4 +37,11 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/conversion-node/node_modules"
           export CLIPLY_CONVERSION_BOOT="$RUNNER_TEMP/conversion-boot.json"
           export CLIPLY_CONVERSION_VIDEO="$RUNNER_TEMP/conversion.mp4"
+          export CLIPLY_ONBOARDING_SCREENSHOT="$RUNNER_TEMP/cliply-onboarding.png"
           node tests/conversion_browser.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cliply-onboarding-synthetic
+          path: ${{ runner.temp }}/cliply-onboarding.png
+          if-no-files-found: ignore

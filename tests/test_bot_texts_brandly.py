@@ -36,7 +36,7 @@ def _rows(markup):
 
 def test_welcome_buttons_green_trial_and_neutral_channel():
     kb = keyboards.welcome_inline_keyboard("ru", trial=True)
-    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)]]]
+    assert _rows(kb) == [[("🎁 Попробовать бесплатно", "success")], [("Официальный канал", None)]]
     assert kb.inline_keyboard[0][0].web_app.url == "https://example.trycloudflare.com/?screen=edit"
     assert kb.inline_keyboard[1][0].url == "https://t.me/brand_channel"
 
@@ -48,7 +48,7 @@ def test_trial_welcome_falls_back_without_current_app_url():
 
 def test_no_channel_button_without_a_channel(monkeypatch):
     monkeypatch.setattr(keyboards.settings, "channel_url", "")
-    assert _rows(keyboards.welcome_inline_keyboard("ru")) == [[("Начать монтаж", "success")], [("Напоминания и предложения", None)]]
+    assert _rows(keyboards.welcome_inline_keyboard("ru")) == [[("Начать монтаж", "success")]]
 
 
 @pytest.mark.parametrize("lang", ["ru", "en"])

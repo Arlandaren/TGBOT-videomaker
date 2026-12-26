@@ -101,8 +101,8 @@ async def main():
     # optional matte eligibility. No external keys or model provider used.
     assert len(plan.get('editorial_scenes',[]))==result.editorial['scenes']
     output=OUT/'Cliply-Editorial-Open-Speech.mp4'
-    ffmpeg('-i',result.output,'-c','copy','-metadata','title','Cliply Editorial Pop — Wikitongues open speech excerpt',
-           '-metadata','artist','Bogreudell / Wikitongues','-metadata','comment',CREDIT,'-movflags','+faststart',output)
+    ffmpeg('-i',result.output,'-c','copy','-metadata','title=Cliply Editorial Pop — Wikitongues open speech excerpt',
+           '-metadata','artist=Bogreudell / Wikitongues','-metadata',f'comment={CREDIT}','-movflags','+faststart',output)
     final=probe(output);assert final.has_audio and abs(final.duration-media.duration)<.10
     # Audio is original speech processed locally; no music insertion or paid tool.
     loud=subprocess.run(['ffmpeg','-hide_banner','-nostats','-i',str(output),'-af','ebur128=peak=true','-vn','-f','null','-'],text=True,capture_output=True,timeout=45,check=True)

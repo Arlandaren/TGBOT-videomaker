@@ -175,6 +175,7 @@ class Settings(BaseSettings):
     bot_upload_timeout_s: float = 900.0
 
     admin_ids: list[int] = Field(default_factory=list)
+    additional_admin_ids: list[int] = Field(default_factory=list, repr=False)
     admin_erasure_enabled: bool = False  # enable only after all workers run the erasure guard
     # Both this master gate and explicit administrator scenario enablement
     # are required. Each recipient must explicitly opt in separately.
@@ -809,7 +810,7 @@ class Settings(BaseSettings):
         """Проба новичку в токенах: `trial_videos` роликов по нынешней цене."""
         return max(0, self.trial_videos) * self.tokens_per_video
 
-    @field_validator("admin_ids", mode="before")
+    @field_validator("admin_ids", "additional_admin_ids", mode="before")
     @classmethod
     def _parse_admin_ids(cls, v: Any) -> Any:
         if isinstance(v, str):
@@ -820,6 +821,12 @@ class Settings(BaseSettings):
                 return json.loads(v)
             return [int(x) for x in v.replace(",", " ").split()]
         return v
+
+    @model_validator(mode="after")
+    def _merge_admin_ids(self) -> Settings:
+        if self.additional_admin_ids:
+            self.admin_ids = list(dict.fromkeys([*self.admin_ids, *self.additional_admin_ids]))
+        return self
 
     @field_validator("whisper_language", mode="before")
     @classmethod

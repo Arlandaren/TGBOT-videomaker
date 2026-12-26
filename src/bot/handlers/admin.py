@@ -2,28 +2,30 @@
 
 from __future__ import annotations
 
-from html import escape
-from datetime import datetime
+import logging
 import time
 import uuid
+from datetime import datetime
+from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType, ParseMode
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
-from aiogram.filters import Command, CommandObject, Filter
+from aiogram.filters import Command, CommandObject, Filter, StateFilter
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, ForceReply, InlineKeyboardMarkup, Message
-from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.types import CallbackQuery, ForceReply, InlineKeyboardButton, Message
 
-from src.bot import stats
+from src.bot import admin_views as views, stats
+from src.bot.admin_views import AdminNav, UserNav
 from src.core import erasure_gate
 from src.core.config import settings
 from src.db import admin, erasure, repo
 from src.db.models import User
 
 router = Router(name="admin")
+log = logging.getLogger(__name__)
 
 
 class PrivateAdmin(Filter):
@@ -42,259 +44,293 @@ router.message.filter(PrivateAdmin())
 router.callback_query.filter(PrivateAdmin())
 
 
-class AdminNav(CallbackData, prefix="adm"):
-    action: str
-    value: int = 0
-
-
 class EraseConfirm(CallbackData, prefix="erase"):
     nonce: str
 
 
+class AdminConfirm(CallbackData, prefix="adc"):
+    nonce: str
+
+
 class AdminInput(StatesGroup):
+    search = State()
     grant = State()
     message = State()
+    confirm = State()
     erase = State()
 
 
-def _button(keyboard: InlineKeyboardBuilder, text: str, action: str, value: int = 0) -> None:
-    keyboard.button(text=text, callback_data=AdminNav(action=action, value=value))
+_ANALYTICS = {"stats", "regs", "pays", "videos", "funnel", "costs"}
+_USER_ACTIONS = {"user", "grant", "message", "block", "unblock", "erase"}
 
 
-def _home() -> tuple[str, InlineKeyboardMarkup]:
-    keyboard = InlineKeyboardBuilder()
-    _button(keyboard, "Пользователи", "users")
-    _button(keyboard, "Аналитика", "stats")
-    _button(keyboard, "Журнал действий", "audit")
-    keyboard.adjust(1)
-    return "<b>Админка ClipLy</b>\nПоиск пользователя: <code>/admin ID</code> или <code>/admin @username</code>.", keyboard.as_markup()
+def _origin(data: dict) -> UserNav | None:
+    nav = data.get("origin")
+    return UserNav.model_validate(nav) if nav else None
 
 
-def _label(user: User) -> str:
-    return user.first_name or (f"@{user.username}" if user.username else str(user.id))
+async def _user_screen(uid: int, origin: UserNav | None, *, notice: str = "") -> views.Screen:
+    user = await repo.get_user(uid)
+    if user is None:
+        return "<b>Пользователь не найден</b>\nПроверьте ID или начните новый поиск.", views.keyboard(
+            [views.button("🔎 Найти пользователя", "search"), views.back_button(origin)],
+            [views.home_button()],
+        )
+    return await views.card(user, origin, notice=notice)
 
 
-async def _users(cursor: int = 0, *, newer: bool = False) -> tuple[str, InlineKeyboardMarkup]:
-    page = await admin.list_users(cursor or None, newer=newer)
-    keyboard = InlineKeyboardBuilder()
-    for user in page.users:
-        prefix = "⛔ " if user.is_blocked else ""
-        _button(keyboard, prefix + _label(user)[:44] + f" · {user.id}", "user", user.id)
-    keyboard.adjust(1)
-    if page.users:
-        arrows = InlineKeyboardBuilder()
-        if page.has_newer:
-            _button(arrows, "← Назад", "newer", page.users[0].id)
-        if page.has_older:
-            _button(arrows, "Дальше →", "older", page.users[-1].id)
-        keyboard.attach(arrows)
-    back = InlineKeyboardBuilder()
-    _button(back, "В админку", "home")
-    keyboard.attach(back)
-    text = "<b>Пользователи</b>\nВыбери карточку." if page.users else "<b>Пользователи</b>\nСписок пока пуст."
-    return text, keyboard.as_markup()
-
-
-async def _card(user: User) -> tuple[str, InlineKeyboardMarkup]:
-    done, active, payments = await admin.user_activity(user.id)
-    username = f" · @{escape(user.username)}" if user.first_name and user.username else ""
-    blocked = "заблокирован" if user.is_blocked else "активен"
-    role = " · админ" if user.id in settings.admin_ids else ""
-    text = (
-        f"<b>{escape(_label(user))}</b>{username}\n"
-        f"ID: <code>{user.id}</code> · {blocked}{role}\n"
-        f"Баланс: <b>{stats.num(user.balance)}</b> токенов\n"
-        f"Готовых задач: {done} · В работе: {active} · Оплат: {payments}\n"
-        f"Регистрация: {user.created_at.astimezone(stats.MSK):%d.%m.%Y}\n"
-        f"Последняя активность: {user.last_seen_at.astimezone(stats.MSK):%d.%m.%Y %H:%M} МСК"
-    )
-    keyboard = InlineKeyboardBuilder()
-    _button(keyboard, "Выдать токены", "grant", user.id)
-    _button(keyboard, "Написать лично", "message", user.id)
-    if user.id not in settings.admin_ids:
-        _button(keyboard, "Разблокировать" if user.is_blocked else "Заблокировать",
-                "unblock" if user.is_blocked else "block", user.id)
-        if settings.admin_erasure_enabled:
-            _button(keyboard, "Удалить данные", "erase", user.id)
-    _button(keyboard, "Пользователи", "users")
-    keyboard.adjust(1)
-    return text, keyboard.as_markup()
-
-
-async def _analytics(section: str) -> tuple[str, InlineKeyboardMarkup]:
-    if section == "costs":
-        rows = await repo.cost_report(days=7)
-        details = [f"{escape(str(row['prompt']))}: {row['calls']} запросов · ${float(row['cost_usd'] or 0):.3f}"
-                   for row in rows]
-        total = sum(float(row['cost_usd'] or 0) for row in rows)
-        text = "\n".join(["<b>Расходы ИИ за 7 дней</b>", f"Всего: ${total:.3f}", *details])
-    elif section == "funnel":
-        lines = await stats.funnel_lines("ru")
-        text = "\n".join(lines).lstrip() if lines else "Воронка сейчас недоступна."
-    else:
-        text = await stats.report(section, with_commands=False)
-        if section == "stats":
-            running, queued = await stats.in_work()
-            blocked, granted = await admin.counters()
-            text += f"\n\nМонтаж: {running} · В очереди: {queued}"
-            text += f"\nЗаблокировано: {blocked} · Выдано вручную: {stats.num(granted)} токенов"
-    keyboard = InlineKeyboardBuilder()
-    for label, action in (("Сводка", "stats"), ("Регистрации", "regs"), ("Оплаты", "pays"),
-                          ("Ролики", "videos"), ("Воронка", "funnel"), ("Расходы ИИ", "costs"),
-                          ("В админку", "home")):
-        _button(keyboard, label, action)
-    keyboard.adjust(2)
-    return text, keyboard.as_markup()
-
-
-async def _audit() -> tuple[str, InlineKeyboardMarkup]:
-    labels = {"grant": "Токены", "message": "Личное сообщение", "block": "Блокировка", "unblock": "Разблокировка"}
-    outcomes = {"pending": "нет результата", "sent": "отправлено", "rejected": "отклонено",
-                "unconfirmed": "не подтверждено"}
-    lines = ["<b>Последние действия админов</b>"]
-    for entry in await admin.recent_actions():
-        label = labels[entry.action]
-        if entry.action == "grant":
-            label += f" +{stats.num(entry.tokens)}"
-        elif entry.outcome:
-            label += f": {outcomes[entry.outcome]}"
-        lines.append(f"{entry.created_at.astimezone(stats.MSK):%d.%m %H:%M} · {label}\n"
-                     f"<code>{entry.actor_id}</code> → <code>{entry.user_id}</code>")
-    keyboard = InlineKeyboardBuilder()
-    _button(keyboard, "В админку", "home")
-    return "\n\n".join(lines) if len(lines) > 1 else f"{lines[0]}\nПока пусто.", keyboard.as_markup()
+async def _search(query: str, origin: UserNav | None = None) -> views.Screen:
+    matches = await admin.search_users(query)
+    if len(matches) == 1:
+        return await views.card(matches[0], origin)
+    return views.search_results(query, matches, origin)
 
 
 @router.message(Command("admin"))
 async def open_admin(message: Message, command: CommandObject, state: FSMContext) -> None:
     await state.clear()
-    if query := (command.args or "").strip():
-        user = await admin.find_user(query)
-        if user is None:
-            await message.answer("Пользователь не найден.", parse_mode=None)
-            return
-        text, keyboard = await _card(user)
-    else:
-        text, keyboard = _home()
-    await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
+    query = (command.args or "").strip()
+    try:
+        screen = await _search(query) if query else await views.home()
+    except Exception:
+        log.exception("Failed to load Telegram admin panel")
+        screen = _unavailable(AdminNav(action="search" if query else "home"))
+    await _show(message, screen)
 
 
+@router.callback_query(UserNav.filter())
 @router.callback_query(AdminNav.filter())
 async def navigate(callback: CallbackQuery, callback_data: AdminNav, state: FSMContext) -> None:
-    message = callback.message
-    if not isinstance(message, Message):
-        await callback.answer()
-        return
     action, value = callback_data.action, callback_data.value
-    await state.clear()
-    if action == "home":
-        text, keyboard = _home()
-    elif action == "users" or (action in {"older", "newer"} and 0 < value < 2**63):
-        text, keyboard = await _users(value, newer=action == "newer")
-    elif action == "audit":
-        text, keyboard = await _audit()
-    elif action in {"stats", "regs", "pays", "videos", "funnel", "costs"}:
-        await callback.answer()
-        text, keyboard = await _analytics(action)
-        await _edit(message, text, keyboard)
+    origin = callback_data if isinstance(callback_data, UserNav) else None
+    if (
+        not isinstance(callback.message, Message)
+        or (action in _USER_ACTIONS | {"older", "newer"} and not 0 < value < 2**63)
+        or (action == "queue" and value not in range(3))
+        or action not in _USER_ACTIONS | _ANALYTICS | {"home", "search", "users", "older", "newer", "queue", "audit"}
+    ):
+        await callback.answer("Кнопка устарела. Откройте /admin.", show_alert=True)
         return
-    elif action == "erase" and 0 < value < 2**63:
-        await callback.answer()
-        await _erase_prompt(message, state, callback.from_user.id, value)
-        return
-    elif action in {"user", "grant", "message", "block", "unblock"} and 0 < value < 2**63:
-        user = await repo.get_user(value)
-        if user is None:
-            await callback.answer("Пользователь не найден.", show_alert=True)
-            return
-        if action in {"grant", "message"}:
-            await callback.answer()
-            await _prompt(message, state, user, action)
-            return
-        if action in {"block", "unblock"}:
-            if value in settings.admin_ids:
-                await callback.answer("Администратора нельзя заблокировать из панели.", show_alert=True)
-                return
-            try:
-                user.is_blocked = await admin.set_blocked(
-                    value, action == "block", actor_id=callback.from_user.id,
-                    request_id=f"callback:{callback.id}",
-                )
-            except admin.UserNotFound:
-                await callback.answer("Пользователь не найден.", show_alert=True)
-                return
-        text, keyboard = await _card(user)
-    else:
-        await callback.answer()
-        return
+
+    message = callback.message
     await callback.answer()
-    await _edit(message, text, keyboard)
-
-
-async def _edit(message: Message, text: str, keyboard: InlineKeyboardMarkup) -> None:
-    try:
-        await message.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
-    except TelegramBadRequest as error:
-        if "message is not modified" not in str(error).lower():
-            raise
-
-
-async def _prompt(message: Message, state: FSMContext, user: User, action: str) -> None:
-    instruction = "Введи количество токенов" if action == "grant" else "Введи текст личного сообщения"
-    prompt = await message.answer(f"{instruction} для {_label(user)} (ID {user.id}).\nОтмена: /cancel.",
-                                  reply_markup=ForceReply(), parse_mode=None)
-    await state.set_data({"user_id": user.id, "prompt_id": prompt.message_id, "action": action})
-    await state.set_state(AdminInput.grant if action == "grant" else AdminInput.message)
-
-
-@router.message(Command("cancel"), AdminInput.grant)
-@router.message(Command("cancel"), AdminInput.message)
-async def cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer("Действие отменено.", parse_mode=None)
+    try:
+        if action == "home":
+            screen = await views.home()
+        elif action == "search":
+            await _prompt(message, state, "search", origin=origin)
+            return
+        elif action in {"users", "older", "newer"}:
+            if origin is None:
+                cursor = {"older": value, "newer": -value}.get(action, 0)
+                origin = UserNav(action="users", cursor=cursor)
+            screen = await views.users(origin)
+        elif action == "audit":
+            screen = await views.audit()
+        elif action == "queue":
+            screen = await views.queue(value)
+        elif action in _ANALYTICS:
+            screen = await views.analytics(action)
+        else:
+            screen = await _user_action(message, state, callback.from_user.id, action, value, origin)
+    except Exception:
+        log.exception("Failed to load Telegram admin screen: %s", action)
+        screen = _unavailable(callback_data)
+    if screen is not None:
+        await _show(message, screen, edit=True)
 
 
-@router.message(AdminInput.grant, F.text, ~F.text.startswith("/"))
-@router.message(AdminInput.message, F.text, ~F.text.startswith("/"))
+def _unavailable(route: AdminNav) -> views.Screen:
+    return "<b>Не удалось загрузить раздел</b>\nНажмите «Повторить» или вернитесь в админку.", views.keyboard(
+        [InlineKeyboardButton(text="↻ Повторить", callback_data=route.pack())], [views.home_button()],
+    )
+
+
+async def _show(message: Message, screen: views.Screen, *, edit: bool = False) -> None:
+    text, markup = screen
+    if not edit:
+        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+        return
+    try:
+        await message.edit_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    except TelegramBadRequest as error:
+        reason = str(error).lower()
+        if "message is not modified" in reason:
+            return
+        if "message can't be edited" not in reason and "message to edit not found" not in reason:
+            raise
+        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+async def _user_action(
+    message: Message, state: FSMContext, actor: int, action: str, uid: int, origin: UserNav | None,
+) -> views.Screen | None:
+    user = await repo.get_user(uid)
+    if user is None:
+        return await _user_screen(uid, origin)
+    if action == "user":
+        return await views.card(user, origin)
+    if action in {"grant", "message"}:
+        await _prompt(message, state, action, user=user, origin=origin)
+        return None
+    if action == "erase":
+        await _erase_prompt(message, state, actor, uid, origin=origin)
+        return None
+    if user.id in settings.admin_ids:
+        return await views.card(user, origin, notice="Доступ администратора нельзя изменить из панели.")
+    blocked = action == "block"
+    if user.is_blocked == blocked:
+        return await views.card(user, origin)
+    verb = "Заблокировать" if blocked else "Разблокировать"
+    detail = "Пользователь не сможет заказывать монтаж и оплачивать пакеты." if blocked else "Пользователь снова сможет пользоваться ботом."
+    return await _prepare_confirmation(
+        state, origin, action, uid, f"{verb} пользователя?", detail, verb,
+        name=views.label(user), danger=blocked,
+    )
+
+
+_PROMPTS = {
+    "search": (AdminInput.search, "Введите Telegram ID, @username или имя (от 2 букв)."),
+    "grant": (AdminInput.grant, "Введите, сколько целых токенов начислить."),
+    "message": (AdminInput.message, "Введите текст. Бот отправит его только после подтверждения."),
+}
+
+
+async def _prompt(
+    message: Message, state: FSMContext, action: str, *, user: User | None = None, origin: UserNav | None = None,
+) -> None:
+    step, instruction = _PROMPTS[action]
+    target = f"{views.label(user)} · ID {user.id}\n" if user else ""
+    prompt = await message.answer(f"{target}{instruction}\nОтмена: /cancel.",
+                                  reply_markup=ForceReply(), parse_mode=None)
+    await state.set_data({
+        "user_id": user.id if user else None, "name": views.label(user) if user else None,
+        "prompt_id": prompt.message_id, "action": action,
+        "origin": origin.model_dump() if origin else None,
+    })
+    await state.set_state(step)
+
+
+@router.message(Command("cancel"), StateFilter(*AdminInput.__all_states__))
+async def cancel(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    await state.clear()
+    uid = data.get("user_id") or data.get("target")
+    origin = _origin(data)
+    back = views.button("‹ К карточке", "user", uid, origin) if uid else views.back_button(origin)
+    await _show(message, ("Действие отменено.", views.keyboard([back, views.home_button()])))
+
+
+@router.message(StateFilter(AdminInput.search, AdminInput.grant, AdminInput.message),
+                F.text, ~F.text.startswith("/"))
 async def handle_reply(message: Message, bot: Bot, state: FSMContext) -> None:
     data = await state.get_data()
+    origin = _origin(data)
     reply = message.reply_to_message
     if not reply or reply.message_id != data.get("prompt_id") or not reply.from_user or reply.from_user.id != bot.id:
-        await message.answer("Ответь на запрос админки или нажми /cancel.", parse_mode=None)
+        await message.answer("Ответьте на запрос админки или нажмите /cancel.", parse_mode=None)
         return
     text = (message.text or "").strip()
     if not text:
+        await message.answer("Ответ не должен быть пустым. Попробуйте ещё раз.", parse_mode=None)
         return
-    actor_id = message.from_user.id
-    user_id = data["user_id"]
-    request_id = f"prompt:{message.chat.id}:{reply.message_id}"
-    if data["action"] == "grant":
-        if not text.isascii() or not text.isdecimal() or len(text) > 10 or not 0 < int(text) <= admin.MAX_BALANCE:
-            await message.answer("Введи положительное целое число токенов.", parse_mode=None)
-            return
+    action = data["action"]
+    if action == "search":
         try:
-            with erasure_gate.request(user_id) as allowed:
-                if not allowed:
-                    await message.answer("Удаление данных в процессе. Попробуй позже.", parse_mode=None)
-                    return
-                result = await admin.grant_tokens(user_id, int(text), actor_id=actor_id, request_id=request_id)
-            result_text = (f"Выдано {stats.num(int(text))} токенов. Баланс: {stats.num(result.balance)}."
-                           if result.applied else "Токены по этому запросу уже выданы.")
-        except admin.UserNotFound:
-            result_text = "Пользователь не найден."
-        except admin.BalanceLimit:
-            result_text = "После начисления баланс превысит допустимый предел."
-        except ValueError:
-            result_text = "Этот запрос уже обработан. Открой карточку для нового начисления."
+            screen = await _search(text, origin)
+        except Exception:
+            log.exception("Failed to search Telegram users")
+            screen = _unavailable(AdminNav(action="search"))
+        await state.clear()
+        await _show(message, screen)
+        return
+    uid = data["user_id"]
+    # Both previews and retries of the same prompt share the original audit ID.
+    request_id = f"prompt:{message.chat.id}:{data['prompt_id']}"
+    if action == "grant":
+        if not text.isascii() or not text.isdecimal() or len(text) > 10 or not 0 < int(text) <= admin.MAX_BALANCE:
+            await message.answer("Введите положительное целое число токенов.", parse_mode=None)
+            return
+        amount = int(text)
+        detail = f"На баланс будет зачислено <b>{stats.num(amount)}</b> токенов."
+        screen = await _prepare_confirmation(
+            state, origin, action, uid, "Начислить токены?", detail, "Начислить токены",
+            name=data["name"], request_id=request_id, amount=amount,
+        )
     else:
         if len(text.encode("utf-16-le")) > 8192:
-            await message.answer("Сообщение слишком длинное. Сократи текст и ответь ещё раз.", parse_mode=None)
+            await message.answer("Сообщение слишком длинное. Сократите текст и ответьте ещё раз.", parse_mode=None)
             return
-        result_text = await _send_message(bot, user_id, text, actor_id, request_id)
+        quote = escape(text[:700]) + ("… (сокращено)" if len(text) > 700 else "")
+        screen = await _prepare_confirmation(
+            state, origin, action, uid, "Отправить сообщение?", f"<blockquote>{quote}</blockquote>", "Отправить",
+            name=data["name"], request_id=request_id, text=text,
+        )
+    await _show(message, screen)
+
+
+async def _prepare_confirmation(
+    state: FSMContext, origin: UserNav | None, action: str, uid: int,
+    title: str, detail: str, submit: str, *, name: str, danger: bool = False, **payload,
+) -> views.Screen:
+    nonce = uuid.uuid4().hex
+    await state.set_data({
+        "nonce": nonce, "action": action, "user_id": uid, "expires": time.time() + 180,
+        "origin": origin.model_dump() if origin else None, **payload,
+    })
+    await state.set_state(AdminInput.confirm)
+    confirm = InlineKeyboardButton(
+        text=submit, callback_data=AdminConfirm(nonce=nonce).pack(), style="danger" if danger else None,
+    )
+    return f"<b>{title}</b>\n{escape(name)} · ID <code>{uid}</code>\n\n{detail}", views.keyboard(
+        [confirm], [views.button("Отмена", "user", uid, origin)],
+    )
+
+
+@router.callback_query(AdminConfirm.filter())
+async def confirm_action(callback: CallbackQuery, callback_data: AdminConfirm, state: FSMContext, bot: Bot) -> None:
+    data = await state.get_data()
+    if (await state.get_state() != AdminInput.confirm.state or data.get("nonce") != callback_data.nonce
+            or data.get("expires", 0) < time.time() or not isinstance(callback.message, Message)):
+        await callback.answer("Подтверждение истекло. Откройте карточку и начните заново.", show_alert=True)
+        return
     await state.clear()
-    keyboard = InlineKeyboardBuilder()
-    _button(keyboard, "Открыть карточку", "user", user_id)
-    await message.answer(result_text, reply_markup=keyboard.as_markup(), parse_mode=None)
+    await callback.answer()
+    uid = data["user_id"]
+    try:
+        notice = await _apply_action(bot, callback.from_user.id, data)
+    except Exception:
+        log.exception("Telegram admin action failed: %s", data["action"])
+        notice = "Результат не подтверждён. Проверьте журнал перед повтором."
+    await _show(callback.message, await _user_screen(uid, _origin(data), notice=notice), edit=True)
+
+
+async def _apply_action(bot: Bot, actor_id: int, data: dict) -> str:
+    action, uid = data["action"], data["user_id"]
+    request_id = data.get("request_id") or f"confirm:{data['nonce']}"
+    if action == "message":
+        return await _send_message(bot, uid, data["text"], actor_id, request_id)
+    try:
+        with erasure_gate.request(uid) as allowed:
+            if not allowed:
+                return "Идёт удаление данных. Попробуйте позже."
+            if action == "grant":
+                amount = data["amount"]
+                result = await admin.grant_tokens(uid, amount, actor_id=actor_id, request_id=request_id)
+                if not result.applied:
+                    return "Токены по этому запросу уже начислены."
+                return f"Начислено {stats.num(amount)} токенов."
+            if uid in settings.admin_ids:
+                return "Доступ администратора нельзя изменить из панели."
+            blocked = await admin.set_blocked(uid, action == "block", actor_id=actor_id, request_id=request_id)
+            return "Пользователь заблокирован." if blocked else "Пользователь разблокирован."
+    except admin.UserNotFound:
+        return "Пользователь не найден."
+    except admin.BalanceLimit:
+        return "Сумма превышает лимит баланса. Начислите меньше токенов."
+    except ValueError:
+        return "Запрос уже обработан. Для нового действия откройте карточку."
 
 
 async def _send_message(bot: Bot, user_id: int, text: str, actor_id: int, request_id: str) -> str:
@@ -342,7 +378,9 @@ _ERASE_REASONS = {
 }
 
 
-async def _erase_prompt(message: Message, state: FSMContext, actor: int, uid: int) -> None:
+async def _erase_prompt(
+    message: Message, state: FSMContext, actor: int, uid: int, *, origin: UserNav | None = None,
+) -> None:
     try:
         info = await erasure.preview(actor, uid, settings)
     except erasure.Refused as e:
@@ -355,21 +393,21 @@ async def _erase_prompt(message: Message, state: FSMContext, actor: int, uid: in
     await state.set_data({
         "erase_nonce": nonce, "actor": actor, "target": uid,
         "created": info.created_at.isoformat(), "jobs": info.jobs, "balance": info.balance,
-        "state_hash": info.state_hash,
+        "state_hash": info.state_hash, "origin": origin.model_dump() if origin else None,
         "expires": time.time() + 180,
     })
     await state.set_state(AdminInput.erase)
-    keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="Подтвердить безвозвратное удаление", callback_data=EraseConfirm(nonce=nonce))
-    _button(keyboard, "Отмена", "user", uid)
-    keyboard.adjust(1)
+    markup = views.keyboard(
+        [InlineKeyboardButton(text="Удалить данные безвозвратно", callback_data=EraseConfirm(nonce=nonce).pack(), style="danger")],
+        [views.button("Отмена", "user", uid, origin)],
+    )
     await message.answer(
         f"Удалить учетную запись ID {uid}?\nЗадач: {info.jobs} · токенов: {info.balance}.\n"
         "Удаляется только эта учетная запись: профиль, баланс, история, доступные файлы и внутренние метки. "
         "Восстановить нельзя. Оплаты и реферальные обязательства блокируют удаление. "
         "Копии в Telegram, у внешних сервисов, резервные копии и технические журналы не гарантированно удалены. "
         "При новом обращении может быть создана новая учетная запись.\nПодтверждение действует 3 минуты.",
-        reply_markup=keyboard.as_markup(), parse_mode=None,
+        reply_markup=markup, parse_mode=None,
     )
 
 
@@ -397,4 +435,6 @@ async def confirm_erase(callback: CallbackQuery, callback_data: EraseConfirm, st
         result = _ERASE_REASONS.get(str(e), "Удаление остановлено. Повтори проверку.")
     except Exception:
         result = "Не удалось подтвердить завершение удаления. Повтори проверку; не считай данные удаленными."
-    await callback.message.answer(result, parse_mode=None)
+    await callback.message.answer(result, parse_mode=None, reply_markup=views.keyboard(
+        [views.back_button(_origin(data)), views.home_button()],
+    ))

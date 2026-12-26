@@ -11,7 +11,7 @@ from aiogram.types import Message, Update
 
 from src.bot.handlers import admin as panel, payments
 from src.db import admin, repo
-from src.db.models import AdminAction
+from src.db.models import AdminAction, Job, JobStatus
 
 pytestmark = pytest.mark.anyio
 
@@ -60,6 +60,13 @@ async def test_pages_and_case_insensitive_lookup(db):
     assert (await admin.find_user("@cLiP20")).id == 20
     assert (await admin.find_user("20")).id == 20
     assert await admin.find_user(str(2**63)) is None
+    await repo.upsert_user(100, first_name="Кирилл")
+    await repo.upsert_user(50, first_name="Кирилл Седой")
+    await admin.set_blocked(50, True, actor_id=9, request_id="blocked-filter")
+    assert [user.id for user in (await admin.list_users()).users[:2]] == [50, 100]
+    assert [user.id for user in (await admin.list_users(blocked=True)).users] == [50]
+    assert [user.id for user in await admin.search_users("КИРИЛЛ")] == [50, 100]
+    assert await admin.search_users("%_") == []
 
 
 async def test_admin_router_permissions_and_actions(db, monkeypatch):
@@ -67,6 +74,9 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
     await repo.upsert_user(8, is_admin=True)
     await repo.upsert_user(9, is_admin=True)
     await repo.upsert_user(42, first_name="<Clip>", username="clip")
+    async with repo.session() as session:
+        session.add(Job(user_id=42, kind="cover", status=JobStatus.RUNNING, stage="<stage>", progress=0.5))
+        session.add(Job(user_id=42, status=JobStatus.FAILED, error_code="worker_lost", error="private raw error"))
     actor = {"id": 9, "first_name": "Owner", "is_bot": False}
     bot_user = {"id": 123456, "first_name": "Test bot", "is_bot": True}
     private = {"id": actor["id"], "type": "private"}
@@ -110,8 +120,28 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         await click("adm:block:42", sender=former_admin)
         assert not requests and not (await repo.get_user(42)).is_blocked
 
+        def control(label):
+            return next(button.callback_data for row in requests[-1].reply_markup.inline_keyboard
+                        for button in row if button.text == label)
+
         await send("/admin")
         assert "Админка ClipLy" in requests[-1].text
+        assert "В работе: <b>1</b>" in requests[-1].text
+        await click(control("Задачи"))
+        await click(control("В работе"))
+        assert "Обложка · В работе · 50% · &lt;stage&gt;" in requests[-1].text
+        await click(control("Профиль 42"))
+        await click(control("‹ К задачам"))
+        await click(control("С ошибкой"))
+        assert "worker_lost" in requests[-1].text and "private raw error" not in requests[-1].text
+        await click("adm:search:0")
+        prompt_id = 1000 + len(requests)
+        await send("не найден", reply=prompt_id)
+        assert "Никого не нашли" in requests[-1].text
+        await click(control("Искать снова"))
+        prompt_id = 1000 + len(requests)
+        await send("clip", reply=prompt_id)
+        assert "&lt;Clip&gt;" in requests[-1].text
         await click("adm:users:0")
         assert "Пользователи" in requests[-1].text
         await send("/admin @clip")
@@ -123,10 +153,22 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         await send("-1", reply=prompt_id)
         assert (await repo.get_user(42)).balance == 0
         await send("1500", reply=prompt_id)
+        assert (await repo.get_user(42)).balance == 0
+        grant = control("Начислить токены")
+        await click(grant)
+        await click(grant)
         assert (await repo.get_user(42)).balance == 1500
 
         await click("adm:block:42")
+        assert not (await repo.get_user(42)).is_blocked
+        await click(control("Заблокировать"))
         assert (await repo.get_user(42)).is_blocked
+        await click("adm:users:0")
+        await click(control("Заблокированные"))
+        await click(next(button.callback_data for row in requests[-1].reply_markup.inline_keyboard
+                         for button in row if button.text.startswith("⛔")))
+        await click(control("‹ К списку"))
+        assert "Пользователи › Заблокированные" in requests[-1].text
         package = panel.settings.token_packages[0]
         await dp.feed_update(bot, Update.model_validate({"update_id": 900, "pre_checkout_query": {
             "id": "already-issued", "from": {**actor, "id": 42}, "currency": "XTR",
@@ -141,6 +183,7 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         await click("adm:funnel:0")
         assert "Воронка за 30 дней" in requests[-1].text
         await click("adm:unblock:42")
+        await click(control("Разблокировать"))
         await click("adm:block:9")
         assert not (await repo.get_user(42)).is_blocked
         assert not (await repo.get_user(9)).is_blocked
@@ -148,6 +191,10 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         await click("adm:message:42")
         prompt_id = 1000 + len(requests)
         await send("Привет, <Clip>!", reply=prompt_id)
+        assert not any(isinstance(method, SendMessage) and method.chat_id == 42 for method in requests)
+        dm = control("Отправить")
+        await click(dm)
+        await click(dm)
         outgoing = [method for method in requests if isinstance(method, SendMessage) and method.chat_id == 42]
         assert len(outgoing) == 1 and outgoing[0].text == "Привет, <Clip>!" and outgoing[0].parse_mode is None
         assert (await action(f"prompt:9:{prompt_id}")).outcome == "sent"
@@ -167,3 +214,13 @@ async def test_dm_records_failure_without_repeating_the_send(db, error_cls, outc
         await panel._send_message(bot, 42, "Hello", 9, "test-message")
         assert bot.session.make_request.await_count == 1
     assert (await action("test-message")).outcome == outcome
+
+
+def test_additional_admin_ids_extend_existing_config(monkeypatch):
+    from src.core.config import Settings
+
+    monkeypatch.setenv("ADMIN_IDS", "[42,123]")
+    monkeypatch.setenv("ADDITIONAL_ADMIN_IDS", "[123,6000000001]")
+    assert Settings(_env_file=None).admin_ids == [42, 123, 6000000001]
+    monkeypatch.setenv("ADDITIONAL_ADMIN_IDS", "[]")
+    assert Settings(_env_file=None).admin_ids == [42, 123]

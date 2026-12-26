@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from src.db import repo
 from src.db.models import AdminAction, Job, JobStatus, Payment, User
@@ -37,14 +39,23 @@ class GrantResult:
     applied: bool
 
 
-async def list_users(cursor: int | None = None, *, newer: bool = False) -> UserPage:
-    """Cursor navigation stays stable when new users join between button clicks."""
+async def list_users(
+    cursor: int | None = None, *, newer: bool = False, blocked: bool = False,
+) -> UserPage:
+    """Browse by registration time, not by when Telegram assigned the user's ID."""
     query = select(User)
-    if cursor is not None:
-        query = query.where(User.id > cursor if newer else User.id < cursor)
-    query = query.order_by(User.id.asc() if newer else User.id.desc()).limit(PAGE_SIZE + 1)
+    if blocked:
+        query = query.where(User.is_blocked.is_(True))
     async with repo.session() as session:
-        rows = list(await session.scalars(query))
+        anchor = await session.get(User, cursor) if cursor is not None else None
+        if anchor is None:
+            cursor, newer = None, False
+        else:
+            key = tuple_(User.created_at, User.id)
+            point = (anchor.created_at, anchor.id)
+            query = query.where(key > point if newer else key < point)
+        ordering = (User.created_at.asc(), User.id.asc()) if newer else (User.created_at.desc(), User.id.desc())
+        rows = list(await session.scalars(query.order_by(*ordering).limit(PAGE_SIZE + 1)))
     page = rows[:PAGE_SIZE]
     extra = len(rows) > PAGE_SIZE
     if newer:
@@ -64,14 +75,69 @@ async def find_user(query: str) -> User | None:
                                     .order_by(User.last_seen_at.desc()).limit(1))
 
 
-async def user_activity(user_id: int) -> tuple[int, int, int]:
+async def search_users(query: str) -> list[User]:
+    query = query.strip()
+    if not query or len(query) > 64:
+        return []
+    exact = await find_user(query)
+    if exact is not None:
+        return [exact]
+    if query.startswith("@") or query.isdecimal() or len(query) < 2:
+        return []
     async with repo.session() as session:
-        job_counts = (await session.execute(select(
+        return list(await session.scalars(
+            select(User).where(User.first_name.icontains(query, autoescape=True))
+            .order_by(User.last_seen_at.desc(), User.id.desc()).limit(PAGE_SIZE)
+        ))
+
+
+@dataclass(frozen=True)
+class UserActivity:
+    done: int
+    active: int
+    failed: int
+    payments: int
+    rub: int
+    stars: int
+    last_paid_at: datetime | None
+    jobs: list[Job]
+
+
+# Admin summaries don't load file paths, raw errors, transcripts or render plans.
+_JOB_FIELDS = load_only(
+    Job.id, Job.user_id, Job.kind, Job.version, Job.status, Job.stage, Job.progress,
+    Job.error_code, Job.delivered, Job.created_at, Job.started_at, Job.finished_at,
+    raiseload=True,
+)
+
+
+async def user_activity(user_id: int) -> UserActivity:
+    async with repo.session() as session:
+        counts = (await session.execute(select(
             func.count(Job.id).filter(Job.status == JobStatus.DONE),
             func.count(Job.id).filter(Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])),
+            func.count(Job.id).filter(Job.status == JobStatus.FAILED),
         ).where(Job.user_id == user_id))).one()
-        payments = await session.scalar(select(func.count(Payment.id)).where(Payment.user_id == user_id))
-        return job_counts[0], job_counts[1], payments or 0
+        payments = (await session.execute(select(
+            func.count(Payment.id), func.coalesce(func.sum(Payment.rub), 0),
+            func.coalesce(func.sum(Payment.stars), 0), func.max(Payment.created_at),
+        ).where(Payment.user_id == user_id))).one()
+        jobs = list(await session.scalars(
+            select(Job).options(_JOB_FIELDS).where(Job.user_id == user_id)
+            .order_by(Job.created_at.desc(), Job.id.desc()).limit(3)
+        ))
+    return UserActivity(*counts, *payments, jobs)
+
+
+async def queue_jobs(status: JobStatus, now: datetime) -> list[Job]:
+    query = select(Job).options(_JOB_FIELDS).where(Job.status == status)
+    if status == JobStatus.FAILED:
+        failed_at = func.coalesce(Job.finished_at, Job.created_at)
+        query = query.where(failed_at >= now - timedelta(hours=24)).order_by(failed_at.desc(), Job.id.desc())
+    else:
+        query = query.order_by(Job.created_at, Job.id)
+    async with repo.session() as session:
+        return list(await session.scalars(query.limit(6)))
 
 
 async def counters() -> tuple[int, int]:

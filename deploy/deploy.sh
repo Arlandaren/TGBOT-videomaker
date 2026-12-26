@@ -105,6 +105,19 @@ trap recover ERR
 
 compose run --rm --no-deps --pull never migrate
 start_apps "$release"
+if [[ -s "$root/admin.env" ]]; then
+    check_admin_config=$(cat <<'PYTHON'
+import json, sys
+from src.core.config import settings
+
+expected = json.loads(sys.stdin.read().strip().removeprefix("ADDITIONAL_ADMIN_IDS="))
+if settings.additional_admin_ids != expected or not set(expected).issubset(settings.admin_ids):
+    sys.exit("Дополнительный список админов не загрузился.")
+print(f"Дополнительный список админов загружен: {len(set(expected))}.")
+PYTHON
+    )
+    compose exec -T bot python -c "$check_admin_config" < "$root/admin.env"
+fi
 trap - ERR
 
 if [[ -n "$previous" && "$previous" != "$release" ]]; then

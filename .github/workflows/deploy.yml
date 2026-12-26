@@ -250,6 +250,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ needs.image.outputs.image }}
+          ADDITIONAL_ADMIN_IDS: ${{ secrets.REELBOT_ADDITIONAL_ADMIN_IDS }}
         run: |
           latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [[ "$latest" != "$GITHUB_SHA" ]]; then
@@ -260,6 +261,26 @@ jobs:
           [[ "$GITHUB_ACTOR" =~ ^[a-zA-Z0-9_-]+(\[bot\])?$ ]]
           release="reelbot-compose/releases/$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           ssh reelbot-prod "install -d -m 700 '$release'"
+          if [[ -n "$ADDITIONAL_ADMIN_IDS" ]]; then
+            # Validate before SSH; don't print the allowlist or pass it in command arguments.
+            admin_ids=$(printf '%s' "$ADDITIONAL_ADMIN_IDS" | python3 -c '
+          import json, sys
+          ids = json.load(sys.stdin)
+          if not isinstance(ids, list) or any(type(n) is not int or not 0 < n < 2**63 for n in ids):
+              sys.exit("REELBOT_ADDITIONAL_ADMIN_IDS must be a JSON array of Telegram IDs")
+          print(json.dumps(ids, separators=(",", ":")))
+          ')
+            printf 'ADDITIONAL_ADMIN_IDS=%s\n' "$admin_ids" | ssh reelbot-prod '
+              set -eu
+              umask 077
+              cd "$HOME/reelbot-compose"
+              tmp=$(mktemp .admin.env.XXXXXX)
+              if ! cat > "$tmp" || ! mv -f -- "$tmp" admin.env; then
+                rm -f -- "$tmp"
+                exit 1
+              fi
+            '
+          fi
           scp deploy/compose.yml deploy/deploy.sh deploy/import-legacy.sh "reelbot-prod:$release/"
           printf '%s\n' "$GH_TOKEN" | ssh reelbot-prod \
             "bash '$release/deploy.sh' \"\$HOME/reelbot-compose\" '$IMAGE' '$GITHUB_ACTOR'"

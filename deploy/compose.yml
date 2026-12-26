@@ -11,6 +11,9 @@ x-app: &app
   env_file:
     - path: ./app.env
       format: raw
+    - path: ./admin.env
+      format: raw
+      required: false
   environment: &app-env
     POSTGRES_DSN: postgresql+asyncpg://reelbot:${POSTGRES_PASSWORD:?Укажите пароль PostgreSQL}@postgres:5432/reelbot
     REDIS_URL: redis://redis:6379/0

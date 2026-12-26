@@ -142,6 +142,12 @@ async def _videos(s: AsyncSession, period: Period) -> Videos:
     return Videos(*(int(v) for v in row))
 
 
+async def today_totals(now: datetime) -> Row:
+    period = periods(now)[0]
+    async with repo.session() as s:
+        return Row(period, await _regs(s, period), await _pays(s, period), await _videos(s, period))
+
+
 async def collect(now: datetime) -> list[Row]:
     async with repo.session() as s:
         return [
@@ -150,15 +156,16 @@ async def collect(now: datetime) -> list[Row]:
         ]
 
 
-async def in_work() -> tuple[int, int]:
-    """Сколько роликов монтируется и сколько ждёт очереди прямо сейчас."""
+async def in_work(*, all_tasks: bool = False) -> tuple[int, int]:
+    """Текущая очередь; групповые отчёты по умолчанию считают только ролики."""
+    query = select(
+        func.count(Job.id).filter(Job.status == JobStatus.RUNNING),
+        func.count(Job.id).filter(Job.status == JobStatus.QUEUED),
+    ).where(Job.status.in_((JobStatus.RUNNING, JobStatus.QUEUED)))
+    if not all_tasks:
+        query = query.where(Job.kind == "video")
     async with repo.session() as s:
-        row = (await s.execute(
-            select(
-                func.count(Job.id).filter(Job.status == JobStatus.RUNNING),
-                func.count(Job.id).filter(Job.status == JobStatus.QUEUED),
-            ).where(Job.kind == "video")
-        )).one()
+        row = (await s.execute(query)).one()
     return int(row[0]), int(row[1])
 
 

@@ -61,7 +61,7 @@ class AdminInput(StatesGroup):
 
 
 _ANALYTICS = {"stats", "regs", "pays", "videos", "funnel", "costs"}
-_USER_ACTIONS = {"user", "grant", "message", "block", "unblock", "erase"}
+_USER_ACTIONS = {"user", "history", "access", "grant", "message", "block", "unblock", "erase"}
 
 
 def _origin(data: dict) -> UserNav | None:
@@ -72,17 +72,16 @@ def _origin(data: dict) -> UserNav | None:
 async def _user_screen(uid: int, origin: UserNav | None, *, notice: str = "") -> views.Screen:
     user = await repo.get_user(uid)
     if user is None:
-        return "<b>Пользователь не найден</b>\nПроверьте ID или начните новый поиск.", views.keyboard(
-            [views.button("🔎 Найти пользователя", "search"), views.back_button(origin)],
-            [views.home_button()],
+        return "<b>Пользователь не найден</b>", views.keyboard(
+            [views.button("Найти пользователя", "search"), views.back_button(origin)],
         )
-    return await views.card(user, origin, notice=notice)
+    return views.card(user, origin, notice=notice)
 
 
 async def _search(query: str, origin: UserNav | None = None) -> views.Screen:
     matches = await admin.search_users(query)
     if len(matches) == 1:
-        return await views.card(matches[0], origin)
+        return views.card(matches[0], origin)
     return views.search_results(query, matches, origin)
 
 
@@ -107,7 +106,7 @@ async def navigate(callback: CallbackQuery, callback_data: AdminNav, state: FSMC
         not isinstance(callback.message, Message)
         or (action in _USER_ACTIONS | {"older", "newer"} and not 0 < value < 2**63)
         or (action == "queue" and value not in range(3))
-        or action not in _USER_ACTIONS | _ANALYTICS | {"home", "search", "users", "older", "newer", "queue", "audit"}
+        or action not in _USER_ACTIONS | _ANALYTICS | {"home", "search", "users", "older", "newer", "queue", "audit", "reports_more"}
     ):
         await callback.answer("Кнопка устарела. Откройте /admin.", show_alert=True)
         return
@@ -119,7 +118,9 @@ async def navigate(callback: CallbackQuery, callback_data: AdminNav, state: FSMC
         if action == "home":
             screen = await views.home()
         elif action == "search":
-            await _prompt(message, state, "search", origin=origin)
+            panel_id = await _show(message, views.search_prompt(origin), edit=True)
+            await state.set_data({"panel_id": panel_id, "origin": origin.model_dump() if origin else None})
+            await state.set_state(AdminInput.search)
             return
         elif action in {"users", "older", "newer"}:
             if origin is None:
@@ -130,6 +131,8 @@ async def navigate(callback: CallbackQuery, callback_data: AdminNav, state: FSMC
             screen = await views.audit()
         elif action == "queue":
             screen = await views.queue(value)
+        elif action == "reports_more":
+            screen = views.extra_reports()
         elif action in _ANALYTICS:
             screen = await views.analytics(action)
         else:
@@ -147,20 +150,25 @@ def _unavailable(route: AdminNav) -> views.Screen:
     )
 
 
-async def _show(message: Message, screen: views.Screen, *, edit: bool = False) -> None:
+async def _show(
+    message: Message, screen: views.Screen, *, edit: bool = False, panel_id: int | None = None,
+) -> int:
     text, markup = screen
-    if not edit:
-        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
-        return
-    try:
-        await message.edit_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
-    except TelegramBadRequest as error:
-        reason = str(error).lower()
-        if "message is not modified" in reason:
-            return
-        if "message can't be edited" not in reason and "message to edit not found" not in reason:
-            raise
-        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    if panel_id is not None or edit:
+        target = panel_id if panel_id is not None else message.message_id
+        try:
+            await message.bot.edit_message_text(
+                text, chat_id=message.chat.id, message_id=target, reply_markup=markup, parse_mode=ParseMode.HTML,
+            )
+            return target
+        except TelegramBadRequest as error:
+            reason = str(error).lower()
+            if "message is not modified" in reason:
+                return target
+            if "message can't be edited" not in reason and "message to edit not found" not in reason:
+                raise
+    sent = await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    return sent.message_id
 
 
 async def _user_action(
@@ -170,7 +178,11 @@ async def _user_action(
     if user is None:
         return await _user_screen(uid, origin)
     if action == "user":
-        return await views.card(user, origin)
+        return views.card(user, origin)
+    if action == "history":
+        return await views.user_history(user, origin)
+    if action == "access":
+        return views.user_access(user, origin)
     if action in {"grant", "message"}:
         await _prompt(message, state, action, user=user, origin=origin)
         return None
@@ -178,10 +190,10 @@ async def _user_action(
         await _erase_prompt(message, state, actor, uid, origin=origin)
         return None
     if user.id in settings.admin_ids:
-        return await views.card(user, origin, notice="Доступ администратора нельзя изменить из панели.")
+        return views.card(user, origin, notice="Доступ администратора нельзя изменить из панели.")
     blocked = action == "block"
     if user.is_blocked == blocked:
-        return await views.card(user, origin)
+        return views.user_access(user, origin)
     verb = "Заблокировать" if blocked else "Разблокировать"
     detail = "Пользователь не сможет заказывать монтаж и оплачивать пакеты." if blocked else "Пользователь снова сможет пользоваться ботом."
     return await _prepare_confirmation(
@@ -191,21 +203,20 @@ async def _user_action(
 
 
 _PROMPTS = {
-    "search": (AdminInput.search, "Введите Telegram ID, @username или имя (от 2 букв)."),
     "grant": (AdminInput.grant, "Введите, сколько целых токенов начислить."),
     "message": (AdminInput.message, "Введите текст. Бот отправит его только после подтверждения."),
 }
 
 
 async def _prompt(
-    message: Message, state: FSMContext, action: str, *, user: User | None = None, origin: UserNav | None = None,
+    message: Message, state: FSMContext, action: str, *, user: User, origin: UserNav | None = None,
 ) -> None:
     step, instruction = _PROMPTS[action]
-    target = f"{views.label(user)} · ID {user.id}\n" if user else ""
+    target = f"{views.label(user)} · ID {user.id}\n"
     prompt = await message.answer(f"{target}{instruction}\nОтмена: /cancel.",
                                   reply_markup=ForceReply(), parse_mode=None)
     await state.set_data({
-        "user_id": user.id if user else None, "name": views.label(user) if user else None,
+        "user_id": user.id, "name": views.label(user),
         "prompt_id": prompt.message_id, "action": action,
         "origin": origin.model_dump() if origin else None,
     })
@@ -219,11 +230,26 @@ async def cancel(message: Message, state: FSMContext) -> None:
     uid = data.get("user_id") or data.get("target")
     origin = _origin(data)
     back = views.button("‹ К карточке", "user", uid, origin) if uid else views.back_button(origin)
-    await _show(message, ("Действие отменено.", views.keyboard([back, views.home_button()])))
+    await _show(message, ("Действие отменено.", views.keyboard([back])), panel_id=data.get("panel_id"))
 
 
-@router.message(StateFilter(AdminInput.search, AdminInput.grant, AdminInput.message),
-                F.text, ~F.text.startswith("/"))
+@router.message(AdminInput.search, F.text, ~F.text.startswith("/"))
+async def handle_search(message: Message, state: FSMContext) -> None:
+    query = message.text.strip()
+    if not query:
+        return
+    data = await state.get_data()
+    origin = _origin(data)
+    try:
+        screen = await _search(query, origin)
+    except Exception:
+        log.exception("Failed to search Telegram users")
+        screen = _unavailable(origin.model_copy(update={"action": "search"}) if origin else AdminNav(action="search"))
+    await state.clear()
+    await _show(message, screen, panel_id=data.get("panel_id"))
+
+
+@router.message(StateFilter(AdminInput.grant, AdminInput.message), F.text, ~F.text.startswith("/"))
 async def handle_reply(message: Message, bot: Bot, state: FSMContext) -> None:
     data = await state.get_data()
     origin = _origin(data)
@@ -236,15 +262,6 @@ async def handle_reply(message: Message, bot: Bot, state: FSMContext) -> None:
         await message.answer("Ответ не должен быть пустым. Попробуйте ещё раз.", parse_mode=None)
         return
     action = data["action"]
-    if action == "search":
-        try:
-            screen = await _search(text, origin)
-        except Exception:
-            log.exception("Failed to search Telegram users")
-            screen = _unavailable(AdminNav(action="search"))
-        await state.clear()
-        await _show(message, screen)
-        return
     uid = data["user_id"]
     # Both previews and retries of the same prompt share the original audit ID.
     request_id = f"prompt:{message.chat.id}:{data['prompt_id']}"

@@ -9,13 +9,13 @@ from typing import Literal
 from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import joinedload, load_only
 
 from src.db import repo
 from src.db.models import AdminAction, Job, JobStatus, Payment, User
 
 MAX_BALANCE = 2**31 - 1  # PostgreSQL integer
-PAGE_SIZE = 10
+PAGE_SIZE = 5
 
 
 class UserNotFound(Exception):
@@ -130,7 +130,9 @@ async def user_activity(user_id: int) -> UserActivity:
 
 
 async def queue_jobs(status: JobStatus, now: datetime) -> list[Job]:
-    query = select(Job).options(_JOB_FIELDS).where(Job.status == status)
+    query = select(Job).options(
+        _JOB_FIELDS, joinedload(Job.user).load_only(User.id, User.first_name, User.username, raiseload=True),
+    ).where(Job.status == status)
     if status == JobStatus.FAILED:
         failed_at = func.coalesce(Job.finished_at, Job.created_at)
         query = query.where(failed_at >= now - timedelta(hours=24)).order_by(failed_at.desc(), Job.id.desc())

@@ -47,16 +47,17 @@ async def test_pages_and_case_insensitive_lookup(db):
     for user_id in range(1, 24):
         await repo.upsert_user(user_id, username=f"Clip{user_id}")
     first = await admin.list_users()
-    assert [user.id for user in first.users] == list(range(23, 13, -1))
+    assert [user.id for user in first.users] == [23, 22, 21, 20, 19]
     assert not first.has_newer and first.has_older
 
     await repo.upsert_user(24)
-    second = await admin.list_users(first.users[-1].id)
-    third = await admin.list_users(second.users[-1].id)
-    assert [user.id for user in second.users + third.users] == list(range(13, 0, -1))
-    assert third.has_newer and not third.has_older
-    back = await admin.list_users(third.users[0].id, newer=True)
-    assert [user.id for user in back.users] == [user.id for user in second.users]
+    pages = [first]
+    while pages[-1].has_older:
+        pages.append(await admin.list_users(pages[-1].users[-1].id))
+    assert [user.id for page in pages for user in page.users] == list(range(23, 0, -1))
+    assert pages[-1].has_newer and not pages[-1].has_older
+    back = await admin.list_users(pages[-1].users[0].id, newer=True)
+    assert [user.id for user in back.users] == [user.id for user in pages[-2].users]
     assert (await admin.find_user("@cLiP20")).id == 20
     assert (await admin.find_user("20")).id == 20
     assert await admin.find_user(str(2**63)) is None
@@ -121,29 +122,39 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         assert not requests and not (await repo.get_user(42)).is_blocked
 
         def control(label):
-            return next(button.callback_data for row in requests[-1].reply_markup.inline_keyboard
+            screen = next(method for method in reversed(requests) if isinstance(method, (EditMessageText, SendMessage))
+                          and method.chat_id == private["id"] and method.reply_markup)
+            return next(button.callback_data for row in screen.reply_markup.inline_keyboard
                         for button in row if button.text == label)
 
         await send("/admin")
         assert "Админка ClipLy" in requests[-1].text
-        assert "В работе: <b>1</b>" in requests[-1].text
-        await click(control("Задачи"))
-        await click(control("В работе"))
-        assert "Обложка · В работе · 50% · &lt;stage&gt;" in requests[-1].text
-        await click(control("Профиль 42"))
-        await click(control("‹ К задачам"))
-        await click(control("С ошибкой"))
+        assert [button.text for row in requests[-1].reply_markup.inline_keyboard for button in row] == [
+            "Пользователи", "Очередь · 1", "Отчёты",
+        ]
+        await click(control("Очередь · 1"))
+        assert "Обложка · 50% · &lt;stage&gt;" in requests[-1].text
+        await click(control("№1 · <Clip>"))
+        assert "Заблокировать" not in str(requests[-1].reply_markup)
+        assert "Оплаты" not in requests[-1].text
+        await click(control("История"))
+        assert "Оплаты" in requests[-1].text
+        await click(control("‹ Карточка"))
+        await click(control("‹ Очередь"))
+        await click(control("Ошибки"))
         assert "worker_lost" in requests[-1].text and "private raw error" not in requests[-1].text
-        await click("adm:search:0")
-        prompt_id = 1000 + len(requests)
-        await send("не найден", reply=prompt_id)
+        await click(control("‹ Главная"))
+        await click(control("Пользователи"))
+        assert "Пользователи" in requests[-1].text
+        await click(control("Найти пользователя"))
+        assert isinstance(requests[-1], EditMessageText)
+        search_panel = requests[-1].message_id
+        await send("не найден")
+        assert isinstance(requests[-1], EditMessageText) and requests[-1].message_id == search_panel
         assert "Никого не нашли" in requests[-1].text
         await click(control("Искать снова"))
-        prompt_id = 1000 + len(requests)
-        await send("clip", reply=prompt_id)
+        await send("clip")
         assert "&lt;Clip&gt;" in requests[-1].text
-        await click("adm:users:0")
-        assert "Пользователи" in requests[-1].text
         await send("/admin @clip")
         assert "&lt;Clip&gt;" in requests[-1].text
 
@@ -159,7 +170,8 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         await click(grant)
         assert (await repo.get_user(42)).balance == 1500
 
-        await click("adm:block:42")
+        await click(control("Доступ"))
+        await click(control("Заблокировать"))
         assert not (await repo.get_user(42)).is_blocked
         await click(control("Заблокировать"))
         assert (await repo.get_user(42)).is_blocked
@@ -167,8 +179,8 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         await click(control("Заблокированные"))
         await click(next(button.callback_data for row in requests[-1].reply_markup.inline_keyboard
                          for button in row if button.text.startswith("⛔")))
-        await click(control("‹ К списку"))
-        assert "Пользователи › Заблокированные" in requests[-1].text
+        await click(control("‹ Пользователи"))
+        assert requests[-1].text.startswith("<b>Заблокированные</b>")
         package = panel.settings.token_packages[0]
         await dp.feed_update(bot, Update.model_validate({"update_id": 900, "pre_checkout_query": {
             "id": "already-issued", "from": {**actor, "id": 42}, "currency": "XTR",
@@ -176,11 +188,15 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         }}))
         assert isinstance(requests[-1], AnswerPreCheckoutQuery) and requests[-1].ok is False
         await click("adm:stats:0")
+        await click(control("Журнал админов"))
         assert "Заблокировано: 1" in requests[-1].text
         assert "Выдано вручную: 1\xa0500" in requests[-1].text
-        await click("adm:costs:0")
+        await click(control("‹ Отчёты"))
+        await click(control("Другие отчёты"))
+        await click(control("Расходы ИИ"))
         assert "Расходы ИИ за 7 дней" in requests[-1].text
-        await click("adm:funnel:0")
+        await click(control("‹ Другие отчёты"))
+        await click(control("Воронка"))
         assert "Воронка за 30 дней" in requests[-1].text
         await click("adm:unblock:42")
         await click(control("Разблокировать"))
@@ -199,7 +215,7 @@ async def test_admin_router_permissions_and_actions(db, monkeypatch):
         assert len(outgoing) == 1 and outgoing[0].text == "Привет, <Clip>!" and outgoing[0].parse_mode is None
         assert (await action(f"prompt:9:{prompt_id}")).outcome == "sent"
         await click("adm:audit:0")
-        assert "Последние действия админов" in requests[-1].text
+        assert "Журнал админов" in requests[-1].text
         assert "Личное сообщение: отправлено" in requests[-1].text
         assert "Привет" not in requests[-1].text
 

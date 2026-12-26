@@ -25,9 +25,9 @@ const I18N = {
     "preview.s1": ["это", "пример", "субтитров", "в", "стиле"],
     "preview.s2": ["паузы", "уже", "вырезаны"],
     "preview.s3": ["и", "кадр", "по центру", "лица"],
-    "edit.s1_title": "Загрузите видео для ролика",
-    "edit.s1_lead": "Выберите одно или несколько видео. Склеим их в один ролик для Reels в заданном вами порядке.",
-    "edit.s1_lead_one": "Видео, где человек говорит в камеру. Соберём из него вертикальный ролик с субтитрами.",
+    "edit.s1_title": "Загрузите видео",
+    "edit.s1_lead": "Добавьте видео с речью. ИИ сделает ролик с субтитрами.",
+    "edit.s1_lead_one": "Добавьте видео с речью. ИИ сделает ролик с субтитрами.",
     "edit.drop_many": "Можно выбрать сразу несколько",
     "edit.limits": "до {mb} МБ · от {min} с до {max} мин",
     "edit.style": "Стиль субтитров", "edit.font": "Шрифт", "edit.color": "Цвет выделения",
@@ -98,7 +98,7 @@ const I18N = {
     "split.top_title": "Сверху: что показываете", "split.top_sub": "без звука",
     "split.bottom_title": "Снизу: вы в кадре", "split.bottom_sub": "звук и субтитры отсюда",
     "split.need_both": "добавьте оба видео", "split.top_role": "Сверху", "split.bottom_role": "Снизу",
-    "edit.s1_lead_split": "Сверху добавьте то, что показываете. Снизу добавьте видео, где вы в кадре. Соберём из двух видео ролик с субтитрами.",
+    "edit.s1_lead_split": "Сверху — что показываете, снизу — видео с вашей речью.",
     "cta.topup": "Пополнить баланс", "cta.missing": "на ролик не хватает {n}", "clips.stashed": "Остальные видео ({n}) вернутся в режиме «Одно видео»",
     "file.too_big": "Файл больше {mb} МБ. Выберите видео поменьше", "cover.missing": "на обложку не хватает {n}",
     "cta.free": "бесплатно для владельца", "cta.ready": "готовый ролик придёт в чат", "cta.pick": "сначала выберите видео", "cta.charge": "спишется {c} из {n}",
@@ -171,7 +171,7 @@ const I18N = {
     "trial.starter": "Стартовый пакет · один раз",
     "trial.starter_terms": "Открой оригинал без водяного знака и получи {n} токенов на следующий ролик.",
     "trial.pay_now": "Открыть за {price}",
-    "trial.preupload": "Бесплатное превью с водяным знаком. Оригинал без знака открывается после первой оплаты.",
+    "trial.preupload": "Превью бесплатно, с водяным знаком. Без знака — после первой оплаты.",
     "trial.preupload_starter": "Бесплатное превью с водяным знаком. Первый платёж {price} откроет оригинал и даст {n} токенов на следующий ролик.",
     "edit.speech_hint": "Говорите на камеру. Поддерживаем субтитры на кириллице и латинице (например русский и английский); без разборчивой речи результат не получится. Обычно монтаж занимает 6–10 минут, готовый ролик пришлём в чат.",
     "trial.badge": "Пробная версия",
@@ -274,9 +274,9 @@ const I18N = {
     "preview.s1": ["this", "is", "captions", "in", "style"],
     "preview.s2": ["pauses", "are", "gone"],
     "preview.s3": ["and", "the frame", "follows", "the face"],
-    "edit.s1_title": "Upload a video for your reel",
-    "edit.s1_lead": "Choose one or several videos. We'll join them into one reel in the order you set.",
-    "edit.s1_lead_one": "A video of someone talking to the camera. We'll turn it into a vertical reel with captions.",
+    "edit.s1_title": "Upload your video",
+    "edit.s1_lead": "Add a video with speech. AI creates a reel with captions.",
+    "edit.s1_lead_one": "Add a video with speech. AI creates a reel with captions.",
     "edit.drop_many": "Several at once works too",
     "edit.limits": "up to {mb} MB · {min} s to {max} min",
     "edit.style": "Caption style", "edit.font": "Typeface", "edit.color": "Highlight colour",
@@ -347,7 +347,7 @@ const I18N = {
     "split.top_title": "Top: what you show", "split.top_sub": "muted",
     "split.bottom_title": "Bottom: you on camera", "split.bottom_sub": "sound and captions come from here",
     "split.need_both": "add both videos", "split.top_role": "Top", "split.bottom_role": "Bottom",
-    "edit.s1_lead_split": "Put what you're showing on top and your on-camera video below. We'll turn the two videos into a reel with captions.",
+    "edit.s1_lead_split": "What you show goes on top; your talking video below.",
     "cta.topup": "Top up balance", "cta.missing": "{n} short of a reel", "clips.stashed": "The other videos ({n}) will return when you switch back to “One video”",
     "file.too_big": "The file is over {mb} MB. Pick a smaller video", "cover.missing": "{n} short of a cover",
     "cta.free": "free for the owner", "cta.ready": "the finished reel arrives in the chat", "cta.pick": "pick a video first", "cta.charge": "uses {c} of your {n}",
@@ -420,7 +420,7 @@ const I18N = {
     "trial.starter": "Starter pack · one time",
     "trial.starter_terms": "Unlock the clean original and get {n} tokens for your next reel.",
     "trial.pay_now": "Unlock for {price}",
-    "trial.preupload": "Free watermarked preview. Your clean original unlocks with the first payment.",
+    "trial.preupload": "Free watermarked preview. Clean video after your first payment.",
     "trial.preupload_starter": "Free watermarked preview. Your first payment of {price} unlocks the original and gives you {n} tokens for your next reel.",
     "edit.speech_hint": "Speak clearly to the camera. Captions support Cyrillic and Latin scripts (such as Russian and English); editing requires intelligible speech. Editing usually takes around 6–10 minutes and the result arrives in chat.",
     "trial.badge": "Trial preview",
@@ -1598,15 +1598,11 @@ function renderLimits() {
   // размера живут в «Требованиях к видео». Сервер склейку не умеет — пределы.
   const notice = $("#trial-upload-notice");
   notice.hidden = !!state.boot.user.clean_export_unlocked;
-  const starter = cheapestTrialPackage();
-  notice.textContent = starter && starter.p.starter
-    ? tr("trial.preupload_starter", { price: starter.label, n: starter.p.tokens }) : tr("trial.preupload");
+  notice.textContent = tr("trial.preupload");
   $("#drop-limits").textContent = maxClips() > 1
     ? tr("edit.drop_many")
     : tr("edit.limits", { mb: l.max_upload_mb, min: l.min_seconds, max: l.max_minutes });
-  const longHint = $("#long-video-hint");
-  longHint.hidden = !l.long_video_seconds || l.max_minutes * 60 <= l.long_video_seconds;
-  if (!longHint.hidden) longHint.textContent = tr("req.long_video", { min: l.long_video_seconds / 60, mb: l.long_video_max_mb });
+  // Full technical limits are available from the requirements button.
 }
 
 // Поля загрузки: нижнее (говорящий, оно же единственное в обычном режиме) и
@@ -1877,7 +1873,7 @@ function initEdit() {
       tr("req.size", { mb: l.max_upload_mb }),
       l.long_video_seconds && l.max_minutes * 60 > l.long_video_seconds
         ? tr("req.long_video", { min: l.long_video_seconds / 60, mb: l.long_video_max_mb }) : "",
-      tr("req.speaker"),
+      tr("edit.speech_hint"),
       tr("req.orientation"),
       maxClips() > 1 ? tr("req.clips", { n: maxClips() }) : "",
     ].filter(Boolean).join("\n"));

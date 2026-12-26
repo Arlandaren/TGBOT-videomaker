@@ -103,9 +103,10 @@ class Storage:
                 removed += len(old[i : i + 1000])
         return removed
 
-    def presigned_url_sync(self, key: str, expires: int = 86_400) -> str:
+    def presigned_url_sync(self, key: str, expires: int = 86_400, *, head: bool = False) -> str:
         return self.client.generate_presigned_url(
-            "get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires
+            "head_object" if head else "get_object",
+            Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires,
         )
 
     # ------------------------------------------------------------------ асинхронно
@@ -127,8 +128,8 @@ class Storage:
     async def delete_older_than(self, cutoff: datetime) -> int:
         return await asyncio.to_thread(self.delete_older_than_sync, cutoff)
 
-    async def presigned_url(self, key: str, expires: int = 86_400) -> str:
-        return await asyncio.to_thread(self.presigned_url_sync, key, expires)
+    async def presigned_url(self, key: str, expires: int = 86_400, *, head: bool = False) -> str:
+        return await asyncio.to_thread(self.presigned_url_sync, key, expires, head=head)
 
     async def healthy(self) -> bool:
         try:
@@ -207,7 +208,7 @@ class LocalStorage(Storage):
                 pass
         return removed
 
-    def presigned_url_sync(self, key: str, expires: int = 86_400) -> str:
+    def presigned_url_sync(self, key: str, expires: int = 86_400, *, head: bool = False) -> str:
         raise NotImplementedError("у локального хранилища нет ссылок — ролик отдаёт сам бот")
 
     async def healthy(self) -> bool:

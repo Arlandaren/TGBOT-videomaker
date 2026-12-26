@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
@@ -14,6 +15,7 @@ from src.core.config import Settings
 from src.core.proc import affmpeg
 from src.db import repo
 from src.pipeline import trial_preview
+from src.storage.s3 import LocalStorage, Storage
 from src.webapp import server
 
 TOKEN = "123456:TEST-token"
@@ -44,7 +46,12 @@ async def test_signed_video_route_enforces_entitlement_even_with_forged_variant(
     job = SimpleNamespace(id=jid, user_id=8123, result_key="results/test/result.mp4",
                           files_purged_at=None, kind="video")
     unlocked = False
-    seen = []
+    master = b"original clean master"
+    cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path / "work", storage_dir=tmp_path / "storage")
+    local = LocalStorage(cfg)
+    clean_file = cfg.storage_dir / job.result_key
+    clean_file.parent.mkdir(parents=True)
+    clean_file.write_bytes(master)
     preview = tmp_path / "trial.mp4"
     preview.write_bytes(b"watermarked rendition")
 
@@ -59,15 +66,14 @@ async def test_signed_video_route_enforces_entitlement_even_with_forged_variant(
         assert key == job.result_key
         return preview
 
-    async def clean_download(key, target):
-        seen.append(key)
-        Path(target).write_bytes(b"original clean master")
+    async def unexpected_copy(*args, **kwargs):
+        raise AssertionError("playback must not download the local master")
 
     monkeypatch.setattr(repo, "get_job", get_job)
     monkeypatch.setattr(repo, "clean_export_unlocked", entitlement)
     monkeypatch.setattr(trial_preview, "ensure_preview", ensure_preview)
-    monkeypatch.setattr(server.storage, "download", clean_download)
-    cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path)
+    monkeypatch.setattr(local, "download", unexpected_copy)
+    monkeypatch.setattr(server, "storage", local)
     app = server.create_app(bot=None, cfg=cfg)
     async with TestClient(TestServer(app)) as client:
         token = server.media_token(str(jid), TOKEN)
@@ -76,16 +82,75 @@ async def test_signed_video_route_enforces_entitlement_even_with_forged_variant(
             response = await client.get(url + suffix)
             assert response.status == 200
             assert await response.read() == b"watermarked rendition"
-        assert not seen
         assert (await client.get(f"/media/{jid}.mp4?t=invalid")).status == 403
         unlocked = True
         response = await client.get(url + "&v=clean&dl=1")
-        assert await response.read() == b"original clean master"
+        assert await response.read() == master
         assert "trial" not in response.headers["Content-Disposition"]
+        response = await client.get(url, headers={"Range": "bytes=2-6"})
+        assert response.status == 206
+        assert response.headers["Content-Range"] == f"bytes 2-6/{len(master)}"
+        assert await response.read() == master[2:7]
+        response = await client.head(url)
+        assert response.status == 200 and response.content_length == len(master)
+        assert not (cfg.work_dir / "media-cache").exists()
         assert await (await client.get(url + "&v=trial")).read() == b"watermarked rendition"
-        assert seen == [job.result_key]
         job.files_purged_at = object()
         assert (await client.get(url)).status == 404
+
+
+async def test_paid_s3_video_streams_range_without_a_disk_copy(tmp_path, monkeypatch):
+    jid = uuid4()
+    job = SimpleNamespace(id=jid, user_id=8123, result_key="results/test/result + ready.mp4",
+                          files_purged_at=None, kind="video")
+    methods = []
+    master = b"original clean master"
+
+    async def get_job(job_id):
+        assert job_id == str(jid)
+        return job
+
+    async def entitlement(uid):
+        assert uid == job.user_id
+        return True
+
+    async def upstream_object(request):
+        methods.append(request.method)
+        assert request.rel_url.raw_path.endswith("/results/test/result%20%2B%20ready.mp4")
+        assert request.query["X-Amz-Algorithm"] == "AWS4-HMAC-SHA256"
+        assert "X-Amz-Signature" in request.query
+        assert "Authorization" not in request.headers
+        if request.method == "HEAD":
+            return web.Response(body=master)
+        if request.headers.get("Range") == "bytes=2-6":
+            return web.Response(status=206, body=master[2:7],
+                                headers={"Content-Range": f"bytes 2-6/{len(master)}"})
+        return web.Response(status=416, headers={"Content-Range": f"bytes */{len(master)}"})
+
+    upstream = web.Application()
+    upstream.router.add_get("/{bucket}/results/test/{name}", upstream_object)
+    async with TestServer(upstream) as objects:
+        cfg = Settings(_env_file=None, bot_token=TOKEN, work_dir=tmp_path,
+                       s3_endpoint=str(objects.make_url("/")), s3_bucket="cliply-test",
+                       s3_access_key="synthetic", s3_secret_key="synthetic-test-only")
+        monkeypatch.setattr(repo, "get_job", get_job)
+        monkeypatch.setattr(repo, "clean_export_unlocked", entitlement)
+        monkeypatch.setattr(server, "storage", Storage(cfg))
+        async with TestClient(TestServer(server.create_app(bot=None, cfg=cfg))) as client:
+            url = f"/media/{jid}.mp4?t={server.media_token(str(jid), TOKEN)}&dl=1"
+            response = await client.get(url, headers={"Range": "bytes=2-6"})
+            assert response.status == 206 and await response.read() == master[2:7]
+            assert response.headers["Content-Range"] == f"bytes 2-6/{len(master)}"
+            assert response.headers["Cache-Control"] == "private, no-store"
+            assert response.headers["Content-Disposition"].startswith("attachment;")
+            assert "Location" not in response.headers
+            response = await client.head(url)
+            assert response.status == 200 and response.content_length == len(master)
+            response = await client.get(url, headers={"Range": "bytes=99-"})
+            assert response.status == 416
+            assert response.headers["Content-Range"] == f"bytes */{len(master)}"
+    assert methods == ["GET", "HEAD", "GET"]
+    assert not (tmp_path / "media-cache").exists()
 
 
 async def test_bot_delivery_checks_paid_entitlement_and_never_falls_back_to_master(tmp_path, monkeypatch):

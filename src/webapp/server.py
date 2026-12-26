@@ -41,7 +41,9 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.types import LabeledPrice
-from aiohttp import web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from botocore.exceptions import BotoCoreError, ClientError as S3ClientError
+from yarl import URL
 
 from src.core.video_limits import LONG_VIDEO_SECONDS, LONG_VIDEO_MAX_MB, long_video_error, long_space_ok
 from src.core import erasure_gate
@@ -58,7 +60,7 @@ from src.db.models import Job, JobStatus
 from src.payments import wata as wata_mod
 from src.pipeline.music import Track, load_catalog, music_spec
 from src.pipeline import trial_preview
-from src.storage.s3 import SOURCES, storage
+from src.storage.s3 import SOURCES, LocalStorage, RemoteStorage, storage
 from src.webapp.auth import AuthError, WebAppUser, validate_init_data
 from src.worker.submission import SubmissionError, VideoSources, enqueue_processing, submit_video
 
@@ -2643,8 +2645,46 @@ def _browser_lang(request: web.Request) -> str:
     return "ru" if request.headers.get("Accept-Language", "").lower().startswith("ru") else "en"
 
 
+async def _stream_s3_video(request: web.Request, key: str, headers: dict[str, str]) -> web.StreamResponse:
+    # Подписанный адрес используется только сервером: доступ к мастеру по-прежнему
+    # проверяет Mini App, а S3 может находиться в закрытой сети.
+    passthrough = {name: request.headers[name] for name in (
+        "Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since",
+    ) if name in request.headers}
+    timeout = ClientTimeout(total=None, sock_connect=10, sock_read=60)
+    async with ClientSession(timeout=timeout, auto_decompress=False) as session:
+        try:
+            url = await storage.presigned_url(key, expires=60, head=request.method == "HEAD")
+            upstream = await session.request(request.method, URL(url, encoded=True),
+                                             headers=passthrough, allow_redirects=False)
+        except (BotoCoreError, S3ClientError, ClientError, TimeoutError) as exc:
+            log.warning("плеер: хранилище не ответило (%s)", type(exc).__name__)
+            return web.Response(status=502, headers=headers)
+        async with upstream:
+            if upstream.status in {403, 404}:
+                return _json_error(404, t("api.video_not_found", _browser_lang(request)))
+            for name in ("ETag", "Last-Modified", "Content-Range", "Accept-Ranges"):
+                if name in upstream.headers:
+                    headers[name] = upstream.headers[name]
+            if upstream.status in {304, 412, 416}:
+                return web.Response(status=upstream.status, headers=headers)
+            if upstream.status not in {200, 206}:
+                log.warning("плеер: хранилище ответило HTTP %d", upstream.status)
+                return web.Response(status=502, headers=headers)
+
+            headers["Content-Type"] = "video/mp4"
+            for name in ("Content-Length", "Content-Encoding"):
+                if name in upstream.headers:
+                    headers[name] = upstream.headers[name]
+            response = web.StreamResponse(status=upstream.status, headers=headers)
+            await response.prepare(request)
+            async for chunk in upstream.content.iter_chunked(256 * 1024):
+                await response.write(chunk)
+            return response
+
+
 async def media(request: web.Request) -> web.StreamResponse:
-    """Готовый ролик для плеера в приложении. Файл кешируется на диске ради Range."""
+    """Готовый ролик для плеера с Range без копии мастера из local/S3."""
     cfg = request.app[CFG_KEY]
     job_id = request.match_info["job_id"]
     if not check_media_token(job_id, request.query.get("t", ""), cfg.bot_token):
@@ -2659,31 +2699,35 @@ async def media(request: web.Request) -> web.StreamResponse:
     # Media URLs are signed bearer links. Even a forged variant=clean or old
     # signed URL must not expose the original until the owner's paid entitlement.
     clean = await repo.clean_export_unlocked(job.user_id) and request.query.get("v") != "trial"
+    headers = {"Cache-Control": "private, no-store"}
+    if request.query.get("dl"):
+        suffix = "" if clean else "-trial"
+        headers["Content-Disposition"] = f'attachment; filename="ClipLy-{str(job.id)[:8]}{suffix}.mp4"'
+
     if not clean:
         try:
-            cache = await trial_preview.ensure_preview(job.result_key, cfg)
+            return web.FileResponse(await trial_preview.ensure_preview(job.result_key, cfg), headers=headers)
         except Exception as exc:
             log.warning("trial preview could not be generated for job %s: %s", job.id, type(exc).__name__)
             await audit.record(user_id=job.user_id, source="webapp", action="trial_preview_failed",
                                outcome="failed", reference_id=job.id,
                                error_code="render_disk_full" if isinstance(exc, OSError) and exc.errno == 28 else "trial_preview_failed")
             return _json_error(503, t("api.trial_unavailable", _browser_lang(request)))
-    else:
-        cache = Path(cfg.work_dir) / "media-cache" / f"{job.id}.mp4"
-        if not cache.exists():
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            part = cache.with_suffix(f".{uuid.uuid4().hex}.part")
-            try:
-                await storage.download(job.result_key, part)
-                part.replace(cache)
-            finally:
-                part.unlink(missing_ok=True)
-    headers = {"Cache-Control": "private, no-store"}
-    if request.query.get("dl"):
-        # «Скачать файл»: мастер в полном качестве, мимо сжатия Telegram
-        # (Кирилл 13.12.2026). Тот же файл, только браузер сохраняет, а не играет.
-        suffix = "" if clean else "-trial"
-        headers["Content-Disposition"] = f'attachment; filename="ClipLy-{str(job.id)[:8]}{suffix}.mp4"'
+    if not isinstance(storage, LocalStorage):
+        return await _stream_s3_video(request, job.result_key, headers)
+    if not isinstance(storage, RemoteStorage):
+        return web.FileResponse(storage._path(job.result_key), headers=headers)
+
+    # Режим rsync используется на удалённом воркере: у него нет прямого Range.
+    cache = Path(cfg.work_dir) / "media-cache" / f"{job.id}.mp4"
+    if not cache.exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        part = cache.with_suffix(f".{uuid.uuid4().hex}.part")
+        try:
+            await storage.download(job.result_key, part)
+            part.replace(cache)
+        finally:
+            part.unlink(missing_ok=True)
     return web.FileResponse(cache, headers=headers)
 
 

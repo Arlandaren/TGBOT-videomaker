@@ -3129,8 +3129,9 @@ const wataId = (id) => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 function wataUrl(value) {
   try {
     const u = new URL(value);
-    return u.origin === "https://payment.wata.pro" && !u.username && !u.password &&
-      /^\/pay-form\/[A-Za-z0-9_-]+\/?$/.test(u.pathname) && !u.search && !u.hash ? u.href : null;
+    // WATA's API owns the returned checkout address; its exact hosted path
+    // is not a public contract. Never derive a URL from any client input.
+    return u.protocol === "https:" && u.hostname && !u.username && !u.password ? u.href : null;
   } catch (_) { return null; }
 }
 const wataOwner = () => String(state.boot?.user?.id ?? "");

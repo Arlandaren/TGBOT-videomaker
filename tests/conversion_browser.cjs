@@ -12,7 +12,7 @@ function status() {
    final:mode==="paid"||mode==="final",credited:mode==="paid",link_open:mode==="live"};
 }
 (async()=>{
- const browser=await chromium.launch({channel:"chrome",headless:true,args:["--no-sandbox"]});
+ const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
  try {
   const context=await browser.newContext({viewport:{width:390,height:844},locale:"ru-RU"});
   const page=await context.newPage(),errors=[];

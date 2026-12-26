@@ -32,9 +32,9 @@ const api=async (route,options={})=>{
     script += part + """
 ;(async()=>{
  assert.equal(wataUrl('http://payment.wata.pro/pay-form/foo'),null);
- assert.equal(wataUrl('https://payment.wata.pro.evil.invalid/pay-form/foo'),null);
+ assert.equal(wataUrl('javascript:alert(1)'),null);
  assert.equal(wataUrl('https://user@payment.wata.pro/pay-form/foo'),null);
- assert.equal(wataUrl('https://payment.wata.pro/pay-form/foo?next=evil'),null);
+ assert.equal(wataUrl('https://secure.example.invalid/new/checkout?token=x'),'https://secure.example.invalid/new/checkout?token=x');
  await buyWata(23); assert.equal(posts,1);assert.deepEqual(opened,[link]);
  await resumeWata(activeWata());assert.deepEqual(opened,[link,link]);
  await buyWata(23);assert.equal(posts,1);

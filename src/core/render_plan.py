@@ -352,6 +352,8 @@ class RenderPlan:
     audio: str | None = None
     meta: dict[str, Any] = field(default_factory=dict)
     editorial_scenes: list[EditorialScene] = field(default_factory=list)
+    # Backend-only asset, never accepted from EDL/planner.
+    editorial_depth: PlanBehind | None = None
 
     def __post_init__(self) -> None:
         self.editorial_scenes = _editorial_for_plan(
@@ -361,6 +363,12 @@ class RenderPlan:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RenderPlan":
+        # Saved render plans may contain a mask-only block; replay safely in
+        # foreground unless the backend produces fresh verified depth.
+        has_depth_block = any(b.get("editorial_mask_only") is True for b in data.get("blocks", []))
+        scenes = data.get("editorial_scenes", [])
+        if has_depth_block:
+            scenes = [{**item, "behind": False} if isinstance(item, dict) else item for item in scenes]
         return cls(
             version=data.get("version", 1),
             fps=data["fps"],
@@ -388,7 +396,7 @@ class RenderPlan:
                     behind=PlanBehind(**b["behind"]) if b.get("behind") else None,
                     seated=bool(b.get("seated", False)),
                 )
-                for b in data.get("blocks", [])
+                for b in data.get("blocks", []) if not b.get("editorial_mask_only")
             ],
             broll=[
                 PlanBroll(
@@ -407,7 +415,7 @@ class RenderPlan:
                 for x in data.get("broll", [])
             ],
             meta=data.get("meta", {}),
-            editorial_scenes=data.get("editorial_scenes", []),
+            editorial_scenes=scenes,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -415,6 +423,23 @@ class RenderPlan:
             self.editorial_scenes, preset_name=self.preset.get("name"),
             duration=self.duration, fps=self.fps,
         )
+        # Serialize a renderer-compatible block, but never add it to ordinary
+        # caption geometry or word rendering. JSON behind=true is generated
+        # only here and only with complete matching backend coverage.
+        depth = self.editorial_depth
+        scene_json = [scene.model_dump(mode="json") for scene in scenes]
+        extra_blocks = []
+        if depth and depth.dir:
+            for i, scene in enumerate(scenes):
+                first = math.floor(scene.start * self.fps + .5)
+                last = math.floor(scene.end * self.fps + .5) - 1
+                if (scene.template == "hero" and scene.placement == "top"
+                        and depth.first == first and depth.last == last):
+                    scene_json[i]["behind"] = True
+                    extra_blocks.append({"start": scene.start, "end": scene.end,
+                        "position": "top", "lines": [], "editorial_mask_only": True,
+                        "behind": asdict(depth)})
+                    break
         return {
             "version": self.version,
             "fps": self.fps,
@@ -443,7 +468,7 @@ class RenderPlan:
                     "seated": b.seated,
                 }
                 for b in self.blocks
-            ],
+            ] + extra_blocks,
             "broll": [
                 {
                     "start": round(x.start, 3),
@@ -461,7 +486,7 @@ class RenderPlan:
                 for x in self.broll
             ],
             "meta": self.meta,
-            **({"editorial_scenes": [scene.model_dump(mode="json") for scene in scenes]} if scenes else {}),
+            **({"editorial_scenes": scene_json} if scenes else {}),
         }
 
 

@@ -152,6 +152,12 @@ def prepare_assets(
             block.behind = None
         else:
             block.behind.dir = staged
+    if plan.editorial_depth is not None:
+        staged = _stage_masks(plan.editorial_depth, assets_dir)
+        if staged is None:
+            plan.editorial_depth = None  # incomplete assets -> foreground
+        else:
+            plan.editorial_depth.dir = staged
     # Шрифт эмодзи — только роликам со значками: это 10 МБ, и ролику без
     # значков везти их в бандл незачем.
     if any((b.pill is not None and b.pill.emoji) or b.icon is not None for b in plan.blocks):

@@ -61,9 +61,9 @@ export const Reel: React.FC<RenderPlan> = (plan) => {
   const cutout = useCutout(plan);
   const { layers, browserBlocks } = plan as RenderPlan & FastLayers;
   const ownBlocks = React.useMemo(() => {
-    if (!layers) return plan.blocks ?? [];
+    if (!layers) return (plan.blocks ?? []).filter(b => !b.editorial_mask_only);
     const keep = new Set(browserBlocks ?? []);
-    return (plan.blocks ?? []).filter((_, i) => keep.has(i));
+    return (plan.blocks ?? []).filter((b, i) => !b.editorial_mask_only && keep.has(i));
   }, [plan.blocks, layers, browserBlocks]);
 
   if (layers === "stage") {

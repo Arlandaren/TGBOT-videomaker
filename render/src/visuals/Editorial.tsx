@@ -100,7 +100,7 @@ export const Editorial:React.FC<{plan:RenderPlan;camera:CameraState}>=({plan,cam
  const panel=scene.template==="cards"||scene.template==="chart"||scene.template==="compare";
  const lowerPanel=portrait&&panel;
  const boxWidth=side?Math.min(width*(lowerPanel?.66:.36),unit*.77):Math.min(width-2*edge,unit*(portrait?1:1.52));
- const maskBlock=scene.behind&&scene.template==="hero"?eligible.find(b=>b.behind&&b.behind.first<=Math.round(scene.start*fps)&&b.behind.last>=Math.round(scene.end*fps)-1&&masks[b.behind.dir]?.length):undefined;
+ const maskBlock=scene.behind&&scene.template==="hero"?eligible.find(b=>b.behind&&b.behind.first<=Math.round(scene.start*fps)&&b.behind.last>=Math.round(scene.end*fps)-1&&masks[b.behind.dir]?.length===b.behind.last-b.behind.first+1):undefined;
  const mask=maskBlock?behindStyle(maskBlock,frame,masks,camera):{};
  const duplicate=Boolean(maskBlock?.lines.flat().map(w=>w.text).join(" ").trim()===headline.trim());
  const masked=Boolean(maskBlock);

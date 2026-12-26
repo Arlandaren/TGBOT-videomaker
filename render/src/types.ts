@@ -40,6 +40,7 @@ export type PlanWord = {
 };
 
 export type PlanBlock = {
+  editorial_mask_only?: boolean;
   start: number;
   end: number;
   position: Position;

@@ -1134,3 +1134,47 @@ def test_editorial_explicit_gate():
     assert not editorial_eligible(cfg, **{**args, 'top_seconds': 5})
     assert not editorial_eligible(cfg, **{**args, 'backend': 'ass'})
     assert not editorial_eligible(cfg.model_copy(update={'visuals_enabled': False}), **args)
+
+
+async def test_editorial_initial_job_requests_local_depth_once(harness, monkeypatch):
+    import json
+    from src.core.editorial import EditorialScene
+    from src.core.options import JobOptions
+    from src.core.track import FaceTrack, TrackPoint
+    from src.llm.client import LLMClient
+    from src.pipeline.job import process_video
+    from src.pipeline import editorial_depth
+    from tests.test_editorial_depth import runner_factory
+
+    src, work, _ = harness
+    edl = edl_of()
+    edl.preset = 'editorial-pop'
+    edl.camera = False
+    scene = EditorialScene(start=0, end=2, template='hero', headline='Новый проект')
+    calls = []
+    track = FaceTrack(fps=30, points=[TrackPoint(f=i,cx=.5,cy=.24,h=.16,conf=.95) for i in range(360)])
+    async def fake_direct(*args, **kwargs):
+        return edl
+    async def fake_plan(*args, **kwargs):
+        return [scene]
+    actual = editorial_depth.attach_editorial_depth
+    def wrapped(*args, **kwargs):
+        return actual(*args, **{**kwargs, 'runner':runner_factory(calls,'full')})
+    monkeypatch.setattr('src.pipeline.job.direct',fake_direct)
+    monkeypatch.setattr('src.pipeline.editorial.plan_editorial',fake_plan)
+    monkeypatch.setattr('src.pipeline.job.load_track',lambda *args: track)
+    monkeypatch.setattr(editorial_depth,'attach_editorial_depth',wrapped)
+    cfg=Settings(_env_file=None, editorial_enabled=True, editorial_qa_enabled=False,
+                 visuals_enabled=True, audio_post_enabled=False, asr_fix_by_audio=True,
+                 transitions_enabled=False)
+    class ReadyLLM(LLMClient):
+        @property
+        def ready(self):
+            return True
+    result=await process_video(src,work,preset='editorial-pop',cfg=cfg,llm=ReadyLLM(),
+                               options=JobOptions(camera=False, transitions=False))
+    assert len(calls)==1
+    data=json.loads((work/'plan.json').read_text())
+    assert data['editorial_scenes'][0]['behind'] is True
+    assert result.edl.editorial_scenes[0].behind is False
+    assert sum(bool(b.get('editorial_mask_only')) for b in data['blocks'])==1

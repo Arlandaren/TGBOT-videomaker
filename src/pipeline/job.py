@@ -265,6 +265,7 @@ async def _editorial_rerender_once(plan, scenes, out: Path, work: Path, *, cfg: 
         revised.video = _resolved_asset(revised.video, work)
         revised.audio = _resolved_asset(revised.audio, work)
         revised.editorial_scenes = list(scenes)
+        revised.editorial_depth = None  # repairs always use the safe foreground
         repair_path = retry_dir / "result.mp4"
         await arender_remotion(copy.deepcopy(revised), repair_path, assets_dir=retry_dir,
                                job_key=f"{work.name}-editorial-repair", cfg=cfg)
@@ -793,6 +794,17 @@ async def process_video(
             _cut_out_speaker, plan, staged, work, backend=backend or cfg.render_backend, cfg=cfg
         )
         mark("cutout", t_cut)
+        if editorial_mode and plan.editorial_scenes:
+            # Only the editorial hero's local mask path, after the real filmed
+            # plan and timeline exist. No segmentation for other templates.
+            from src.pipeline.editorial_depth import attach_editorial_depth
+            t_depth = time.perf_counter()
+            try:
+                await asyncio.to_thread(attach_editorial_depth, plan, staged, work, cfg=cfg,
+                                        track=load_track(work / "track.json"))
+            except Exception as exc:  # optional local depth never costs the primary render
+                log.info("editorial depth skipped (%s)", type(exc).__name__)
+            mark("editorial_depth", t_depth)
         (work / "plan.json").write_text(
             json.dumps(plan.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8"
         )

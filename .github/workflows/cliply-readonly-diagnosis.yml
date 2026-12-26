@@ -44,6 +44,19 @@ jobs:
           fi
           echo '=== BOT ERRORS LAST 90 MINUTES (COUNTS ONLY) ==='
           docker logs --since 90m --tail 20000 reelbot-bot-1 2>&1 | awk 'BEGIN{IGNORECASE=1} /Conflict|terminated by other getUpdates/{c++} /Unauthorized|invalid token/{u++} /No space left|disk quota|api.no_space/{d++} /timed out|timeout|connection refused|network is unreachable|temporary failure in name resolution/{n++} /Traceback|ERROR|CRITICAL/{e++} END{printf "conflict=%d unauthorized=%d disk=%d network=%d errors=%d\n",c,u,d,n,e}' || true
+          echo '=== CLIPLY POLLER HEALTH ==='
+          if command -v systemctl >/dev/null; then
+            printf 'legacy_cliply_unit: '; systemctl --user is-active reelbot-bot.service || true
+          fi
+          docker inspect --format 'current_bot_pid={{.State.Pid}} restart_count={{.RestartCount}} started_at={{.State.StartedAt}}' reelbot-bot-1
+          ps -eo uid,pid,comm,args | awk '$3 ~ /^python/ && $0 ~ /python[^ ]* -m src[.]bot[.]main([ ]|$)/ {print "cliply_bot_process_uid_pid:",$1,$2}'
+          for period in 30s 120s 10m; do
+            printf '%s ' "$period"
+            docker logs --since "$period" --tail 10000 reelbot-bot-1 2>&1 | awk 'BEGIN{IGNORECASE=1} /terminated by other getUpdates|TelegramConflictError/{c++} /getUpdates.*Conflict|conflict.*getUpdates/{g++} /polling.*start|start.*polling/{s++} /update.*handled|handled.*update/{h++} /wata.*(poll|reconcil)/{w++} END{printf "poller_conflict=%d getupdates_conflict=%d polling_start=%d handled=%d wata_reconcile_mentions=%d\n",c,g,s,h,w}'
+          done
+          if command -v curl >/dev/null; then
+            curl -sS -o /dev/null --max-time 8 -w 'public webapp status: %{http_code}\n' https://cliply.studychinese.app/ || true
+          fi
           echo '=== CLIPLY AGGREGATE FUNNEL ==='
           docker exec -i reelbot-postgres-1 psql -X -U reelbot -d reelbot -v ON_ERROR_STOP=1 -At <<'SQL'
           BEGIN READ ONLY;
